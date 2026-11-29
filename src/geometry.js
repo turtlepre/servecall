@@ -130,7 +130,8 @@ function poseWithFocal(h1, h2, h3, fp) {
 // from the homography itself; when that is ill-conditioned the fallback
 // horizontal field of view is used.
 //   H: maps plane coords (metres) to image pixels.
-// Returns { f, hfov, estimated, height, C:[u,v,h], project(u,v,zUp) }.
+// Returns { f, hfov, estimated, residual: { angle, ratio }, height, C:[u,v,h],
+// project(u,v,zUp), ray(x,y) }.
 export function cameraFromHomography(H, W, Hh, fallbackHfovDeg = 67) {
   const cx = W / 2, cy = Hh / 2;
   const T = [1 / W, 0, -cx / W, 0, 1 / W, -cy / W, 0, 0, 1];
@@ -161,10 +162,21 @@ export function cameraFromHomography(H, W, Hh, fallbackHfovDeg = 67) {
   const upSign = pose.C[2] >= 0 ? 1 : -1;
   const f = fp * W;
   const { r1, r2, r3, t } = pose;
+  // How far the corners are from anything such a camera can see: at the
+  // focal length used, the first two columns of the rotation should come out
+  // perpendicular and equally long (the pose above makes them so whatever
+  // the corners say). Corners that outline another rectangle (a tap order
+  // that relabels a non-square court by a quarter turn) leave a large
+  // residual here.
+  const k1 = [h1[0] / fp, h1[1] / fp, h1[2]], k2 = [h2[0] / fp, h2[1] / fp, h2[2]];
+  const n1 = norm(k1), n2 = norm(k2);
+  const cosA = n1 > 0 && n2 > 0 ? Math.max(-1, Math.min(1, dot(k1, k2) / (n1 * n2))) : 1;
   return {
     f,
     hfov: 2 * Math.atan(0.5 / fp) * 180 / Math.PI,
     estimated,
+    // angle: degrees away from perpendicular; ratio: |ln| of the length ratio
+    residual: { angle: Math.abs(90 - Math.acos(cosA) * 180 / Math.PI), ratio: n1 > 0 && n2 > 0 ? Math.abs(Math.log(n1 / n2)) : Infinity },
     height: Math.abs(pose.C[2]),
     C: [pose.C[0], pose.C[1], Math.abs(pose.C[2])],
     // Projects a point given in plane coords plus height above the plane.

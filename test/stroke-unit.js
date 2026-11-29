@@ -12,10 +12,11 @@ import { Pipeline } from '../src/pipeline.js';
 import { MODES, MODE_KEYS, getMode } from '../src/modes.js';
 import {
   judgeStroke, judgeStrokePoint, phraseStroke, labelStroke, depthWords, resolveStrokeCorners, quadSignedArea,
-  STROKE_CORNERS, STROKE_ZONE, BASELINE, SERVICE_LINE,
+  strokeCameraProblem, STROKE_CORNERS, STROKE_ZONE, STROKE_MID, CAMERA_ENDS, BASELINE, SERVICE_LINE,
 } from '../src/stroke.js';
 import { CORNERS, GUIDE_LINES, NEAR_BAND, BOX_W, BOX_L, CONTACT_RADIUS, judgeMark, phrase, label, rectSignedDistance } from '../src/court.js';
 import { contactMark } from '../src/bounce.js';
+import { applyH } from '../src/geometry.js';
 import { makeCamera, aimServe, ballAt, rng, boxToWorld, NET_Y, BALL_R } from './sim.js';
 import { makeServes } from './accuracy.js';
 
@@ -34,18 +35,21 @@ const strokeToWorld = (u, v) => [u, NET_Y + v];
 // each is also run mirrored. FENCE: the recommended back-fence corner, about
 // 6 m behind the far baseline and 3.5 m outside the doubles line, aimed
 // diagonally at the opposite singles sideline 1 m behind the service line,
-// about 14 degrees down.
+// about 14 degrees down. end: the camera end the player gives (stroke.js);
+// 'back' unless said.
 const SPOTS = {
   FENCE30: { pos: [9.0, 29.8, 3.0], target: [-3.5, 19, -1] },
   FENCE25: { pos: [9.0, 29.8, 2.5], target: [-3.5, 19, -1] },
   FENCE16: { pos: [9.0, 29.8, 1.6], target: [-3.5, 19, -1] },
   FENCE13: { pos: [9.0, 29.8, 1.3], target: [-3.5, 19, -1] },
   FENCE35: { pos: [9.0, 29.8, 3.5], target: [-3.5, 19, -1] },
+  FENCE30_5M: { pos: [9.0, 28.8, 3.0], target: [-3.5, 19, -1] }, // 5 m behind the baseline (a shorter run-back)
   SIDEBASE30: { pos: [9.0, 27.3, 3.0], target: [-2.0, 19.5, -1] }, // side fence 3.5 m behind the baseline extension
   SIDEBASE16: { pos: [9.0, 27.3, 1.6], target: [-2.0, 19.5, -1] },
   A25: { pos: [6.5, 25.3, 2.5], target: [1.5, 21.25, -0.5] }, // serve spot A
-  NETSIDE30: { pos: [9.0, 13.4, 3.0], target: [-1.0, 21.0, -1] }, // side fence 1.5 m past the net
-  NETSIDE16: { pos: [9.0, 13.4, 1.6], target: [-1.0, 21.0, -1] },
+  NETSIDE30: { pos: [9.0, 13.4, 3.0], target: [-1.0, 21.0, -1], end: 'net' }, // side fence 1.5 m past the net
+  NETSIDE16: { pos: [9.0, 13.4, 1.6], target: [-1.0, 21.0, -1], end: 'net' },
+  SERVICEEXT25: { pos: [9.5, 18.3, 2.5], target: [-1.0, 21.0, -0.8], end: 'net' }, // service-line extension (serve spot B)
   BASEEXT20: { pos: [9.0, 23.77, 2.0], target: [-1.0, 19.5, -0.5] }, // baseline extension
   BACK2_16: { pos: [2.5, 29.8, 1.6], target: [-0.5, 19, -1] },
   BACKC30: { pos: [0.0, 29.8, 3.0], target: [0, 19, -1] }, // behind the baseline centre
@@ -63,9 +67,32 @@ function tapsFor(cam, nearSide) {
   return STROKE_CORNERS.map((c) => cam.project([...strokeToWorld(nearSide * c.uv[0], c.uv[1]), 0]).slice(0, 2));
 }
 const rotate = (pts, k) => [0, 1, 2, 3].map((i) => pts[(i + k) % 4]);
-const tryCalib = (pipe, pts) => {
-  try { pipe.setCalibration(pts, W, H); return null; } catch (err) { return err.message || String(err); }
+const endOf = (spot) => SPOTS[spot].end || 'back';
+// Calibrates; returns null, or the refusal (an Error: message, code).
+const tryCalib = (pipe, pts, cameraEnd) => {
+  try { pipe.setCalibration(pts, W, H, cameraEnd ? { cameraEnd } : undefined); return null; } catch (err) { return err; }
 };
+const why = (err) => (err ? `${err.code || ''} ${err.message}` : 'accepted');
+// How far off the calibrated court is: court points seen by the camera,
+// mapped back through the calibration (m, the worst of a few).
+function courtError(pipe, cam) {
+  let worst = 0;
+  for (const [u, v] of [[1, 9], [-3, 11], [3.5, 7], [0, 12.5]]) {
+    const q = cam.project([...strokeToWorld(u, v), 0]);
+    const g = applyH(pipe.calib.Hinv, q[0], q[1]);
+    worst = Math.max(worst, Math.hypot(g[0] - u, g[1] - v));
+  }
+  return worst;
+}
+// The 8 tap orders (start corner x direction), as the true corner each tap
+// lands on. Once resolveStrokeCorners has fixed left and right: (0,+) is
+// correct; (1,-) gives the same court with near and far named the other way
+// round; (2,+) and (3,-) turn the court half a turn (the picture of a twin
+// camera at the other end); the other 4 relabel it by a quarter turn.
+const ORDERS = [];
+for (const dir of [1, -1]) for (let k = 0; k < 4; k++) ORDERS.push({ name: `(${k},${dir > 0 ? '+' : '-'})`, idx: [0, 1, 2, 3].map((i) => ((k + dir * i) % 4 + 4) % 4) });
+const NATURE = { '(0,+)': 'correct', '(1,-)': 'renamed', '(2,+)': 'halfTurn', '(3,-)': 'halfTurn', '(1,+)': 'quarterTurn', '(3,+)': 'quarterTurn', '(0,-)': 'quarterTurn', '(2,-)': 'quarterTurn' };
+const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
 
 // --- profiles: the contract the screens code against
 {
@@ -225,11 +252,11 @@ const tryCalib = (pipe, pts) => {
         check(`winding sign, ${label}`, Math.sign(quadSignedArea(taps)) === -nearSide);
         check(`side does not change when the tap list is rotated, ${label}`, [1, 2, 3].every((k) => resolveStrokeCorners(rotate(taps, k)).side === nearSide));
         const pipe = new Pipeline({ mode: 'stroke' });
-        const err = tryCalib(pipe, taps);
-        check(`calibration accepted, ${label}`, !err, err || '');
+        const err = tryCalib(pipe, taps, endOf(spot));
+        check(`calibration accepted, ${label}`, !err, why(err));
         if (err) continue;
         const c = pipe.calib, P = cam.C;
-        check(`calib side and uv, ${label}`, c.side === nearSide && same(c.uv, res.uv));
+        check(`calib side, uv and camera end, ${label}`, c.side === nearSide && same(c.uv, res.uv) && c.cameraEnd === endOf(spot));
         check(`camera position, ${label}`, near(c.cam.C[0], P[0], 0.03) && near(c.cam.C[1], P[1] - NET_Y, 0.03) && near(c.cam.C[2], P[2], 0.03) && c.cam.estimated && near(c.cam.hfov, 66, 0.3), `${c.cam.C.map((x) => x.toFixed(3))} vs ${[P[0], P[1] - NET_Y, P[2]].map((x) => x.toFixed(3))}`);
         // a ball centre 2 cm above the court maps back to the point below it
         let worst = 0;
@@ -248,40 +275,157 @@ const tryCalib = (pipe, pts) => {
 
 // --- tap orders no camera could have seen are refused; correct ones never
 {
+  // every order from every spot, exact taps: only orders that give the true
+  // court may be accepted, and the correct one always is
   for (const spot of Object.keys(SPOTS)) {
     const centre = SPOTS[spot].pos[0] === 0;
     for (const mirror of centre ? [1] : [1, -1]) {
       const cam = camera(spot, mirror);
       const taps = tapsFor(cam, mirror);
+      const label = `${spot}${mirror < 0 ? ' mirrored' : ''}`;
       const pipe = new Pipeline({ mode: 'stroke' });
-      pipe.setCalibration(taps, W, H);
+      check(`correct order accepted with the true court, ${label}`, !tryCalib(pipe, taps, endOf(spot)) && courtError(pipe, cam) < 0.01);
       const good = pipe.calib;
-      for (const k of [1, 2, 3]) {
-        const err = tryCalib(pipe, rotate(taps, k));
-        check(`started ${k} corner(s) off is refused, ${spot}${mirror < 0 ? ' mirrored' : ''}`, !!err && hasHangul(err), err || 'accepted');
+      for (const o of ORDERS.slice(1)) {
+        const p = new Pipeline({ mode: 'stroke' });
+        const err = tryCalib(p, inOrder(taps, o), endOf(spot));
+        const nature = NATURE[o.name];
+        if (!err) check(`order ${o.name} (${nature}) accepted only with the true court, ${label}`, courtError(p, cam) < 0.01, `court ${courtError(p, cam).toFixed(2)} m off`);
+        if (nature === 'renamed') {
+          // from the side the camera then comes out on the side called far
+          check(`order ${o.name}: near and far swapped, ${label}`, Math.abs(SPOTS[spot].pos[0]) > 4 ? !!err && err.code === 'farSide' : !err, why(err));
+        } else {
+          check(`order ${o.name} (${nature}) refused, ${label}`, !!err && hasHangul(err.message) && (nature === 'halfTurn' ? ['end', 'inCourt', 'pastNet', 'farSide'] : ['shape', 'fov']).includes(err.code), why(err));
+        }
+        if (o.name === '(1,+)') check(`a refused calibration keeps the previous one, ${label}`, !!tryCalib(pipe, inOrder(taps, o), endOf(spot)) && pipe.calib === good);
       }
-      check(`a refused calibration keeps the previous one, ${spot}${mirror < 0 ? ' mirrored' : ''}`, pipe.calib === good);
     }
   }
-  // tap error: correct taps pass, wrong starts are still refused
+  // tap error: correct taps pass, wrong orders are still refused
   const r = rng(11);
-  for (const [spot, sigma] of [['FENCE30', 1], ['FENCE16', 1], ['SIDEBASE30', 1], ['A25', 1], ['NETSIDE30', 1], ['BASEEXT20', 1], ['BACKC30', 1], ['FENCE30', 2], ['A25', 2], ['BACKC30', 2]]) {
+  for (const [spot, sigma] of [['FENCE30', 1], ['FENCE16', 1], ['SIDEBASE30', 1], ['A25', 1], ['NETSIDE30', 1], ['SERVICEEXT25', 1], ['BASEEXT20', 1], ['BACKC30', 1], ['FENCE30', 2], ['FENCE30_5M', 2], ['A25', 2], ['BACKC30', 2], ['SERVICEEXT25', 2]]) {
     const cam = camera(spot);
     const taps = tapsFor(cam, 1);
     let refused = 0, missed = 0;
-    const N = 100;
+    const N = 60;
     for (let k = 0; k < N; k++) {
       const noisy = taps.map(([x, y]) => [x + r.gauss() * sigma, y + r.gauss() * sigma]);
-      const pipe = new Pipeline({ mode: 'stroke' });
-      if (tryCalib(pipe, noisy)) refused++;
-      for (const s of [1, 2, 3]) if (!tryCalib(pipe, rotate(noisy, s))) missed++;
+      if (tryCalib(new Pipeline({ mode: 'stroke' }), noisy, endOf(spot))) refused++;
+      for (const o of ORDERS.slice(1)) {
+        const p = new Pipeline({ mode: 'stroke' });
+        if (!tryCalib(p, inOrder(noisy, o), endOf(spot)) && courtError(p, cam) > 0.3) missed++;
+      }
     }
-    check(`${sigma} px tap error, ${spot}: correct taps accepted, wrong starts refused`, refused === 0 && missed === 0, `refused ${refused}/${N}, wrong starts accepted ${missed}/${3 * N}`);
+    check(`${sigma} px tap error, ${spot}: correct taps accepted, no wrong court`, refused === 0 && missed === 0, `refused ${refused}/${N}, wrong courts accepted ${missed}/${7 * N}`);
+  }
+  // Randomized spots (both sides), as a phone sees them: aim off by up to a
+  // metre, roll up to 5 degrees, principal point up to 20 px off, some lens
+  // distortion, 1.3-3.5 m high, 1-2 px tap error. Away from the middle of
+  // the back court and 2.5 m or more past the net, correct taps always pass,
+  // and no order that turns the court is accepted.
+  {
+    const rr = rng(23);
+    const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const unit = (a) => { const l = Math.hypot(...a); return a.map((x) => x / l); };
+    const phone = ({ pos, target, hfov, roll, ppx, ppy, k1 }) => {
+      const f = (W / 2) / Math.tan(hfov * Math.PI / 360);
+      const fwd = unit(sub(target, pos));
+      const r0 = unit([fwd[1], -fwd[0], 0]), d0 = [fwd[1] * r0[2] - fwd[2] * r0[1], fwd[2] * r0[0] - fwd[0] * r0[2], fwd[0] * r0[1] - fwd[1] * r0[0]];
+      const right = r0.map((x, i) => Math.cos(roll) * x + Math.sin(roll) * d0[i]), down = d0.map((x, i) => -Math.sin(roll) * r0[i] + Math.cos(roll) * x);
+      return {
+        project(P) {
+          const d = sub(P, pos), z = dot(fwd, d);
+          if (z <= 1e-6) return null;
+          let x = dot(right, d) / z, y = dot(down, d) / z;
+          const k = 1 + k1 * (x * x + y * y);
+          return [W / 2 + ppx + f * x * k, H / 2 + ppy + f * y * k, z];
+        },
+      };
+    };
+    const FAMILIES = {
+      'back-fence corner': { x: [6, 9.1], y: [27.0, 30.1], end: 'back' },
+      'behind the centre': { x: [-1.2, 1.2], y: [27.5, 30.1], end: 'back' },
+      'side fence behind the baseline': { x: [7.5, 9.1], y: [23.0, 27.5], end: 'back' },
+      'side fence at the service line': { x: [7.5, 9.1], y: [15.5, 19.5], end: 'net' },
+      'side fence 2.5-4 m past the net': { x: [7.5, 9.1], y: [14.4, 15.9], end: 'net' },
+    };
+    for (const [fam, F] of Object.entries(FAMILIES)) {
+      let made = 0, refused = 0, wrong = 0, renamedOk = 0;
+      for (let guard = 0; made < 40 && guard < 4000; guard++) {
+        const mirror = rr() < 0.5 ? 1 : -1;
+        const pos = [rr.range(...F.x) * mirror, rr.range(...F.y), rr.range(1.3, 3.5)];
+        const cam = phone({ pos, target: [rr.range(-2.5, 1.0) * mirror, NET_Y + rr.range(6, 10), rr.range(-1.2, 0.2)], hfov: rr.range(58, 75), roll: rr.range(-5, 5) * Math.PI / 180, ppx: rr.range(-20, 20), ppy: rr.range(-20, 20), k1: rr.range(-0.03, 0.02) });
+        const nearSide = Math.abs(pos[0]) < 1.5 ? (rr() < 0.5 ? 1 : -1) : Math.sign(pos[0]);
+        const truth = STROKE_CORNERS.map((c) => cam.project([...strokeToWorld(nearSide * c.uv[0], c.uv[1]), 0]));
+        if (!truth.every((q) => q && q[0] > 8 && q[0] < W - 8 && q[1] > 8 && q[1] < H - 8)) continue;
+        made++;
+        for (const sigma of [1, 2]) {
+          const noisy = truth.map((q) => [q[0] + rr.gauss() * sigma, q[1] + rr.gauss() * sigma]);
+          for (const o of ORDERS) {
+            const p = new Pipeline({ mode: 'stroke' });
+            const err = tryCalib(p, inOrder(noisy, o), F.end);
+            if (o.name === '(0,+)' && err) refused++;
+            if (!err && (NATURE[o.name] === 'halfTurn' || NATURE[o.name] === 'quarterTurn')) wrong++; // (a court 2 m or more off)
+            if (!err && o.name === '(1,-)') renamedOk++;
+          }
+        }
+      }
+      check(`random spots, ${fam}: correct taps accepted, no wrong court`, made === 40 && refused === 0 && wrong === 0, `cameras ${made}, correct refused ${refused}/${2 * made}, wrong courts accepted ${wrong}`);
+      if (fam === 'behind the centre') check('random spots behind the centre: either sideline may be called near', renamedOk === 2 * made, `${renamedOk}/${2 * made}`);
+    }
+  }
+  // The half turn cannot be told from the taps: a camera beside the net,
+  // started at the near service-line corner and going along the service
+  // line, gives exactly the picture of a back-fence camera on the other side
+  // tapped correctly. Which end the camera is at decides.
+  {
+    const spot = 'NETSIDE30';
+    const cam = camera(spot), taps = tapsFor(cam, 1), P = cam.C;
+    const slip = inOrder(taps, ORDERS.find((o) => o.name === '(3,-)'));
+    const asNet = tryCalib(new Pipeline({ mode: 'stroke' }), slip, 'net');
+    check('net-side camera: the half-turn order is refused when the camera is said to be at the net', !!asNet && asNet.code === 'end', why(asNet));
+    const p = new Pipeline({ mode: 'stroke' });
+    const asBack = tryCalib(p, slip, 'back');
+    // (known limit, pinned: given the wrong end, this order is believed)
+    check('net-side camera said to be at the back: the twin camera is believed', !asBack && near(p.calib.cam.C[0], -P[0], 0.03) && near(p.calib.cam.C[1], 2 * STROKE_MID - (P[1] - NET_Y), 0.03) && near(p.calib.cam.C[2], P[2], 0.03) && courtError(p, cam) > 1.5,
+      `${why(asBack)} ${p.calib ? p.calib.cam.C.map((x) => x.toFixed(2)) : ''}`);
+    const correctAsBack = tryCalib(new Pipeline({ mode: 'stroke' }), taps, 'back');
+    check('net-side camera said to be at the back: the correct order is refused, naming the end', !!correctAsBack && correctAsBack.code === 'end' && /서비스라인에 가까운/.test(correctAsBack.message), why(correctAsBack));
+    const halfA = tryCalib(new Pipeline({ mode: 'stroke' }), inOrder(taps, ORDERS.find((o) => o.name === '(2,+)')), 'back');
+    check('net-side camera said to be at the back: the other half-turn order is refused (far side)', !!halfA && halfA.code === 'farSide', why(halfA));
+    const fence = camera('FENCE30', -1);
+    const fenceAsNet = tryCalib(new Pipeline({ mode: 'stroke' }), tapsFor(fence, -1), 'net');
+    check('back-fence camera said to be at the net is refused', !!fenceAsNet && fenceAsNet.code === 'end' && /베이스라인에 가까운/.test(fenceAsNet.message), why(fenceAsNet));
+    let threw = false;
+    try { new Pipeline({ mode: 'stroke' }).setCalibration(taps, W, H, { cameraEnd: 'side' }); } catch (e) { threw = e instanceof TypeError; }
+    check('an unknown camera end is a programming error', threw);
+    check('serve mode ignores the camera end', !tryCalib(new Pipeline(), CORNERS.map((c) => camera('A25').project([...boxToWorld(c.uv[0], c.uv[1]), 0]).slice(0, 2)), 'net'));
+  }
+  // the camera check on its own: each rule, and what it is given
+  {
+    const cam = (C, o = {}) => ({ C, estimated: true, hfov: 66, residual: { angle: 1, ratio: 0.01 }, ...o });
+    const code = (c, o) => { const pr = strokeCameraProblem(c, o); return pr ? pr.code : null; };
+    check('camera check: a good back camera', code(cam([9, 17.9, 3]), { side: 1 }) === null && code(cam([-9, 17.9, 3]), { side: -1 }) === null);
+    check('camera check: no camera', code(null) === 'camera');
+    check('camera check: the shape', code(cam([9, 17.9, 3], { estimated: false })) === 'shape' && code(cam([9, 17.9, 3], { residual: { angle: 16, ratio: 0 } })) === 'shape'
+      && code(cam([9, 17.9, 3], { residual: { angle: 0, ratio: 0.16 } })) === 'shape' && code(cam([9, 17.9, 3], { residual: { angle: 14.9, ratio: 0.149 } })) === null);
+    check('camera check: the field of view', code(cam([9, 17.9, 3], { hfov: 44 })) === 'fov' && code(cam([9, 17.9, 3], { hfov: 101 })) === 'fov' && code(cam([9, 17.9, 3], { hfov: 46 })) === null);
+    check('camera check: past the net', code(cam([9, 0.4, 3]), { end: 'net' }) === 'pastNet' && code(cam([9, 0.6, 3]), { end: 'net' }) === null && code(cam([9, 0.6, 3]), { end: 'net', pastNet: 0.7 }) === 'pastNet');
+    check('camera check: on the court', code(cam([2, 11.0, 3])) === 'inCourt' && code(cam([2, 12.0, 3])) === null);
+    check('camera check: the end, with a margin around the middle', code(cam([9, STROKE_MID + 0.7, 3])) === 'end' && code(cam([9, STROKE_MID + 0.8, 3])) === null
+      && code(cam([9, STROKE_MID - 0.7, 3]), { end: 'net' }) === 'end' && code(cam([9, STROKE_MID - 0.8, 3]), { end: 'net' }) === null && same(CAMERA_ENDS, ['back', 'net']));
+    check('camera check: the side called far', code(cam([9, 17.9, 3]), { side: -1 }) === 'farSide' && code(cam([3.9, 17.9, 3]), { side: -1 }) === null);
+    check('camera check: the height', code(cam([9, 17.9, 0.2])) === 'height' && code(cam([9, 17.9, 12.5])) === 'height' && code(cam([9, 17.9, 11.5])) === null);
+    // a real camera 14 m up (on a building behind the court)
+    const high = makeCamera({ pos: [9, 29.8, 14], target: [-2, 17, 0], W, H, hfov: 66 });
+    const e = tryCalib(new Pipeline({ mode: 'stroke' }), tapsFor(high, 1));
+    check('a camera 14 m up is refused (height)', !!e && e.code === 'height', why(e));
   }
   // a camera behind the hitter cannot see a ball come over the net
   const behind = makeCamera({ pos: [5, -6, 3], target: [0, 18, 0], W, H, hfov: 66 });
   const err = tryCalib(new Pipeline({ mode: 'stroke' }), tapsFor(behind, 1));
-  check('camera behind the hitter is refused', !!err && /네트/.test(err), err || 'accepted');
+  check('camera behind the hitter is refused', !!err && /네트/.test(err.message), why(err));
   // serve mode keeps accepting what it always accepted (it warns on screen instead)
   const a25 = makeCamera({ pos: [6.5, 25.3, 2.5], target: [-2.05, 15.6, 0.3], W, H, hfov: 66 });
   const box = CORNERS.map((c) => a25.project([...boxToWorld(c.uv[0], c.uv[1]), 0]).slice(0, 2));
@@ -319,7 +463,7 @@ const tryCalib = (pipe, pts) => {
   for (const [spot, mirror] of [['FENCE30', 1], ['FENCE30', -1], ['FENCE16', 1], ['SIDEBASE30', 1], ['A25', 1], ['NETSIDE30', 1], ['BACKC30', 1]]) {
     const cam = camera(spot, mirror);
     const pipe = new Pipeline({ mode: 'stroke' });
-    pipe.setCalibration(tapsFor(cam, mirror), W, H);
+    pipe.setCalibration(tapsFor(cam, mirror), W, H, { cameraEnd: endOf(spot) });
     const cov = pipe.calib.coverage, e = expected(cam, MODES.stroke);
     const label = `${spot}${mirror < 0 ? ' mirrored' : ''}`;
     got[label] = cov;
@@ -380,7 +524,7 @@ function makeStrokes(n, seed) {
 function runStrokes({ spot = 'FENCE30', mirror = 1, fps = 30, strokes, gap = 4, sigma = 0.3, hide = null, onFrame = null }) {
   const cam = camera(spot, mirror);
   const pipe = new Pipeline({ mode: 'stroke' });
-  pipe.setCalibration(tapsFor(cam, mirror), W, H);
+  pipe.setCalibration(tapsFor(cam, mirror), W, H, { cameraEnd: endOf(spot) });
   let cur = [];
   pipe.detector.process = () => cur;
   const rn = rng(17);

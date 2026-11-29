@@ -248,9 +248,15 @@ export class Pipeline {
   // mode.resolveCorners (stroke mode tells from the taps which side the
   // camera is on); calib.uv and calib.side record what was used, and
   // calib.coverage how much of the view zone the frame shows. In stroke mode
-  // a tap order that no camera could have seen is refused (throws, with a
-  // message for the player).
-  setCalibration(points, frameW, frameH) {
+  // a camera that could not have seen the taps this way is refused: throws
+  // an Error with a message for the player and err.code (see
+  // strokeCameraProblem), and the previous calibration stays.
+  // opts.cameraEnd (stroke): the end of the judged back court the camera
+  // stands at, 'back' (default: behind or beside the back half, the
+  // recommended spot) or 'net' (beside the net or the service line). The
+  // taps cannot tell a camera from its twin at the other end, so this
+  // decides which of the two is believed (stroke.js); calib.cameraEnd keeps it.
+  setCalibration(points, frameW, frameH, { cameraEnd = 'back' } = {}) {
     if (!points || points.length !== 4 || !isConvexQuad(points)) throw new Error('코너 4개가 볼록한 사각형을 이루지 않습니다.');
     const mode = this.mode;
     const { uv, side } = mode.resolveCorners(points);
@@ -259,8 +265,8 @@ export class Pipeline {
     const Hinv = invert3(H);
     const cam = cameraFromHomography(H, frameW, frameH, this.s.fallbackHfov);
     if (!cam) throw new Error('카메라 위치를 계산할 수 없습니다.');
-    const problem = mode.checkCamera ? mode.checkCamera(cam, side, mode.unsure.pastNet) : null;
-    if (problem) throw new Error(problem);
+    const problem = mode.checkCamera ? mode.checkCamera(cam, { side, pastNet: mode.unsure.pastNet, end: cameraEnd }) : null;
+    if (problem) throw Object.assign(new Error(problem.message), { code: problem.code });
     const roi = this._roi(H, cam, frameW, frameH);
     const f = cam.f;
     // Expected ball diameter (px) over the watched volume.
@@ -280,7 +286,7 @@ export class Pipeline {
     const centre = applyH(H, zu, zv);
     const wSign = Math.sign(Hinv[6] * centre[0] + Hinv[7] * centre[1] + Hinv[8]) || 1;
     const coverage = viewCoverage(H, frameW, frameH, mode, uv);
-    this.calib = { points, frameW, frameH, H, Hinv, cam, roi, f, dMin, dMax, wSign, uv, side, coverage };
+    this.calib = { points, frameW, frameH, H, Hinv, cam, roi, f, dMin, dMax, wSign, uv, side, coverage, cameraEnd };
     this.pendingLost = null;
     this.lostHigh = null;
     this.lastEventT = -Infinity;

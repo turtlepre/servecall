@@ -185,37 +185,85 @@ export function resolveStrokeCorners(points) {
 }
 
 const ORDER_HINT = '①은 베이스라인과 카메라에 가까운 사이드라인이 만나는 모서리, ②는 그 베이스라인의 먼 쪽 끝입니다.';
+const LINES_HINT = '①②는 베이스라인의 두 끝, ③④는 서비스라인의 두 끝입니다.';
 
-// Could a camera have seen the court this way? The taps fix left and right
-// (resolveStrokeCorners), but not which corner came first, and a tap list
-// started at the wrong corner still outlines the court and gives some camera.
-// Measured with simulated cameras (back-fence corner, side fence, serve spot
-// A, beside the net, baseline extension, behind the baseline centre, 1.3-3.5 m
-// high, both sides):
-//  - started one corner off either way, the focal length cannot be solved,
-//    or the field of view comes out at 17-31 degrees;
-//  - started at the opposite corner, the camera comes out at the court's
-//    mirror point: past the net, on the court where the balls land, or on the
-//    side of the sideline that was called far.
-// Correct taps with up to 2 px of error almost never fail these checks; the
-// exception is a camera within about 1.5 m of the net, which can come out on
-// the net line, where no ball could be judged anyway. The bounds are wide on
-// purpose: from a far corner 2-4 px of tap error moves the field of view by
-// +-20 %, and a correct calibration must not be refused. (One wrong start is
-// not caught: from the service-line extension, starting at the near
-// service-line corner gives a believable camera behind the baseline; the line
-// names on the screen show it.)
+// The middle of the judged back court, between the service line and the
+// baseline. A camera and its "twin" (below) always stand on opposite sides
+// of it.
+export const STROKE_MID = (SERVICE_LINE + BASELINE) / 2;
+// Which end of the judged back court the camera stands at (the player says
+// so; four taps cannot): 'back', nearer the far baseline than the service
+// line (the back fence, a side fence behind the middle of the back court;
+// the default and the recommended spot), or 'net', nearer the service line
+// (beside the net, the service-line extension).
+export const CAMERA_ENDS = Object.freeze(['back', 'net']);
+const END_MARGIN = 0.75; // m either side of STROKE_MID where neither end is safe
+const FIT_ANGLE = 15, FIT_RATIO = 0.15; // camera residual bounds: degrees off perpendicular, |ln| of the length ratio
+const HFOV_MIN = 45, HFOV_MAX = 100; // degrees; a phone's 1x lens is 55-80
+
+// Could a camera have seen the court this way? Four taps fix the ground
+// mapping and a camera (cameraFromHomography), but not which corner the
+// player started at or which way round they went. Of the 8 tap orders,
+// once resolveStrokeCorners has fixed left and right:
+//  - the correct one;
+//  - the same court with the near and far sidelines named the other way
+//    round (① at the far baseline corner, then along the baseline towards
+//    the camera). The camera comes out on the side called far; from a side
+//    camera this is refused, because exactly the same taps come from a
+//    camera at the other end started at the far service-line corner (the
+//    half turn below). (From behind the centre either sideline may be near.)
+//  - 4 that relabel the court by a quarter turn. The 8.23 x 5.485 m
+//    rectangle is not square, so no camera with square pixels sees it so:
+//    the focal length cannot be solved, or the rotation's columns come out
+//    far from perpendicular or of unequal length (cam.residual: at least 22
+//    degrees or a ratio of e^0.22 in the sweep below, against at most 10
+//    degrees and e^0.08 for correct taps with 2 px of error), or, from behind
+//    the centre, where the picture is symmetric and the residual vanishes,
+//    the field of view comes out at 38-40 degrees;
+//  - 2 that turn the court half a turn about its middle (baseline and
+//    service line swapped: started at the far service-line corner and went
+//    on to the near one, or started at the near service-line corner and
+//    went along the service line). They are exactly what a camera at the
+//    twin point (-u, 2 * STROKE_MID - v, same height) would see, so no check
+//    on the four points can catch them: a back-fence corner and a spot
+//    beside the net on the other side give the same picture. Only the end
+//    the camera stands at tells them apart, so a camera computed at the
+//    other end from the one given (`end`), or within END_MARGIN of the
+//    middle, is refused. If `end` is wrong, the correct order is refused and
+//    the second of these two orders is accepted with the court 2 m off; the
+//    default is the spot the app recommends.
+// Measured (8 families of spots on both sides: back-fence corner, middle
+// and centre, side fence behind the baseline, level with the back court,
+// level with the service line, just past the net; 1.3-3.5 m high, field of
+// view 55-80 degrees, aim jitter, roll up to 6 degrees, principal point up
+// to 25 px off, radial distortion, 1-4 px tap error; the end given right):
+// no wrong court accepted in 153,600 wrong-order trials. Correct taps are
+// refused (1) from a camera within about 1 m of the middle (END_MARGIN plus
+// tap error); (2) at 3-4 px from a low corner camera (1.6 m: 1-2.5 %, field
+// of view or residual); (3) from a camera close to the net, which can then
+// come out on or past the net line, where nothing could be judged anyway:
+// 1 m past the net 2-10 % at 1 px and 12-29 % at 2 px, 1.5 m past it up to
+// 7 % at 2 px and 17 % at 3 px, from 2.5 m none at 3 px or less. At the
+// other spots none at 1-3 px and at most 0.5 % at 4 px. Snapping keeps real
+// taps near 1 px.
 // cam: from cameraFromHomography (camera C in stroke coordinates); side: from
-// resolveStrokeCorners; pastNet: the pipeline's past-the-net margin (m).
-// Returns a message for the player, or null.
-export function strokeCameraProblem(cam, side, pastNet = 0.5) {
-  if (!cam) return '카메라 위치를 계산할 수 없습니다.';
+// resolveStrokeCorners; pastNet: the pipeline's past-the-net margin (m);
+// end: one of CAMERA_ENDS. Returns { code, message } (a message for the
+// player) or null. code: 'camera' | 'shape' | 'fov' | 'pastNet' | 'inCourt'
+// | 'end' | 'farSide' | 'height'.
+export function strokeCameraProblem(cam, { side = 1, pastNet = 0.5, end = 'back' } = {}) {
+  if (!CAMERA_ENDS.includes(end)) throw new TypeError(`camera end must be one of ${CAMERA_ENDS.join(', ')}, not ${end}`);
+  const no = (code, message) => ({ code, message });
+  if (!cam) return no('camera', '카메라 위치를 계산할 수 없습니다.');
   const [cu, cv, ch] = cam.C;
-  if (!cam.estimated) return `모서리 네 점이 코트 모양과 맞지 않습니다. 모서리를 찍은 순서와 위치를 확인하세요. ${ORDER_HINT}`;
-  if (cam.hfov < 38 || cam.hfov > 100) return `모서리로 계산한 카메라 화각이 약 ${Math.round(cam.hfov)}°로 휴대폰 1배 렌즈와 맞지 않습니다. 줌을 1배로 두고 모서리를 찍은 순서를 확인하세요. ${ORDER_HINT}`;
-  if (!(cv > pastNet)) return `카메라가 네트 위나 그 너머에 있는 것으로 계산됩니다. 모서리를 찍은 순서를 확인하고 확대창으로 정확히 맞추세요. ${ORDER_HINT} 카메라를 네트 바로 옆에 두었다면 네트에서 2m 넘게 떨어진 곳으로 옮기세요.`;
-  if (Math.abs(cu) < 5.0 && cv < BASELINE - 0.5) return `카메라가 공이 떨어지는 코트 안에 있는 것으로 계산됩니다. 모서리를 찍은 순서를 확인하세요. ${ORDER_HINT}`;
-  if (Math.abs(cu) > 4.0 && Math.sign(cu) !== side) return `카메라가 '먼' 사이드라인 쪽에 있는 것으로 계산됩니다. 모서리를 찍은 순서를 확인하세요. ${ORDER_HINT}`;
-  if (ch < 0.3 || ch > 12) return `카메라 높이가 약 ${ch.toFixed(1)}m로 계산됩니다. 모서리 위치를 확인하세요.`;
+  const fit = cam.residual;
+  if (!cam.estimated || (fit && !(fit.angle <= FIT_ANGLE && fit.ratio <= FIT_RATIO))) return no('shape', `모서리 네 점이 코트 모양과 맞지 않습니다. 모서리를 찍은 순서와 위치를 확인하세요. ${ORDER_HINT}`);
+  if (!(cam.hfov >= HFOV_MIN && cam.hfov <= HFOV_MAX)) return no('fov', `모서리로 계산한 카메라 화각이 약 ${Math.round(cam.hfov)}°로 휴대폰 1배 렌즈와 맞지 않습니다. 줌을 1배로 두고 모서리를 찍은 순서를 확인하세요. ${ORDER_HINT}`);
+  if (!(cv > pastNet)) return no('pastNet', `카메라가 네트 위나 그 너머에 있는 것으로 계산됩니다. 모서리를 찍은 순서를 확인하고 확대창으로 정확히 맞추세요. ${ORDER_HINT} 카메라를 네트 바로 옆에 두었다면 네트에서 3m 넘게 떨어진 곳으로 옮기세요.`);
+  if (Math.abs(cu) < 5.0 && cv < BASELINE - 0.5) return no('inCourt', `카메라가 공이 떨어지는 코트 안에 있는 것으로 계산됩니다. 모서리를 찍은 순서를 확인하세요. ${ORDER_HINT}`);
+  if (end === 'back' && !(cv > STROKE_MID + END_MARGIN)) return no('end', `카메라가 베이스라인보다 서비스라인에 가까운 쪽에 있는 것으로 계산됩니다. 베이스라인과 서비스라인을 바꿔 찍지 않았는지 확인하세요. ${LINES_HINT} 순서가 맞다면 카메라를 베이스라인 쪽(코트 뒤 펜스)으로 옮기세요.`);
+  if (end === 'net' && !(cv < STROKE_MID - END_MARGIN)) return no('end', `카메라가 서비스라인보다 베이스라인에 가까운 쪽에 있는 것으로 계산됩니다. 베이스라인과 서비스라인을 바꿔 찍지 않았는지 확인하세요. ${LINES_HINT} 순서가 맞다면 카메라를 네트 쪽에 두었다고 고른 것이 맞는지 확인하세요.`);
+  if (Math.abs(cu) > 4.0 && Math.sign(cu) !== side) return no('farSide', `카메라가 '먼' 사이드라인 쪽에 있는 것으로 계산됩니다. 모서리를 거꾸로 돌며 찍었다면 처음부터 다시 찍으세요. ${ORDER_HINT}`);
+  if (ch < 0.3 || ch > 12) return no('height', `카메라 높이가 약 ${ch.toFixed(1)}m로 계산됩니다. 모서리 위치를 확인하세요.`);
   return null;
 }
