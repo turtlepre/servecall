@@ -1,35 +1,74 @@
 // Frame-by-frame processing: calibration -> region of interest -> detection ->
 // tracking -> bounce -> court position -> call.
+//
+// Everything that depends on what is being practised (serve or groundstrokes:
+// the tapped corners, the judged zone, the watched region, the timers that
+// tell one ball from the next, the judgement itself) comes from the mode
+// profile (modes.js). Court coordinates are the active mode's.
 
 import { homography, invert3, applyH, cameraFromHomography, isConvexQuad } from './geometry.js';
-import { BOX_W, BOX_L, BALL_R, CORNERS, NEAR_BAND, judgeMark } from './court.js';
+import { BALL_R } from './court.js';
 import { bounceParams, contactMark, nominalMark, VERTEX_HEIGHT_DEFAULT } from './bounce.js';
 import { Detector } from './detector.js';
 import { Tracker, TRACKER_DEFAULTS } from './tracker.js';
 import { refineBounceBest, arcBack } from './refine.js';
 import { FrameClock } from './timing.js';
+import { getMode } from './modes.js';
 
 export { FrameClock, TimeSource } from './timing.js';
 
-// Region watched for the ball, in box coordinates (metres) and height.
-const ROI_MARGIN = { center: 2.5, side: 2.5, net: 3.5, back: 5.6, height: 2.4 }; // back: to the baseline
-// Bounces outside this area are ignored as false detections.
-const PLAUSIBLE = { uMin: -5, uMax: BOX_W + 5, vMin: -0.3, vMax: BOX_L + 6 };
-// A serve that was followed but whose bounce could not be found is reported
-// as "unsure", so that silence normally means nothing came over the net.
-const UNSURE = {
-  minSamples: 5, speedFactor: 1.0, pastNet: 0.5, advance: 1.0, // what counts as a serve (see _serveLike)
-  ceiling: 4.5, // m: near the net no served ball is higher than this
-  delay: 0.25, // s to wait after a serve was lost, in case its bounce still turns up
-  wait: 1.0, // ... at most this long when the ball was picked up again
-  overdue: 0.8, // s a serve may be followed low over the court without a bounce being found
-  sameBall: 1.5, // s after a report during which a new track is the same ball, not a new serve
-  hopping: 6.0, // s after a report during which a bounce that is clearly not a first one belongs to that ball, still hopping on
-  rejoin: 0.35, // s within which a ball lost while still high may reappear low over the court
-  arcSpan: 0.45, // s of flight before a bounce used to follow its arc back
-  arcMin: 0.12, // ... and at least this much of it must have been seen
-  second: 2.0, // s after a report within which no other serve can have come over the net
-};
+// How much of what the mode needs to see is inside the picture, from the
+// exact ground mapping H (court -> image) of a W x Hh frame; uv: the tapped
+// corners in court coordinates (they are certainly in front of the camera).
+//   frac:   share of the view zone's ground area inside the frame (10 cm grid)
+//   behind: metres past the far edge of the judged zone (stroke: the
+//           baseline; serve: the service line) over which the zone's whole
+//           width stays in the frame, up to 4 (0 when that edge itself is cut)
+//   wideL, wideR: metres beyond the zone's -u and +u side lines (stroke: the
+//           hitter's left and right singles sidelines; serve: the centre line
+//           and the singles sideline) that stay in the frame along
+//           mode.cover.wideV, up to 2
+//   ok:     stroke: frac >= 0.98 and behind >= 2.5; serve: the whole view
+//           zone (the box plus 1 m) is in the frame
+export function viewCoverage(H, W, Hh, mode, uv) {
+  const cu = uv.reduce((a, p) => a + p[0], 0) / uv.length, cv = uv.reduce((a, p) => a + p[1], 0) / uv.length;
+  const front = Math.sign(H[6] * cu + H[7] * cv + H[8]);
+  const seen = (u, v) => {
+    const w = H[6] * u + H[7] * v + H[8];
+    if (!(w * front > 0)) return false; // behind the camera
+    const x = (H[0] * u + H[1] * v + H[2]) / w, y = (H[3] * u + H[4] * v + H[5]) / w;
+    return x >= 0 && x <= W && y >= 0 && y <= Hh;
+  };
+  const V = mode.viewZone, Z = mode.zone, C = mode.cover;
+  const nu = Math.max(1, Math.round((V.uMax - V.uMin) / 0.1)), nv = Math.max(1, Math.round((V.vMax - V.vMin) / 0.1));
+  let inside = 0;
+  for (let i = 0; i < nu; i++) {
+    const u = V.uMin + (V.uMax - V.uMin) * (i + 0.5) / nu;
+    for (let j = 0; j < nv; j++) if (seen(u, V.vMin + (V.vMax - V.vMin) * (j + 0.5) / nv)) inside++;
+  }
+  const frac = inside / (nu * nv);
+  // What the camera sees of the ground is convex, so a straight segment is
+  // in the frame when both its ends are, and one moved outwards stays in up
+  // to some distance and then leaves for good.
+  const reach = (fits, max) => {
+    if (!fits(0)) return 0;
+    if (fits(max)) return max;
+    let lo = 0, hi = max;
+    for (let it = 0; it < 30; it++) {
+      const m = (lo + hi) / 2;
+      if (fits(m)) lo = m; else hi = m;
+    }
+    return lo;
+  };
+  const behind = reach((d) => seen(Z.uMin, Z.vMax + d) && seen(Z.uMax, Z.vMax + d), 4);
+  const [a, b] = C.wideV;
+  const wideL = reach((w) => seen(Z.uMin - w, a) && seen(Z.uMin - w, b), 2);
+  const wideR = reach((w) => seen(Z.uMax + w, a) && seen(Z.uMax + w, b), 2);
+  const ok = C.full
+    ? seen(V.uMin, V.vMin) && seen(V.uMax, V.vMin) && seen(V.uMax, V.vMax) && seen(V.uMin, V.vMax)
+    : frac >= C.minFrac && behind >= C.minBehind;
+  return { frac, behind, wideL, wideR, ok };
+}
 
 // Joins detections that belong to one ball. Against a white line or the net
 // tape the ball can come out as a main blob plus a few stray pixels beside
@@ -63,6 +102,7 @@ export const DEFAULT_SETTINGS = {
 };
 
 export class Pipeline {
+  // settings.mode: 'serve' (default) or 'stroke'.
   constructor(settings = {}) {
     this.s = { ...DEFAULT_SETTINGS, ...settings };
     this.detector = new Detector();
@@ -71,6 +111,26 @@ export class Pipeline {
     this.lastCands = [];
     this.stats = { frames: 0, skipped: 0 };
     this.clock = new FrameClock();
+    this.mode = getMode(settings.mode); // the active profile
+    this._applyMode();
+  }
+
+  // Detector and tracker settings that belong to the practice mode.
+  _applyMode() {
+    this.detector.configure(this.mode.detector);
+    this.tracker.configure(this.mode.tracker);
+  }
+
+  // Switches the practice mode. The corners mean other lines in the other
+  // mode, so the calibration is dropped, and with it everything that was
+  // being followed.
+  setMode(key) {
+    this.mode = getMode(key);
+    this.calib = null;
+    this._applyMode();
+    this.resetState();
+    this.lastCands = [];
+    return this.mode;
   }
 
   setThreshold(thr) {
@@ -96,29 +156,34 @@ export class Pipeline {
   //  - if the line of sight meets the ground before it gets back to the net,
   //    the ball is in front of that ground point (the point must lie in the
   //    lane of this court, or the ball may belong to the court next door);
-  //  - if at the net the line of sight is higher than any serve flies, the
-  //    ball is nearer than the net.
+  //  - if at the net the line of sight is higher than any ball flies there
+  //    (`ceiling`), the ball is nearer than the net.
+  // The ceiling has two jobs with different needs (see _bornPast), so the
+  // profile gives one value for each: unsure.pastCeiling is the default,
+  // used as the evidence that a ball is past the net.
   // anyLane: the question is only "past the net or not", on whichever court.
-  _pastNet(x, y, anyLane = false) {
-    const c = this.calib;
+  _pastNet(x, y, anyLane = false, ceiling = this.mode.unsure.pastCeiling) {
+    const c = this.calib, U = this.mode.unsure, L = this.mode.plausible;
     const [cu, cv, ch] = c.cam.C;
-    if (!(cv > UNSURE.pastNet)) return false; // the camera itself must stand on the receiver's side
+    if (!(cv > U.pastNet)) return false; // the camera itself must stand on the receiver's side
     const d = c.cam.ray(x, y);
     const g = d[2] < 0 ? -ch / d[2] : NaN; // along the line of sight to the ground
     const gu = cu + g * d[0];
-    const inLane = d[2] < 0 && (anyLane || (gu > PLAUSIBLE.uMin && gu < PLAUSIBLE.uMax));
+    const inLane = d[2] < 0 && (anyLane || (gu > L.uMin && gu < L.uMax));
     if (!(d[1] < 0)) return inLane; // looking away from the net: all of this line of sight is past it
-    const zAtNet = ch + ((UNSURE.pastNet - cv) / d[1]) * d[2];
-    if (zAtNet > UNSURE.ceiling) return true;
+    const zAtNet = ch + ((U.pastNet - cv) / d[1]) * d[2];
+    if (zAtNet > ceiling) return true;
     return zAtNet < 0 && inLane;
   }
 
   // Was this track first seen on the receiver's side of the net? A serve is
   // first seen far away or high up, where that cannot be said. A ball first
   // seen low on this side (of this court or the next) is another ball, or
-  // one that has bounced, or one coming back from the fence.
+  // one that has bounced, or one coming back from the fence. (Uses
+  // unsure.bornCeiling: a lob seen high over the hitter's side has a line of
+  // sight that crosses the net high up, and must not count as born past it.)
   _bornPast(tr) {
-    if (tr.bornPast === undefined) tr.bornPast = !!tr.first && this._pastNet(tr.first.x, tr.first.y, true);
+    if (tr.bornPast === undefined) tr.bornPast = !!tr.first && this._pastNet(tr.first.x, tr.first.y, true, this.mode.unsure.bornCeiling);
     return tr.bornPast;
   }
 
@@ -126,14 +191,14 @@ export class Pipeline {
   // it advanced away from the net (ground points of its samples), and
   // whether it was seen certainly past the net.
   _motion(tr) {
-    const c = this.calib, P = tr.pts;
+    const c = this.calib, P = tr.pts, U = this.mode.unsure;
     const out = { fast: false, advance: 0, past: false };
-    if (tr.count < UNSURE.minSamples || P.length < UNSURE.minSamples) return out;
+    if (tr.count < U.minSamples || P.length < U.minSamples) return out;
     const dur = P[P.length - 1].t - P[0].t;
     if (!(dur > 0)) return out;
     let len = 0;
     for (let i = 1; i < P.length; i++) len += Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y);
-    out.fast = len / dur >= UNSURE.speedFactor * this.tracker.o.vMin;
+    out.fast = len / dur >= U.speedFactor * this.tracker.o.vMin;
     let vFirst = null, vBest = -Infinity;
     for (const p of P) {
       if (!out.past && this._pastNet(p.x, p.y)) out.past = true;
@@ -154,7 +219,7 @@ export class Pipeline {
   _serveLike(tr) {
     if (tr.foreign || this._bornPast(tr)) return false;
     const m = this._motion(tr);
-    return m.fast && m.past && m.advance >= UNSURE.advance;
+    return m.fast && m.past && m.advance >= this.mode.unsure.advance;
   }
 
   // The same, but for a ball lost before it was certainly past the net:
@@ -163,29 +228,38 @@ export class Pipeline {
   _approach(tr) {
     if (tr.foreign || this._bornPast(tr)) return false;
     const m = this._motion(tr);
-    return m.fast && m.advance >= UNSURE.advance;
+    return m.fast && m.advance >= this.mode.unsure.advance;
   }
 
   // Does this track belong to a ball that has already been reported (called,
   // or announced as not judged)? Tracks that existed when that ball bounced
   // or was lost follow the same ball, and so does one that appears within
-  // the next second and a half, while that ball is still flying on to its
-  // second bounce. (The next serve cannot be in view that soon; a ball
-  // hopping on or coming back from the fence later than that is told apart
-  // by where it is first seen and by its arc.)
+  // the next unsure.sameBall seconds (1.5 for serves), while that ball is
+  // still flying on to its second bounce. (The next serve cannot be in view
+  // that soon; a ball hopping on or coming back from the fence later than
+  // that is told apart by where it is first seen and by its arc.)
   _reported(tr) {
-    return tr.born - this.lastEventT < UNSURE.sameBall;
+    return tr.born - this.lastEventT < this.mode.unsure.sameBall;
   }
 
-  // points: 4 image points [x, y] in CORNERS order, frame size in pixels.
+  // points: 4 image points [x, y] in the mode's tap order (mode.corners),
+  // frame size in pixels. The court coordinates of the points come from
+  // mode.resolveCorners (stroke mode tells from the taps which side the
+  // camera is on); calib.uv and calib.side record what was used, and
+  // calib.coverage how much of the view zone the frame shows. In stroke mode
+  // a tap order that no camera could have seen is refused (throws, with a
+  // message for the player).
   setCalibration(points, frameW, frameH) {
     if (!points || points.length !== 4 || !isConvexQuad(points)) throw new Error('코너 4개가 볼록한 사각형을 이루지 않습니다.');
-    const uv = CORNERS.map((c) => c.uv);
+    const mode = this.mode;
+    const { uv, side } = mode.resolveCorners(points);
     const H = homography(uv, points);
     if (!H) throw new Error('코너 위치로 코트를 계산할 수 없습니다.');
     const Hinv = invert3(H);
     const cam = cameraFromHomography(H, frameW, frameH, this.s.fallbackHfov);
     if (!cam) throw new Error('카메라 위치를 계산할 수 없습니다.');
+    const problem = mode.checkCamera ? mode.checkCamera(cam, side, mode.unsure.pastNet) : null;
+    if (problem) throw new Error(problem);
     const roi = this._roi(H, cam, frameW, frameH);
     const f = cam.f;
     // Expected ball diameter (px) over the watched volume.
@@ -200,26 +274,22 @@ export class Pipeline {
     if (!Number.isFinite(dMin)) { dMin = 2; dMax = 12; }
     // Sign of the inverse mapping's denominator for points on the court;
     // image points above the horizon have the opposite sign.
-    const centre = applyH(H, BOX_W / 2, BOX_L / 2);
+    const Z = mode.zone;
+    const zu = (Z.uMin + Z.uMax) / 2, zv = (Z.vMin + Z.vMax) / 2; // middle of the judged zone
+    const centre = applyH(H, zu, zv);
     const wSign = Math.sign(Hinv[6] * centre[0] + Hinv[7] * centre[1] + Hinv[8]) || 1;
-    this.calib = { points, frameW, frameH, H, Hinv, cam, roi, f, dMin, dMax, wSign };
+    const coverage = viewCoverage(H, frameW, frameH, mode, uv);
+    this.calib = { points, frameW, frameH, H, Hinv, cam, roi, f, dMin, dMax, wSign, uv, side, coverage };
     this.pendingLost = null;
     this.lostHigh = null;
     this.lastEventT = -Infinity;
-    const s = roi.scale;
-    const dm = Math.max(2, dMax * s);
-    this.detector.configure({
-      threshold: this.s.threshold,
-      minArea: 2,
-      maxArea: Math.max(60, Math.round(14 * dm * dm)),
-      maxSpan: Math.max(18, Math.round(7 * dm)),
-    });
+    this._sizeLimits();
     this.detector.reset();
     // Image-speed thresholds scale with the focal length (px per radian).
     const k = f / 1000;
-    // Which way is up in the picture, at the middle of the box.
+    // Which way is up in the picture, at the middle of the judged zone.
     let up = [0, -1];
-    const g0 = cam.project(BOX_W / 2, BOX_L / 2, 0), g1 = cam.project(BOX_W / 2, BOX_L / 2, 1);
+    const g0 = cam.project(zu, zv, 0), g1 = cam.project(zu, zv, 1);
     if (g0 && g1) {
       const n = Math.hypot(g1[0] - g0[0], g1[1] - g0[1]);
       if (n > 1e-6) up = [(g1[0] - g0[0]) / n, (g1[1] - g0[1]) / n];
@@ -236,9 +306,39 @@ export class Pipeline {
     return this.calib;
   }
 
+  // The detector's ball-size limits, in processed pixels: from the largest
+  // ball the watched volume can show and the processing scale.
+  _sizeLimits() {
+    const c = this.calib;
+    const dm = Math.max(2, c.dMax * c.roi.scale);
+    this.detector.configure({
+      threshold: this.s.threshold,
+      minArea: 2,
+      maxArea: Math.max(60, Math.round(14 * dm * dm)),
+      maxSpan: Math.max(18, Math.round(7 * dm)),
+    });
+  }
+
+  // Changes the processing resolution (for a phone that cannot keep up).
+  // Unlike a new calibration this keeps everything being followed (tracks,
+  // a ball lost a moment ago, the last report), because during groundstroke
+  // practice there is always a ball in play. Only the region's scale and the
+  // ball-size limits change; the region itself and the court stay where they
+  // are. (The detector restarts its frame history at the new size, which
+  // costs it two frames.)
+  setMaxPixels(n) {
+    this.s.maxPixels = n;
+    const c = this.calib;
+    if (!c) return;
+    c.roi = this._roi(c.H, c.cam, c.frameW, c.frameH);
+    this._sizeLimits();
+  }
+
+  // The watched volume (mode.roi, court metres and height) as a region of
+  // the frame, with the processing scale that keeps it under maxPixels.
   _roi(H, cam, W, Hh) {
-    const m = ROI_MARGIN;
-    const us = [-m.center, BOX_W + m.side], vs = [-m.net, BOX_L + m.back], zs = [0, m.height];
+    const m = this.mode.roi;
+    const us = [m.uMin, m.uMax], vs = [m.vMin, m.vMax], zs = [0, m.height];
     const corners3d = [];
     for (const u of us) for (const v of vs) for (const z of zs) corners3d.push([u, v, z]);
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -271,7 +371,7 @@ export class Pipeline {
   }
 
   // Image point of the ball centre at the bounce vertex -> the point on the
-  // court below it, in box metres. z is the height of the ball centre there.
+  // court below it, in court metres. z is the height of the ball centre there.
   imageToCourt(x, y, z = VERTEX_HEIGHT_DEFAULT) {
     const c = this.calib;
     const [ug, vg] = applyH(c.Hinv, x, y);
@@ -281,7 +381,7 @@ export class Pipeline {
     return { u: ug + (cu - ug) * k, v: vg + (cv - vg) * k, uRaw: ug, vRaw: vg };
   }
 
-  // Box point -> image point (for drawing).
+  // Court point -> image point (for drawing).
   courtToImage(u, v) {
     return applyH(this.calib.H, u, v);
   }
@@ -292,6 +392,7 @@ export class Pipeline {
   process(tRaw, rgba, w, h, opts = {}) {
     const c = this.calib;
     if (!c) return { events: [], cands: [] };
+    const mode = this.mode, U = mode.unsure, PL = mode.plausible;
     const t = opts.trusted || this.s.dejitter === false ? tRaw : this.clock.map(tRaw);
     this.stats.frames++;
     const raw = this.detector.process(rgba, w, h);
@@ -316,16 +417,16 @@ export class Pipeline {
     // Note when a track starts to look like a serve, while its early samples
     // are still held; later only its most recent samples remain.
     for (const tr of this.tracker.tracks) {
-      if (!tr.done && !tr.serveLike && tr.count >= UNSURE.minSamples && this._serveLike(tr)) { tr.serveLike = true; tr.serveT = t; }
+      if (!tr.done && !tr.serveLike && tr.count >= U.minSamples && this._serveLike(tr)) { tr.serveLike = true; tr.serveT = t; }
     }
     // A ball was lost while still high (see below). If a ball now appears
     // low over this side of the net, it did come down here: a serve that
     // will not be judged unless its bounce still turns up.
-    if (this.lostHigh && t - this.lostHigh.t > UNSURE.rejoin) this.lostHigh = null;
+    if (this.lostHigh && t - this.lostHigh.t > U.rejoin) this.lostHigh = null;
     if (this.lostHigh && !this.pendingLost) {
       for (const tr of this.tracker.tracks) {
         if (tr.born !== t || !this._bornPast(tr)) continue;
-        this.pendingLost = { t: this.lostHigh.t, due: t + UNSURE.delay, why: 'rejoin' };
+        this.pendingLost = { t: this.lostHigh.t, due: t + U.delay, why: 'rejoin' };
         this.lostHigh = null;
         break;
       }
@@ -360,7 +461,7 @@ export class Pipeline {
           }
         }
       }
-      const ok = court.u >= PLAUSIBLE.uMin && court.u <= PLAUSIBLE.uMax && court.v >= PLAUSIBLE.vMin && court.v <= PLAUSIBLE.vMax;
+      const ok = court.u >= PL.uMin && court.u <= PL.uMax && court.v >= PL.vMin && court.v <= PL.vMax;
       // Has this ball bounced on this side before, on this same track?
       const landedBefore = !!tr.landed;
       if (ok) tr.landed = true;
@@ -373,15 +474,15 @@ export class Pipeline {
       // over a few frames its speed along the line of sight cannot be told,
       // and a slow hop can pass for a fast flight.)
       const tb = fit3d ? fit3d.t : b.t;
-      const seen = ok ? tr.pts.filter((p) => p.t < tb - 1e-6 && p.t > tb - UNSURE.arcSpan) : [];
-      const arc = seen.length && tb - seen[0].t >= UNSURE.arcMin
+      const seen = ok ? tr.pts.filter((p) => p.t < tb - 1e-6 && p.t > tb - U.arcSpan) : [];
+      const arc = seen.length && tb - seen[0].t >= U.arcMin
         ? arcBack(c.cam, fit3d ? [fit3d.u, fit3d.v, zVertex] : [flat.u, flat.v, zVertex], tb, seen) : null;
-      const fromFar = !!arc && court.v - arc.near < UNSURE.pastNet;
+      const fromFar = !!arc && court.v - arc.near < U.pastNet;
       if (arc && arc.far <= 0) tr.foreign = true;
       // A serve was lost a moment ago and this track appeared afterwards:
       // the same ball, picked up again.
       const pl0 = this.pendingLost;
-      const afterLost = !!pl0 && b.born >= pl0.t - 0.02 && b.t - pl0.t < UNSURE.sameBall;
+      const afterLost = !!pl0 && b.born >= pl0.t - 0.02 && b.t - pl0.t < U.sameBall;
       // If this bounce is not called: does it belong to a serve, which then
       // goes unjudged? Not when that ball has been reported already, or runs
       // towards the net, or was first seen low over this side. Otherwise
@@ -390,11 +491,11 @@ export class Pipeline {
       // a serve and the ball is still travelling away from the net (a later
       // bounce of a serve whose first one was missed).
       const own = afterLost || (!tr.foreign && !this._bornPast(tr));
-      const possible = !!arc && court.v - arc.far < UNSURE.pastNet && arc.fwd > 1; // (a ball dropped on the spot, or crossing the court, is no serve)
+      const possible = !!arc && court.v - arc.far < U.pastNet && arc.fwd > 1; // (a ball dropped on the spot, or crossing the court, is no serve)
       const onward = !arc || arc.near > 0;
       // (a bounce whose arc clearly began on this side, soon after a report:
       // the reported ball hopping on, not a serve that was missed)
-      const hopping = !!arc && court.v - arc.far > UNSURE.pastNet && tb - this.lastEventT < UNSURE.hopping;
+      const hopping = !!arc && court.v - arc.far > U.pastNet && tb - this.lastEventT < U.hopping;
       const wasServe = !this._reported(tr) && own && !hopping && (possible || ((!!tr.serveLike || afterLost) && onward));
       // keepOpen: this was no bounce on this court at all; the tracker had
       // closed the track, let it go on looking.
@@ -410,15 +511,15 @@ export class Pipeline {
       // call, and a bounce found late on a long-followed track is not the
       // first one.
       const after = b.post[b.post.length - 1].t - b.post[0].t;
-      if (!fit3d && (b.post.length < 3 || after < 0.045 || b.t - b.born > 1.4)) { unjudged = b.t; continue; }
+      if (!fit3d && (b.post.length < 3 || after < 0.045 || b.t - b.born > U.flatAge)) { unjudged = b.t; continue; }
       // The ball was out of sight for several frames just when it bounced.
       if (b.loose) { unjudged = b.t; continue; }
-      if (!mark) mark = nominalMark(court.u, court.v);
-      const call = judgeMark(mark, court);
+      if (!mark) mark = nominalMark(court.u, court.v, mode.bounce);
+      const call = mode.judge(mark, court);
       // Without the flight fit the point is rougher: widen the "close" band.
-      if (method === '2d') call.near = Math.abs(call.gap) < 2 * NEAR_BAND;
+      if (method === '2d') call.near = Math.abs(call.gap) < 2 * mode.nearBand;
       const { track, ...rest } = b;
-      calls.push({ type: 'bounce', ...rest, court, flat, method, fit3d, mark, zVertex, call });
+      calls.push({ type: 'bounce', ...rest, mode: mode.key, court, flat, method, fit3d, mark, zVertex, call });
     }
     if (calls.length) {
       // Two tracks can follow one ball (a stray blob beside it); the ball
@@ -429,12 +530,12 @@ export class Pipeline {
     }
     // Serves that were followed but not judged.
     // (why: which rule spoke, for the test harness and the debug overlay)
-    // (Not within two seconds of a report: no other ball can have come over
-    // the net and down that soon; it is the reported ball again, back from
-    // a high bounce.)
+    // (Not within unsure.second of a report, two seconds for serves: no
+    // other ball can have come over the net and down that soon; it is the
+    // reported ball again, back from a high bounce.)
     const flag = (tEvent, why) => {
       this.pendingLost = null;
-      if (tEvent - this.lastEventT > UNSURE.second) events.push({ type: 'unsure', t: tEvent, why });
+      if (tEvent - this.lastEventT > U.second) events.push({ type: 'unsure', t: tEvent, why, mode: mode.key });
     };
     if (events.length) this.pendingLost = null;
     else if (unjudged !== null) flag(unjudged, 'bounce');
@@ -443,7 +544,7 @@ export class Pipeline {
       for (const tr of this.tracker.ended) {
         if (this._reported(tr) || tr.foreign) continue;
         const tEnd = tr.pts[tr.pts.length - 1].t;
-        if (tr.serveLike || this._serveLike(tr)) { this.pendingLost = { t: tEnd, due: t + UNSURE.delay }; break; }
+        if (tr.serveLike || this._serveLike(tr)) { this.pendingLost = { t: tEnd, due: t + U.delay }; break; }
         // ... or a ball lost while still high: stopped by the net, or over
         // the court and out of sight. Remember it for a moment.
         if (this._approach(tr)) this.lostHigh = { t: tEnd };
@@ -453,13 +554,13 @@ export class Pipeline {
       // the moment of the loss can be that ball; the next serve must not
       // hold the announcement back.
       const pl = this.pendingLost;
-      if (pl && t >= pl.due && (t >= pl.t + UNSURE.wait || !this.tracker.busy(pl.t + 0.5))) flag(pl.t, pl.why || 'lost');
+      if (pl && t >= pl.due && (t >= pl.t + U.wait || !this.tracker.busy(pl.t + 0.5))) flag(pl.t, pl.why || 'lost');
       else if (!pl) {
         // A serve still being followed long after it came down over the
         // court: its bounce was not recognised.
         for (const tr of this.tracker.tracks) {
           if (tr.done || !tr.serveLike || tr.foreign || this._reported(tr)) continue;
-          if (t - tr.serveT > Math.max(UNSURE.overdue, 20 * this.tracker.period)) { tr.done = true; flag(tr.serveT, 'overdue'); break; }
+          if (t - tr.serveT > Math.max(U.overdue, 20 * this.tracker.period)) { tr.done = true; flag(tr.serveT, 'overdue'); break; }
         }
       }
     }
