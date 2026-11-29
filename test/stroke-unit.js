@@ -1,22 +1,24 @@
 // Stroke mode unit tests: node test/stroke-unit.js
 //
-// Mode profiles, the stroke judgement and its words, telling the camera side
-// from the taps, refusing impossible tap orders, view coverage, and a handful
-// of ideal groundstrokes (projected ball positions instead of the detector)
-// through the pipeline in stroke mode.
+// Mode profiles (and checked variants of them), the stroke judgement and its
+// words, telling the camera side from the taps, refusing every tap order that
+// gives a wrong court (and the camera end that decides the half turn), view
+// coverage, the two ceilings of the past-the-net test, and a handful of ideal
+// groundstrokes (projected ball positions instead of the detector) through
+// the pipeline in stroke mode, with and without the flight fit.
 //
 // Stroke coordinates: u = world X of test/sim.js (positive to the hitter's
 // right), v = Y - NET_Y (metres past the net).
 
-import { Pipeline } from '../src/pipeline.js';
+import { Pipeline, viewCoverage } from '../src/pipeline.js';
 import { MODES, MODE_KEYS, getMode } from '../src/modes.js';
 import {
   judgeStroke, judgeStrokePoint, phraseStroke, labelStroke, depthWords, resolveStrokeCorners, quadSignedArea,
   strokeCameraProblem, STROKE_CORNERS, STROKE_ZONE, STROKE_MID, CAMERA_ENDS, BASELINE, SERVICE_LINE,
 } from '../src/stroke.js';
 import { CORNERS, GUIDE_LINES, NEAR_BAND, BOX_W, BOX_L, CONTACT_RADIUS, judgeMark, phrase, label, rectSignedDistance } from '../src/court.js';
-import { contactMark } from '../src/bounce.js';
-import { applyH } from '../src/geometry.js';
+import { contactMark, nominalMark, NOMINAL_SERVE } from '../src/bounce.js';
+import { applyH, homography } from '../src/geometry.js';
 import { makeCamera, aimServe, ballAt, rng, boxToWorld, NET_Y, BALL_R } from './sim.js';
 import { makeServes } from './accuracy.js';
 
@@ -186,6 +188,7 @@ const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
   const corner = j(4.4, 12.5);
   check('out both ways: the larger miss names it', !corner.in && corner.dir === 'long' && near(corner.gap, Math.hypot(0.285, 0.615) - CONTACT_RADIUS, 1e-9));
   check('wide beats long when it is the larger miss', j(-5.2, 12.0).dir === 'wide');
+  check('out both ways by nearly the same: still the larger miss', j(4.115 + 0.30, BASELINE + 0.31).dir === 'long' && j(4.115 + 0.31, BASELINE + 0.30).dir === 'wide' && j(-4.115 - 0.31, BASELINE + 0.30).dir === 'wide');
   check('short: before the back edge of the service line', j(1, 5.0).short && j(1, SERVICE_LINE - 0.01).short && !j(1, SERVICE_LINE + 0.01).short);
   check('close inside the baseline', j(3, 11.83).near && !j(3, 11.80).near);
   check('close inside a sideline', j(4.05, 8).near && j(-4.05, 8).near && !j(3.9, 8).near);
@@ -483,6 +486,26 @@ const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
   const sp = new Pipeline();
   const sc = sp.setCalibration(CORNERS.map((c) => a25.project([...boxToWorld(c.uv[0], c.uv[1]), 0]).slice(0, 2)), W, H);
   const se = expected(a25, MODES.serve);
+  // around the thresholds of "ok" (frac 0.98 and 2.5 m past the baseline)
+  for (const [label, pos, target, ok, inRange] of [
+    ['almost all of the zone, 2.3 m past the baseline', [6, 30, 2.5], [-1, 20, -1], false, (c) => c.frac >= 0.98 && c.behind >= 2.0 && c.behind < 2.5],
+    ['93 % of the zone, 2.7 m past the baseline', [4.5, 30, 2], [-3, 19, -1], false, (c) => c.frac >= 0.9 && c.frac < 0.98 && c.behind >= 2.5],
+    ['99 % of the zone, 2.7 m past the baseline', [5.5, 30, 2.5], [-1, 21, -1], true, (c) => c.frac >= 0.98 && c.behind >= 2.5 && c.behind < 3],
+  ]) {
+    const cam = makeCamera({ pos, target, W, H, hfov: 66 });
+    const pipe = new Pipeline({ mode: 'stroke' });
+    pipe.setCalibration(tapsFor(cam, 1), W, H);
+    const cov = pipe.calib.coverage, e = expected(cam, MODES.stroke);
+    check(`coverage near the thresholds: ${label}`, cov.ok === ok && inRange(cov) && near(cov.frac, e.frac, 0.002) && near(cov.behind, e.behind, 0.01), JSON.stringify(cov));
+  }
+  // ground behind the camera is never in view (a homography alone would
+  // put it in the sky, mirrored): a camera on the court looking up
+  {
+    const cam = makeCamera({ pos: [0, NET_Y + 6, 1.0], target: [0, NET_Y - 10, 2.0], W, H, hfov: 66 });
+    const quad = [[-2, 1], [2, 1], [2, 4], [-2, 4]];
+    const cov = viewCoverage(homography(quad, quad.map(([u, v]) => cam.project([...strokeToWorld(u, v), 0]).slice(0, 2))), W, H, MODES.stroke, quad);
+    check('coverage counts nothing behind the camera', cov.frac === expected(cam, MODES.stroke).frac && cov.frac === 0 && cov.behind === 0 && !cov.ok, JSON.stringify(cov));
+  }
   check('serve coverage: box plus 1 m in view from spot A', sc.coverage.ok && sc.coverage.frac === 1 && near(sc.coverage.behind, se.behind, 0.01) && near(sc.coverage.wideL, se.wideL, 0.01) && near(sc.coverage.wideR, se.wideR, 0.01), JSON.stringify(sc.coverage));
   check('serve calib uv and side', same(sc.uv, CORNERS.map((c) => c.uv)) && sc.side === 1);
 }
@@ -521,9 +544,9 @@ function makeStrokes(n, seed) {
 
 // One continuous stream: a ball every `gap` seconds; hide(i, tl) hides ball i
 // at time tl of its flight. Returns the events and, per ball, its call.
-function runStrokes({ spot = 'FENCE30', mirror = 1, fps = 30, strokes, gap = 4, sigma = 0.3, hide = null, onFrame = null }) {
+function runStrokes({ spot = 'FENCE30', mirror = 1, fps = 30, strokes, gap = 4, sigma = 0.3, hide = null, onFrame = null, settings = {} }) {
   const cam = camera(spot, mirror);
-  const pipe = new Pipeline({ mode: 'stroke' });
+  const pipe = new Pipeline({ mode: 'stroke', ...settings });
   pipe.setCalibration(tapsFor(cam, mirror), W, H, { cameraEnd: endOf(spot) });
   let cur = [];
   pipe.detector.process = () => cur;
@@ -662,6 +685,58 @@ for (const [spot, mirror, fps] of [['FENCE30', 1, 30], ['FENCE30', -1, 60], ['FE
   check('setMaxPixels rescales the region only', a && a.roi.scale < b.roi.scale && a.roi.x === b.roi.x && a.roi.y === b.roi.y && a.roi.w === b.roi.w && a.roi.h === b.roi.h && a.roi.outW * a.roi.outH <= 300000 * 1.01 && a.maxArea < b.maxArea,
     JSON.stringify({ b: b && b.roi, a: a && a.roi }));
   check('ball still called after the change', !!res.calls[0] && res.events.filter((e) => e.type === 'bounce').length === 1);
+}
+
+// the two ceilings: first seen high over the hitter's side is not "born
+// past the net" (bornCeiling), while seen past the net is (pastCeiling)
+{
+  const cam = camera('FENCE30');
+  const pipe = new Pipeline({ mode: 'stroke' });
+  pipe.setCalibration(tapsFor(cam, 1), W, H);
+  const U = MODES.stroke.unsure;
+  // a lob 7 m up, 5 m before the net: its line of sight crosses the net between the two ceilings
+  const q = cam.project([...strokeToWorld(0, -5), 7]);
+  const C = pipe.calib.cam.C, d = pipe.calib.cam.ray(q[0], q[1]);
+  const zAtNet = C[2] + ((U.pastNet - C[1]) / d[1]) * d[2];
+  check('a lob over the hitter\'s side crosses the net between the two ceilings', U.pastCeiling < zAtNet && zAtNet < U.bornCeiling, zAtNet.toFixed(2));
+  check('stroke: seen there, it is past the net (pastCeiling)', pipe._pastNet(q[0], q[1]) === true);
+  check('stroke: first seen there, it was not born past the net (bornCeiling)', pipe._bornPast({ first: { x: q[0], y: q[1] } }) === false);
+  // serve: one ceiling for both, as before
+  const sc = makeCamera({ pos: [6.5, 25.3, 2.5], target: [-2.05, 15.6, 0.3], W, H, hfov: 66 });
+  const sp = new Pipeline();
+  sp.setCalibration(CORNERS.map((c) => sc.project([...boxToWorld(c.uv[0], c.uv[1]), 0]).slice(0, 2)), W, H);
+  const sq = sc.project([...boxToWorld(2, -5), 7]);
+  const sC = sp.calib.cam.C, sd = sp.calib.cam.ray(sq[0], sq[1]);
+  const sz = sC[2] + ((MODES.serve.unsure.pastNet - sC[1]) / sd[1]) * sd[2];
+  check('serve: the same ball counts as born past the net (both ceilings 4.5 m)', sz > 4.5 && sz < 9 && sp._bornPast({ first: { x: sq[0], y: sq[1] } }) === true && sp._pastNet(sq[0], sq[1]) === true, sz.toFixed(2));
+}
+
+// without the flight fit (the 2D path): the stroke nominal mark, the doubled
+// "close" band
+{
+  // balls aimed 5-20 cm from the lines, and some anywhere
+  const r = rng(31);
+  const set = makeStrokes(10, 33);
+  for (let guard = 0; set.length < 22 && guard < 400; guard++) {
+    const line = r();
+    const off = (r() < 0.5 ? -1 : 1) * r.range(0.05, 0.2);
+    const u = line < 0.5 ? (r() < 0.5 ? -1 : 1) * (4.115 + off) : r.range(-3.5, 3.5), v = line < 0.5 ? r.range(7.5, 11) : BASELINE + off;
+    const traj = aimServe({ start: [r.range(-2, 2), r.range(-0.8, 0), r.range(0.8, 1.0)], X: u, Y: NET_Y + v, speed: r.range(20, 30), spin: r.range(5, 20), e: 0.78, mu: 0.65, tauC: 0.0045, tMax: 3.5 });
+    if (!traj || traj.netClear < 0.05) continue;
+    let gap = Infinity, reach = -Infinity;
+    for (const dd of traj.contact.mark) { gap = Math.min(gap, rectSignedDistance(dd.X, dd.Y - NET_Y, STROKE_ZONE) - dd.a); reach = Math.max(reach, dd.Y - NET_Y + dd.a); }
+    set.push({ traj, u: traj.contact.X, v: traj.contact.Y - NET_Y, gap, depth: gap <= 0 ? Math.max(0, BASELINE - reach) : null });
+  }
+  const res = runStrokes({ strokes: set, settings: { refine3d: false } });
+  const calls = res.events.filter((e) => e.type === 'bounce');
+  const o = summarize(set, res);
+  console.log(`stroke e2e 2D path (no flight fit) FENCE30 30 fps: ${show(o)}`);
+  check('2D path: calls made without the flight fit', set.length === 22 && o.called >= 18 && o.extra === 0 && calls.every((e) => e.method === '2d' && e.fit3d === null && e.mode === 'stroke'), show(o));
+  check('2D path: calls right', o.wrongClear === 0 && o.sideWrong === 0, show(o));
+  const sMark = (e) => nominalMark(e.court.u, e.court.v, MODES.stroke.bounce);
+  check('2D path: the mark is the typical groundstroke\'s (not a serve\'s)', calls.every((e) => same(e.mark, sMark(e))) && calls.some((e) => !same(sMark(e), nominalMark(e.court.u, e.court.v, NOMINAL_SERVE))));
+  const band = calls.filter((e) => Math.abs(e.call.gap) >= MODES.stroke.nearBand && Math.abs(e.call.gap) < 2 * MODES.stroke.nearBand);
+  check('2D path: "close" within twice the near band', calls.every((e) => e.call.near === (Math.abs(e.call.gap) < 2 * MODES.stroke.nearBand)) && band.length > 0 && band.every((e) => e.call.near), `${band.length} calls between one and two bands`);
 }
 
 // switching modes
