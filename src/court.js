@@ -92,6 +92,14 @@ export function boxSignedDistance(u, v) {
   return Math.hypot(Math.max(du, 0), Math.max(dv, 0));
 }
 
+// The same for any rectangle { uMin, uMax, vMin, vMax } (other modes judge
+// other parts of the court; the serve box keeps its own function above).
+export function rectSignedDistance(u, v, r) {
+  const du = Math.max(r.uMin - u, u - r.uMax), dv = Math.max(r.vMin - v, v - r.vMax);
+  if (du <= 0 && dv <= 0) return Math.max(du, dv);
+  return Math.hypot(Math.max(du, 0), Math.max(dv, 0));
+}
+
 // Judges a contact mark given as discs { u, v, a } (centre and radius, m).
 // The ball is in when any disc touches the box (lines included).
 // Returns { in, dir, gap, near, u, v }:
@@ -119,7 +127,9 @@ export function judge(u, v) {
   return judgeMark([{ u, v, a: CONTACT_RADIUS }]);
 }
 
-function distanceWords(m) {
+// How far a ball missed, as spoken: 5 cm steps, then metres and tens of
+// centimetres, at most "3미터 이상". (Stroke mode speaks its outs this way too.)
+export function distanceWords(m) {
   const cm = Math.max(5, Math.round(m * 100 / 5) * 5);
   if (cm < 100) return `${cm}센티`;
   if (m >= 3) return '3미터 이상';
