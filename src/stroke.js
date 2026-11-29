@@ -145,9 +145,12 @@ function lengthText(m) {
   return cm < 100 ? `${cm}cm` : `${m.toFixed(1)}m`;
 }
 
-// Short label for the screen.
+// Short label for the screen. The depth is rounded as depthWords rounds it
+// below 3 m (tenths, at least 0.1 m), so the screen and the voice agree for
+// a ball whose mark reaches the baseline but starts well inside it (not
+// "close", depth 0): "0.1m" with "10센티", never "0.0m".
 export function labelStroke(j) {
-  if (j.in) return { main: 'IN', sub: j.near ? '라인 근처' : j.short ? '짧음 (서비스라인 앞)' : `베이스라인 ${j.depth.toFixed(1)}m 안쪽` };
+  if (j.in) return { main: 'IN', sub: j.near ? '라인 근처' : j.short ? '짧음 (서비스라인 앞)' : `베이스라인 ${(Math.max(1, Math.round(j.depth * 10)) / 10).toFixed(1)}m 안쪽` };
   return { main: 'OUT', sub: `${DIR_WORDS[j.dir]} ${lengthText(j.gap)}` };
 }
 

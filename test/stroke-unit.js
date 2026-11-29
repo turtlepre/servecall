@@ -182,6 +182,12 @@ const tryCalib = (pipe, pts) => {
   check('label: long out in cm', same(labelStroke(out('long', 0.4)), { main: 'OUT', sub: '길게 40cm' }));
   check('label: wide out in cm', same(labelStroke(out('wide', 0.3)), { main: 'OUT', sub: '옆으로 30cm' }));
   check('label: metres from 1 m', same(labelStroke(out('long', 1.24)), { main: 'OUT', sub: '길게 1.2m' }) && labelStroke(out('long', 0.996)).sub === '길게 1.0m' && labelStroke(out('wide', 0.004)).sub === '옆으로 1cm');
+  check('label: the depth as spoken (tenths, at least 0.1 m)', labelStroke(call({ depth: 0.013 })).sub === '베이스라인 0.1m 안쪽' && labelStroke(call({ depth: 0 })).sub === '베이스라인 0.1m 안쪽'
+    && labelStroke(call({ depth: 0.96 })).sub === '베이스라인 1.0m 안쪽' && labelStroke(call({ depth: 2.94 })).sub === '베이스라인 2.9m 안쪽');
+  // a mark that reaches the baseline from 13 cm inside: not "close", depth 0
+  const edge = judgeStroke(contactMark(1.0, 11.81, [0, 29, -7], [0, 20, 5]), { u: 1.0, v: 11.81 });
+  check('label and voice agree for a mark that ends on the baseline', edge.in && !edge.near && edge.depth < 0.05 && labelStroke(edge).sub === '베이스라인 0.1m 안쪽' && phraseStroke(edge) === '인. 10센티 안쪽',
+    `${JSON.stringify(labelStroke(edge))} ${phraseStroke(edge)}`);
   check('profile phrase and label', MODES.stroke.phrase === phraseStroke && MODES.stroke.label === labelStroke);
 }
 
