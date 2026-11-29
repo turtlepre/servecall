@@ -72,7 +72,24 @@ const tryCalib = (pipe, pts) => {
   check('mode keys', same(MODE_KEYS, ['serve', 'stroke']));
   check('getMode', getMode('stroke') === MODES.stroke && getMode('serve') === MODES.serve);
   check('unknown mode is serve', getMode('rally') === MODES.serve && getMode(undefined) === MODES.serve && getMode('toString') === MODES.serve);
-  check('a profile passed for a key', getMode(MODES.stroke) === MODES.stroke && getMode({ key: 'stroke' }) === MODES.stroke && getMode({}) === MODES.serve);
+  check('a built-in profile passed for a key', getMode(MODES.stroke) === MODES.stroke && getMode(MODES.serve) === MODES.serve);
+  // a variant for tuning: every field and nothing else, used as a frozen copy
+  const variant = { ...MODES.stroke, nearBand: 0.15, unsure: { ...MODES.stroke.unsure, overdue: 2.5 } };
+  const vm = getMode(variant);
+  check('a complete variant is used', vm !== variant && vm.key === 'stroke' && vm.nearBand === 0.15 && vm.unsure.overdue === 2.5 && vm.unsure.sameBall === MODES.stroke.unsure.sameBall
+    && Object.isFrozen(vm) && Object.isFrozen(vm.unsure) && Object.isFrozen(vm.corners[0].uv) && vm.judge === MODES.stroke.judge);
+  const throwsType = (f) => { try { f(); return false; } catch (e) { return e instanceof TypeError; } };
+  check('an incomplete or misspelt variant throws', throwsType(() => getMode({ key: 'stroke' })) && throwsType(() => getMode({})) && throwsType(() => getMode({ ...MODES.stroke, nearband: 0.15 }))
+    && throwsType(() => getMode({ ...MODES.stroke, unsure: { overdue: 2.5 } })) && throwsType(() => getMode({ ...MODES.stroke, key: 'rally' })) && throwsType(() => getMode({ ...MODES.stroke, nearBand: NaN }))
+    && throwsType(() => getMode({ ...MODES.serve, judge: null })) && throwsType(() => getMode({ ...MODES.stroke, corners: MODES.stroke.corners.slice(1) })));
+  // the variant's near band is the one its judgement uses
+  const nmk = [{ u: 3, v: 11.78, a: CONTACT_RADIUS }];
+  check('a variant judges with its own near band', vm.judge(nmk, { u: 3, v: 11.78 }).near && !MODES.stroke.judge(nmk, { u: 3, v: 11.78 }).near);
+  const sv = getMode({ ...MODES.serve, nearBand: 0.25 }), smk = [{ u: 2, v: 6.2, a: CONTACT_RADIUS }];
+  check('a serve variant too; the built-in serve judgement stays court.js', sv.judge(smk, { u: 2, v: 6.2 }).near && !MODES.serve.judge(smk, { u: 2, v: 6.2 }).near
+    && same(MODES.serve.judge(smk, { u: 2, v: 6.2 }), judgeMark(smk, { u: 2, v: 6.2 })));
+  const pv = new Pipeline({ mode: variant });
+  check('a pipeline runs a variant; the mode is not kept as a setting', pv.mode.nearBand === 0.15 && pv.s.mode === undefined && new Pipeline({ mode: 'stroke' }).s.mode === undefined);
   for (const key of MODE_KEYS) {
     const m = MODES[key];
     check(`${key}: key and name`, m.key === key && typeof m.name === 'string' && hasHangul(m.name));

@@ -43,7 +43,13 @@ const serve = {
   zone: { uMin: 0, uMax: BOX_W, vMin: 0, vMax: BOX_L },
   viewZone: { uMin: -1, uMax: BOX_W + 1, vMin: -1, vMax: BOX_L + 1 }, // the box plus 1 m
   nearBand: NEAR_BAND,
-  judge: (mark, ref) => judgeMark(mark, ref),
+  // (A tuning variant with another nearBand gets its own "close" band; the
+  // built-in profile returns court.js judgeMark untouched.)
+  judge(mark, ref) {
+    const call = judgeMark(mark, ref);
+    if (this && this.nearBand !== NEAR_BAND) call.near = Math.abs(call.gap) < this.nearBand;
+    return call;
+  },
   phrase,
   label,
   // The deuce and the ad box are tapped with the same names and opposite
@@ -94,7 +100,7 @@ const stroke = {
   zone: STROKE_ZONE,
   viewZone: STROKE_VIEW_ZONE,
   nearBand: STROKE_NEAR_BAND,
-  judge: (mark, ref) => judgeStroke(mark, ref, STROKE_NEAR_BAND),
+  judge(mark, ref) { return judgeStroke(mark, ref, this ? this.nearBand : STROKE_NEAR_BAND); },
   phrase: phraseStroke,
   label: labelStroke,
   resolveCorners: resolveStrokeCorners,
@@ -132,9 +138,41 @@ const stroke = {
 export const MODE_KEYS = Object.freeze(['serve', 'stroke']);
 export const MODES = Object.freeze({ serve: deepFreeze(serve), stroke: deepFreeze(stroke) });
 
-// The profile for a mode key ('serve' | 'stroke'; one of the profiles
-// themselves is accepted too); anything unknown is serve.
+// Throws unless `value` has exactly the shape of `like`: the same keys at
+// every level, arrays of the same length, numbers that are finite, and
+// functions, strings, booleans and nulls where `like` has them.
+function checkShape(like, value, path) {
+  const fail = (why) => { throw new TypeError(`mode profile ${path}: ${why}`); };
+  if (like === null) { if (value !== null) fail('must be null'); return; }
+  if (typeof like === 'function') { if (typeof value !== 'function') fail('must be a function'); return; }
+  if (typeof like === 'number') { if (typeof value !== 'number' || !Number.isFinite(value)) fail('must be a finite number'); return; }
+  if (typeof like !== 'object') { if (typeof value !== typeof like) fail(`must be a ${typeof like}`); return; }
+  if (Array.isArray(like)) {
+    if (!Array.isArray(value) || value.length !== like.length) fail(`must be an array of ${like.length}`);
+    like.forEach((x, i) => checkShape(x, value[i], `${path}[${i}]`));
+    return;
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail('must be an object');
+  for (const k of Object.keys(value)) if (!Object.hasOwn(like, k)) fail(`unknown field ${k}`);
+  for (const k of Object.keys(like)) checkShape(like[k], value[k], `${path}.${k}`);
+}
+
+// A copy of plain objects and arrays (functions are kept as they are).
+const copy = (o) => (Array.isArray(o) ? o.map(copy) : o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, copy(v)])) : o);
+
+// The profile for a mode key ('serve' | 'stroke'); any other key is serve.
+// A profile object is accepted too: a built-in one as it is, or a variant
+// of one for tuning in simulation (e.g. { ...MODES.stroke, nearBand: 0.15 }),
+// which must have every field of the built-in profile of its key and
+// nothing else (checkShape); it is used as a frozen copy. Any other object
+// throws, so that a variant with a missing or misspelt field never runs on
+// the built-in values unnoticed.
 export function getMode(key) {
-  if (key && typeof key === 'object') key = key.key;
+  if (key && typeof key === 'object') {
+    if (key === MODES.serve || key === MODES.stroke) return key;
+    if (!MODE_KEYS.includes(key.key)) throw new TypeError(`mode profile key must be one of ${MODE_KEYS.join(', ')}`);
+    checkShape(MODES[key.key], key, key.key);
+    return deepFreeze(copy(key));
+  }
   return MODE_KEYS.includes(key) ? MODES[key] : MODES.serve;
 }

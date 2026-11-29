@@ -102,8 +102,9 @@ export const DEFAULT_SETTINGS = {
 };
 
 export class Pipeline {
-  // settings.mode: 'serve' (default) or 'stroke'.
-  constructor(settings = {}) {
+  // settings.mode: 'serve' (default) or 'stroke' (or a profile, see
+  // getMode); the active profile is this.mode, not part of this.s.
+  constructor({ mode, ...settings } = {}) {
     this.s = { ...DEFAULT_SETTINGS, ...settings };
     this.detector = new Detector();
     this.tracker = new Tracker();
@@ -111,7 +112,7 @@ export class Pipeline {
     this.lastCands = [];
     this.stats = { frames: 0, skipped: 0 };
     this.clock = new FrameClock();
-    this.mode = getMode(settings.mode); // the active profile
+    this.mode = getMode(mode); // the active profile
     this._applyMode();
   }
 
