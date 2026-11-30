@@ -229,10 +229,13 @@ function flipRows(rgba, w, h) {
 //   during its slot (dt: their start, seconds after the racket contact; a
 //   machine's feed starts before). staticBalls: balls lying about (court,
 //   machine hopper); shake: camera tremble per frame (px, gaussian).
+//   gap: instead of a slot per ball, one continuous stream with a ball hit
+//   every `gap` seconds, each flown on to its end (bounces, fence, rolling),
+//   so that several are in the picture at once (extras are not used).
 export function runConfig(cfg, {
   fps, strokes, seed = 11, clickSigma = 1.0, exposure = 1 / 1000, W = 1280, H = 720, hfov = 66, jitter = 0, drop = 0,
   snap = false, snapRadius = 14, pre = 0.1, tail = 1.0, idle = 1.6, court = 'blue', noise = 2.5, mirror = false,
-  staticBalls = 0, shake = 0, settings = {}, mode = 'stroke', onFrame = null, make = (o) => new Pipeline(o), stopAfter = Infinity,
+  staticBalls = 0, shake = 0, gap = 0, settings = {}, mode = 'stroke', onFrame = null, make = (o) => new Pipeline(o), stopAfter = Infinity,
 } = {}) {
   const cam = strokeCamera(cfg, { W, H, hfov });
   setCourt(court);
@@ -270,6 +273,55 @@ export function runConfig(cfg, {
   const dtf = 1 / fps, phase0 = r() * dtf;
   const stride = Math.max(1, Math.floor(0.45 / dtf));
   const results = [], falseEvents = [];
+  const exposed = (traj, tl) => (tl >= traj.T[0] && tl <= traj.T[traj.T.length - 1] ? exposurePositions(traj, tl, exposure) : []);
+  // in view: landing in the frame, and inside the region the app judges
+  // (a wild ball 2 m beyond the doubles line, or one that hits the back
+  // fence, is not judged by design)
+  const PL = MODES.stroke.plausible;
+  const landsInView = (s) => {
+    const q = cam.project([...strokeToWorld(s.u, s.v), BALL_R]);
+    return !!q && q[0] >= 4 && q[0] <= W - 4 && q[1] >= 4 && q[1] <= H - 4 && s.u >= PL.uMin && s.u <= PL.uMax && s.v <= PL.vMax;
+  };
+  // Truth in the mirrored world when the camera is on the other side.
+  const truthOf = (s) => ({ ...s, u: ms * s.u, side: s.side && mirror ? (s.side === 'left' ? 'right' : 'left') : s.side });
+  if (gap) {
+    const starts = strokes.map((s, i) => 0.5 + i * gap);
+    const tEnd = 0.5 + strokes.length * gap + 4;
+    const got = [];
+    for (let k = 0, tg = phase0; tg < tEnd; tg = ++k * dtf + phase0) {
+      if (drop && rj() < drop) continue;
+      const roi = pipe.calib.roi;
+      const balls = strokes.map((s, i) => exposed(s.traj, tg - starts[i]));
+      const rgba = resample(view(roi, balls, shake ? [rs.gauss() * shake, rs.gauss() * shake] : null), roi.w, roi.h, roi.outW, roi.outH);
+      const { events, cands } = pipe.process(tg + (jitter ? rj.gauss() * jitter : 0), rgba, roi.outW, roi.outH);
+      for (const e of events) got.push(e);
+      if (onFrame) onFrame({ i: -1, tg, pipe, cam, cands, events });
+    }
+    // A call belongs to the ball whose first bounce it names (0.15 s, 0.5 m);
+    // a "놓쳤어요" to the uncalled ball whose flight it falls in.
+    const balls = strokes.map((s, i) => ({ s, i, tb: starts[i] + s.tb, t0: starts[i], match: null, unsure: 0 }));
+    for (const e of got.filter((x) => x.type === 'bounce')) {
+      let best = null;
+      for (const b of balls) {
+        const tr = truthOf(b.s), dt = Math.abs(e.t - b.tb);
+        if (dt < 0.15 && Math.hypot(e.court.u - tr.u, e.court.v - tr.v) < 0.5 && (!best || dt < best.dt)) best = { b, dt };
+      }
+      if (best && !best.b.match) best.b.match = e;
+      else falseEvents.push({ ball: best ? best.b.i : -1, e });
+    }
+    for (const e of got.filter((x) => x.type === 'unsure')) {
+      let best = null;
+      for (const b of balls) {
+        if (e.t < b.t0 + b.s.tNet - 0.4 || e.t > b.tb + 1.6) continue;
+        const score = (b.match ? 10 : 0) + Math.abs(e.t - b.tb);
+        if (!best || score < best.score) best = { b, score };
+      }
+      if (best && !best.b.match) best.b.unsure++;
+      else falseEvents.push({ ball: best ? best.b.i : -1, e: { type: 'unsure', both: !!best } });
+    }
+    for (const b of balls) results.push({ i: b.i, kind: b.s.kind, truth: truthOf(b.s), inView: landsInView(b.s), match: b.match, unsure: b.unsure, silent: !b.match && !b.unsure });
+    return { cam, calib, refused, tapErr, results, falseEvents, snapInfo };
+  }
   let k = 0, slotStart = 0.5;
   strokes.forEach((s, i) => {
     if (i > stopAfter) return;
@@ -280,7 +332,6 @@ export function runConfig(cfg, {
     const idleEnd = slotEnd + idle * (0.6 + 0.8 * r());
     const got = [];
     let idleFrames = 0;
-    const exposed = (traj, tl) => (tl >= traj.T[0] && tl <= traj.T[traj.T.length - 1] ? exposurePositions(traj, tl, exposure) : []);
     for (let tg = k * dtf + phase0; tg < idleEnd; tg = ++k * dtf + phase0) {
       const tl = tg - t0;
       if (tg >= slotEnd) { if (idleFrames++ % stride) continue; } else if (drop && rj() < drop) continue;
@@ -299,15 +350,7 @@ export function runConfig(cfg, {
       else falseEvents.push({ ball: i, e });
     }
     if (match && unsure) falseEvents.push({ ball: i, e: { type: 'unsure', both: true } });
-    // Truth in the mirrored world when the camera is on the other side.
-    const truth = { ...s, u: ms * s.u, side: s.side && mirror ? (s.side === 'left' ? 'right' : 'left') : s.side };
-    // in view: landing in the frame, and inside the region the app judges
-    // (a wild ball 2 m beyond the doubles line, or one that hits the back
-    // fence, is not judged by design)
-    const q = cam.project([...strokeToWorld(s.u, s.v), BALL_R]);
-    const PL = MODES.stroke.plausible;
-    const inView = !!q && q[0] >= 4 && q[0] <= W - 4 && q[1] >= 4 && q[1] <= H - 4 && s.u >= PL.uMin && s.u <= PL.uMax && s.v <= PL.vMax;
-    results.push({ i, kind: s.kind, truth, inView, match, unsure, silent: !match && !unsure });
+    results.push({ i, kind: s.kind, truth: truthOf(s), inView: landsInView(s), match, unsure, silent: !match && !unsure });
     slotStart = idleEnd;
   });
   return { cam, calib, refused, tapErr, results, falseEvents, snapInfo };
@@ -435,6 +478,7 @@ async function main() {
   const ex = new Set((opt('--extras', '') || '').split(',').filter(Boolean));
   const staticBalls = Number(opt('--balls', 0)); // balls lying about
   const shake = Number(opt('--shake', 0)); // camera tremble, px
+  const gap = Number(opt('--gap', 0)); // a ball every `gap` s in one stream (several in the picture)
   // tuning: a variant of the stroke profile (modes.js getMode)
   const shakeRadius = opt('--shake-radius', null), nearBand = opt('--near', null);
   const variant = (shakeRadius !== null || nearBand !== null) ? {
@@ -444,7 +488,7 @@ async function main() {
   } : null;
   console.log(`공 ${n}개, 셔터 1/${Math.round(1 / exposure)}s, 터치 오차 ${clickSigma}px${snap ? ' + 라인 자동 맞춤' : ''}, 시각 흔들림 ${jitter * 1000}ms, 프레임 누락 ${drop * 100}%` +
     `${mirror ? ', 카메라 왼쪽(거울)' : ''}${court !== 'blue' ? `, ${court} 코트` : ''}${drag !== 1 ? `, 공기저항 x${drag}` : ''}${kinds ? `, 종류 ${kinds}` : ''}` +
-    `${ex.size ? `, 다른 공 ${[...ex].join('+')}` : ''}${staticBalls ? `, 놓인 공 ${staticBalls}개` : ''}${shake ? `, 카메라 떨림 ${shake}px` : ''}\n`);
+    `${ex.size ? `, 다른 공 ${[...ex].join('+')}` : ''}${staticBalls ? `, 놓인 공 ${staticBalls}개` : ''}${shake ? `, 카메라 떨림 ${shake}px` : ''}${gap ? `, ${gap}초마다 한 공 (이어서)` : ''}\n`);
   setDragScale(drag);
   let all = [];
   if (ex.has('machine')) {
@@ -473,7 +517,7 @@ async function main() {
     for (const fps of fpsList) {
       const t0 = Date.now();
       const strokes = (mirror ? all.map(mirrorStroke) : all).slice(0, nFor(fps));
-      const res = runConfig(cfg, { fps, strokes, seed, exposure, clickSigma, jitter, drop, snap, snapRadius, mirror, court, staticBalls, shake, ...(variant ? { mode: variant } : {}) });
+      const res = runConfig(cfg, { fps, strokes, seed, exposure, clickSigma, jitter, drop, snap, snapRadius, mirror, court, staticBalls, shake, gap, ...(variant ? { mode: variant } : {}) });
       if (!res.calib) {
         console.log(`${key.padEnd(10)} ${String(fps).padStart(2)}fps | 보정 거부: ${res.refused.code} ${res.refused.message}`);
         rows.push({ key, fps, refused: true });
