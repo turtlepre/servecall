@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { CORNERS } from '../src/court.js';
 import { STROKE_CORNERS, judgeStroke, phraseStroke } from '../src/stroke.js';
 import { Pipeline } from '../src/pipeline.js';
-import { makeCamera, renderBackground, FrameRenderer, aimServe, exposurePositions, boxToWorld, worldToBox, markGap, NET_Y } from './sim.js';
+import { makeCamera, renderBackground, FrameRenderer, aimServe, aimStroke, exposurePositions, boxToWorld, worldToBox, markGap, NET_Y } from './sim.js';
 
 const W = 960, H = 540, FPS = 30;
 // A serve every 3.6 s: about as fast as anyone can serve from a basket.
@@ -111,16 +111,27 @@ function toWebM(y4m, webm) {
 // 6 m behind the baseline and 3.5 m outside the doubles line, 3 m up, aimed
 // diagonally at the far singles sideline just behind the service line.
 const STROKE_CAM = { pos: [9.0, 29.8, 3.0], target: [-3.5, 19, -1] };
-// A ball every 3 s, after 3 s with none (time to place the corners).
-const S_IDLE = 3.0, S_SLOT = 3.0, S_LEAD = 1.5;
-// Stand-in groundstrokes until sim.js has a groundstroke model: aimServe
-// from just behind the hitter's baseline at 0.9 m, 75-105 km/h with
-// topspin. [u, v] aimed at, km/h, topspin, where along the baseline it is
-// hit. Clear-cut: deep, long, wide on the far side, short, deep near the
-// camera's sideline, wide on the camera's side, 3.5 m inside.
+// A ball every 3 s, after 3 s with none (time to place the corners). Each
+// ball flies on for S_FLIGHT s from the racket: past its first bounce to
+// the next ones, the back or side fence and rolling, so the one before is
+// still about when the next comes over the net, as in practice.
+const S_IDLE = 3.0, S_SLOT = 3.0, S_LEAD = 1.5, S_FLIGHT = 4.5;
+// Groundstrokes (sim.js aimStroke: drag, spin, the net, the contact mark)
+// struck just behind the hitter's baseline, 0.8-0.95 m up. Clear-cut, and
+// each spoken depth or distance in the middle of its rounding step: a deep
+// drive, a long ball, wide on the side away from the camera, a short ball,
+// heavy topspin (clears the net by 2.3 m), wide on the camera's side, a
+// slice.
+//   [shot, [u, v] of the bounce, km/h at the racket, spin (sim.js: m/s^2 at
+//   45 m/s, negative = slice), the racket contact [x, y, z] (world)]
 const STROKE_TARGETS = [
-  [-1.0, 10.3, 95, 12, -0.6], [1.5, 12.7, 105, 8, 0.4], [-4.9, 9.2, 90, 10, 1.0], [0.8, 4.9, 75, 14, -0.3],
-  [2.8, 11.0, 100, 10, 0.8], [4.8, 10.2, 85, 10, -1.0], [-2.4, 8.3, 80, 12, 0.2],
+  ['deep drive', [-1.0, 10.915], 105, 6, [-0.6, -0.6, 0.95]],
+  ['long', [1.4, 12.59], 110, 8, [0.4, -0.5, 0.9]],
+  ['wide, far side', [-4.83, 9.0], 95, 12, [1.0, -0.4, 0.85]],
+  ['short', [0.9, 4.6], 70, 22, [-0.3, -0.5, 0.8]],
+  ['topspin', [2.7, 10.125], 90, 30, [0.8, -0.7, 0.9]],
+  ['wide, near side', [4.78, 10.0], 100, 10, [-1.0, -0.4, 0.9]],
+  ['slice', [-2.3, 8.32], 85, -7, [0.2, -0.5, 0.85]],
 ];
 
 // The tapped corners in stroke order, as projected (camera on the +u side).
@@ -130,32 +141,26 @@ export function makeStrokeVideo(outDir) {
   mkdirSync(outDir, { recursive: true });
   const cam = makeCamera({ ...STROKE_CAM, W, H, hfov: 66 });
   const fr = new FrameRenderer(cam, renderBackground(cam), { seed: 11, chroma: false });
-  const strokes = STROKE_TARGETS.map(([u, v, kmh, spin, x0], i) => {
-    for (const dk of [0, -5, 5]) {
-      const traj = aimServe({ start: [x0, -0.3, 0.9], X: u, Y: NET_Y + v, speed: (kmh + dk) / 3.6, spin, e: 0.78, mu: 0.65, tMax: 2.3 });
-      if (traj && traj.netClear > 0.15) {
-        const c = traj.contact;
-        // the true call: the contact mark judged as the app judges it
-        const call = judgeStroke(c.mark.map((m) => ({ u: m.X, v: m.Y - NET_Y, a: m.a })), { u: c.X, v: c.Y - NET_Y });
-        return { traj, kmh: kmh + dk, call, tBounce: S_IDLE + i * S_SLOT + S_LEAD };
-      }
-    }
-    throw new Error(`cannot aim stroke ${i}`);
+  const strokes = STROKE_TARGETS.map(([shot, [u, v], kmh, spin, start], i) => {
+    const traj = aimStroke({ start, X: u, Y: NET_Y + v, speed: kmh / 3.6, spin, e: 0.78, mu: 0.65, tMax: S_FLIGHT });
+    if (!traj) throw new Error(`cannot aim stroke ${i} (${shot})`);
+    const c = traj.contact;
+    // the true call: the contact mark judged as the app judges it
+    const call = judgeStroke(c.mark.map((m) => ({ u: m.X, v: m.Y - NET_Y, a: m.a })), { u: c.X, v: c.Y - NET_Y });
+    return { traj, shot, kmh, call, tBounce: S_IDLE + i * S_SLOT + S_LEAD };
   });
   const nFrames = Math.round((S_IDLE + strokes.length * S_SLOT + 0.5) * FPS);
   const y4m = join(outDir, 'strokes.y4m');
   const full = { x: 0, y: 0, w: W, h: H };
   writeY4M(y4m, nFrames, (k) => {
     const t = k / FPS;
-    // (a flight lasts 2.3 s: at most one ball in the air)
-    const pos = [];
-    for (const s of strokes) pos.push(...exposurePositions(s.traj, t - s.tBounce + s.traj.contact.t, 1 / 1000));
-    return fr.render(full, pos);
+    // (each ball drawn on its own: two can be in the picture at once)
+    return fr.renderBalls(full, strokes.map((s) => exposurePositions(s.traj, t - s.tBounce + s.traj.contact.t, 1 / 1000)));
   });
   const webm = toWebM(y4m, join(outDir, 'strokes.webm'));
   const truth = {
     W, H, fps: FPS, corners: strokeCorners(cam), camera: { ...STROKE_CAM, hfov: 66 }, cameraEnd: 'back', idle: S_IDLE, slot: S_SLOT, frames: nFrames,
-    strokes: strokes.map((s) => ({ ...s.call, kmh: s.kmh, phrase: phraseStroke(s.call), tBounce: s.tBounce })),
+    strokes: strokes.map((s) => ({ ...s.call, shot: s.shot, kmh: s.kmh, phrase: phraseStroke(s.call), tBounce: s.tBounce })),
     coverage: makeCoverageClip(outDir),
     portrait: makePortraitClip(outDir),
   };
@@ -213,7 +218,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   for (const s of r.truth.serves) console.log(`  t=${s.tBounce.toFixed(2)}s (${s.u.toFixed(2)}, ${s.v.toFixed(2)}) ${s.in ? 'IN' : 'OUT'}`);
   const st = makeStrokeVideo(out);
   console.log(`wrote ${st.y4m}${st.webm ? ' and ' + st.webm : ''} (${st.truth.frames} frames)`);
-  for (const s of st.truth.strokes) console.log(`  t=${s.tBounce.toFixed(2)}s (${s.u.toFixed(2)}, ${s.v.toFixed(2)}) ${s.kmh} km/h ${s.in ? 'IN' : 'OUT'}  "${s.phrase}"`);
+  for (const s of st.truth.strokes) console.log(`  t=${s.tBounce.toFixed(2)}s (${s.u.toFixed(2)}, ${s.v.toFixed(2)}) ${s.shot}, ${s.kmh} km/h ${s.in ? 'IN' : 'OUT'}  "${s.phrase}"`);
   const cv = st.truth.coverage;
   console.log(`wrote ${cv.webm ? join(out, cv.webm) : '(no WebM: ffmpeg missing)'}: sees ${cv.behind.toFixed(2)} m past the baseline, ${(cv.frac * 100).toFixed(0)}% of the view zone`);
   const pt = st.truth.portrait;
