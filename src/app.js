@@ -897,6 +897,15 @@ function checkShutter() {
   }
 }
 
+// The processing size (pixels) is lowered for a slow phone while it is
+// above this. A stroke ball lands 10-25 m from the camera, 3-5 px across in
+// the picture, and much smaller the farthest are no longer found: on the
+// stroke test clip every ball is called at 292 500 pixels (where this stops)
+// but not at 219 375 (where serve stops). (With the court filling the
+// picture, the ball's processed size hardly depends on the camera's
+// resolution: a larger picture is scaled down more.)
+const MIN_PIXELS = { serve: 220000, stroke: 300000 };
+
 // Phones that cannot keep up get a smaller processing region.
 function adaptSpeed() {
   const period = 1000 / Math.max(15, Math.min(60, state.track?.getSettings?.().frameRate || 30));
@@ -904,7 +913,7 @@ function adaptSpeed() {
   const now = performance.now();
   if (!slow) { state.slowSince = 0; return; }
   if (!state.slowSince) { state.slowSince = now; return; }
-  if (now - state.slowSince > 3000 && pipe.s.maxPixels > 220000) {
+  if (now - state.slowSince > 3000 && pipe.s.maxPixels > (MIN_PIXELS[pipe.mode.key] ?? MIN_PIXELS.serve)) {
     // (not a new calibration: that would drop the ball in flight and the
     // memory of the last call, and in stroke practice a ball is always in play)
     pipe.setMaxPixels(Math.round(pipe.s.maxPixels * 0.75));

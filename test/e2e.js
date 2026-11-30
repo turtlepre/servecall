@@ -812,6 +812,40 @@ async function runStrokeFile(browser) {
   return compareStrokes('스트로크: 영상 파일 (1배속)', events, spoken) && !errors.length;
 }
 
+// A phone too slow for the full processing size, all through the stroke
+// video: the size is lowered (without a new calibration) but not below what
+// the farthest balls need - every ball still called.
+async function runStrokeSlow(browser) {
+  const webm = join(outDir, 'strokes.webm');
+  if (!existsSync(webm)) { console.log('\n[스트로크: 느린 폰] WebM 없음, 건너뜀'); return true; }
+  const { ctx, page, errors } = await openPage(browser);
+  await page.click('#modeSeg [data-mode="stroke"]');
+  await page.setInputFiles('#fileInput', webm);
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), strokeTruth.corners);
+  await page.evaluate(() => new Promise((r) => { const v = document.querySelector('#video'); v.currentTime = 0; v.addEventListener('seeked', r, { once: true }); }));
+  await page.evaluate(() => { document.querySelector('#rateSel').value = '1'; });
+  await page.evaluate(() => window.__servecall.finish());
+  await page.waitForSelector('#judge:not([hidden])');
+  // every frame takes too long, as far as the app can tell
+  const sizes = await page.evaluate(() => new Promise((resolve) => {
+    const a = window.__servecall, p = a.pipe, got = [];
+    const set = p.setMaxPixels.bind(p), calib = p.setCalibration.bind(p);
+    p.setMaxPixels = (n) => { got.push(n); set(n); };
+    p.setCalibration = (...x) => { got.push('setCalibration'); return calib(...x); };
+    const slow = setInterval(() => { a.state.procMs = 1e6; }, 50);
+    document.querySelector('#video').addEventListener('ended', () => { clearInterval(slow); resolve(got); }, { once: true });
+  }));
+  const events = await page.evaluate(() => window.__servecall.state.events);
+  const spoken = await page.evaluate(() => window.__servecall.voice.spoken);
+  const left = await page.evaluate(() => window.__servecall.pipe.s.maxPixels);
+  await ctx.close();
+  const sizesOk = sizes.length === 2 && sizes[0] === 390000 && sizes[1] === 292500 && left === 292500;
+  console.log(`\n[스트로크: 느린 폰] 분석 크기 ${[520000, ...sizes].join(' → ')}${sizesOk ? '' : '  ✗'}`);
+  if (errors.length) console.log('page errors:', errors);
+  return compareStrokes('스트로크: 느린 폰, 영상 파일 (1배속)', events, spoken) && sizesOk && !errors.length;
+}
+
 // A camera that cannot see past the baseline: warned on screen and by voice,
 // and the judging goes on.
 async function runStrokeCoverage(browser) {
@@ -867,6 +901,7 @@ const RUNS = [
   ['stroke-camera', () => runStrokeCamera(strokeBrowser)],
   ['stroke-touch', () => runStrokeTouch(strokeBrowser)],
   ['stroke-file', () => runStrokeFile(browser)],
+  ['stroke-slow', () => runStrokeSlow(browser)],
   ['stroke-coverage', () => runStrokeCoverage(browser)],
   ['offline', () => runOffline(browser, server)],
   ['offline-update', () => runUpdate(browser)],
