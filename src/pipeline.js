@@ -819,7 +819,8 @@ export class Pipeline {
     return court.v >= this.mode.plausible.vMin && !this._beside(court);
   }
 
-
+  // process() with several balls in play, from the tracker's bounces of this
+  // frame (time t) on. Returns the events.
   _perBall(t, bounces) {
     const mode = this.mode, U = mode.unsure, PL = mode.plausible;
     const events = [];
