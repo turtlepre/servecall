@@ -28,7 +28,8 @@ export class Detector {
     // A frame is compared with the frames `stride` and 2 * stride before it
     // (1: the two previous frames). At 60 frames a second a ball heading at
     // the camera moves too little from one frame to the next to look new;
-    // two frames back it has moved as far as at 30.
+    // two frames back it has moved as far as at 30. (The frames remembered
+    // are kept when the stride changes, see configure.)
     this.stride = 1;
     this.lastChangeFrac = 0;
     this.lastSkipped = false;
@@ -38,10 +39,39 @@ export class Detector {
     for (const k of ['threshold', 'maxChangeFrac', 'minArea', 'maxArea', 'maxSpan', 'maxCands', 'shakeRadius']) {
       if (o[k] !== undefined) this[k] = o[k];
     }
-    if (o.stride !== undefined && o.stride !== this.stride) {
-      this.stride = Math.max(1, Math.round(o.stride));
-      this.feat = null; // a new memory, and its frames to fill
+    if (o.stride !== undefined) {
+      const s = Math.max(1, Math.round(o.stride));
+      if (s !== this.stride) {
+        this.stride = s;
+        // Only which of the remembered frames are compared changes: the
+        // ball is not lost for the frames a new memory would need. (The
+        // memory grows when a longer stride needs more frames, and keeps
+        // its size when the stride comes down again.)
+        if (this.feat && this.feat.length < 2 * s + 1) this._grow(2 * s + 1);
+      }
     }
+  }
+
+  // A memory of N frames that holds the frames remembered so far; the next
+  // frame goes into slot 0.
+  _grow(N) {
+    const { feat, raw, cur } = this, N0 = feat.length, n = this.w * this.h;
+    const keep = Math.min(this.frames, N0);
+    const F = new Array(N), R = new Array(N);
+    for (let j = 1; j <= N; j++) { // the frame j back goes into slot N - j
+      if (j <= keep) {
+        const i = (cur + N0 - j) % N0;
+        F[N - j] = feat[i];
+        R[N - j] = raw[i];
+      } else {
+        F[N - j] = new Uint8Array(n);
+        R[N - j] = new Int16Array(n);
+      }
+    }
+    this.feat = F;
+    this.raw = R;
+    this.cur = 0;
+    this.frames = keep;
   }
 
   reset() {
@@ -56,7 +86,7 @@ export class Detector {
     if (!this.feat || (w === this.w && h === this.h)) return;
     const { w: w0, h: h0, frames, cur } = this;
     const feat = this.feat, raw = this.raw;
-    this._alloc(w, h);
+    this._alloc(w, h, feat.length);
     const kx = w0 / w, ky = h0 / h;
     for (let b = 0; b < feat.length; b++) {
       const F0 = feat[b], R0 = raw[b], F = this.feat[b], R = this.raw[b];
@@ -77,8 +107,8 @@ export class Detector {
     this.cur = cur;
   }
 
-  _alloc(w, h) {
-    const n = w * h, N = 2 * this.stride + 1;
+  _alloc(w, h, N = 2 * this.stride + 1) {
+    const n = w * h;
     this.w = w;
     this.h = h;
     this.feat = Array.from({ length: N }, () => new Uint8Array(n));

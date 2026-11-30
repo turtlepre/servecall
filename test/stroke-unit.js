@@ -23,6 +23,7 @@ import { arcBack, arcBackSpin } from '../src/refine.js';
 import { Detector } from '../src/detector.js';
 import { makeCamera, aimServe, aimStroke, ballAt, rng, boxToWorld, NET_Y, BALL_R } from './sim.js';
 import { makeServes } from './accuracy.js';
+import { makeStrokes as makeStrokeMix } from './stroke-accuracy.js';
 
 let failed = 0, passed = 0;
 function check(name, cond, detail = '') {
@@ -170,7 +171,7 @@ const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
   check('stroke engine values', same(t.roi, { uMin: -6.1, uMax: 6.1, vMin: -2.5, vMax: 15.9, height: 4.0 })
     && same(t.plausible, { uMin: -6.5, uMax: 6.5, vMin: -0.3, vMax: 16.0 })
     && same(t.tracker, { refractory: 0.7, keep: 0.9 }) && same(t.detector, { maxCands: 20, shakeRadius: 2, pace: 30 })
-    && same(t.flags, { perBall: true, arcSpin: true, sizeInFrame: true }) && same(MODES.serve.flags, {}));
+    && same(t.flags, { perBall: true, arcSpin: true, sizeInFrame: true, sizePast: true }) && same(MODES.serve.flags, {}));
   // (tuned in simulation, stage E2: flatAge 1.4 -> 2.5 s, as a stroke is followed from the racket;
   // arcFrom -2 m: a groundstroke's arc must begin 2 m before the net, see modes.js)
   check('stroke timers', same(t.unsure, { minSamples: 5, speedFactor: 1.0, pastNet: 0.5, advance: 1.0, bornCeiling: 9.0, pastCeiling: 4.5, delay: 0.25, wait: 1.0, overdue: 1.9, sameBall: 0.7, hopping: 3.0, rejoin: 0.35, arcSpan: 0.6, arcMin: 0.12, arcFrom: -2.0, second: 0.9, flatAge: 2.5 }));
@@ -234,9 +235,34 @@ const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
   check('label: depth', same(labelStroke(call({ depth: 1.46 })), { main: 'IN', sub: '베이스라인 1.5m 안쪽' }));
   check('label: long out in cm', same(labelStroke(out('long', 0.4)), { main: 'OUT', sub: '길게 40cm' }));
   check('label: wide out in cm', same(labelStroke(out('wide', 0.3)), { main: 'OUT', sub: '옆으로 30cm' }));
-  check('label: metres from 1 m', same(labelStroke(out('long', 1.24)), { main: 'OUT', sub: '길게 1.2m' }) && labelStroke(out('long', 0.996)).sub === '길게 1.0m' && labelStroke(out('wide', 0.004)).sub === '옆으로 1cm');
+  check('label: metres from 1 m', same(labelStroke(out('long', 1.24)), { main: 'OUT', sub: '길게 1.2m' }) && labelStroke(out('long', 0.996)).sub === '길게 1.0m' && labelStroke(out('wide', 0.004)).sub === '옆으로 5cm');
   check('label: the depth as spoken (tenths, at least 0.1 m)', labelStroke(call({ depth: 0.013 })).sub === '베이스라인 0.1m 안쪽' && labelStroke(call({ depth: 0 })).sub === '베이스라인 0.1m 안쪽'
     && labelStroke(call({ depth: 0.96 })).sub === '베이스라인 1.0m 안쪽' && labelStroke(call({ depth: 2.94 })).sub === '베이스라인 2.9m 안쪽');
+  // The screen says what the voice says: 37 cm out is "35cm" with "35센티",
+  // 3.4 m out "3m 이상" with "3미터 이상", 3.3 m deep "3.5m" with "3미터 50".
+  check('label: an out as spoken', labelStroke(out('long', 0.37)).sub === '길게 35cm' && phraseStroke(out('long', 0.37)) === '아웃. 길게 35센티'
+    && labelStroke(out('long', 3.4)).sub === '길게 3m 이상' && labelStroke(out('wide', 2.96)).sub === '옆으로 3.0m', `${labelStroke(out('long', 0.37)).sub} ${labelStroke(out('long', 3.4)).sub}`);
+  check('label: a depth from 3 m as spoken', labelStroke(call({ depth: 3.3 })).sub === '베이스라인 3.5m 안쪽' && phraseStroke(call({ depth: 3.3 })) === '인. 3미터 50 안쪽' && labelStroke(call({ depth: 3.2 })).sub === '베이스라인 3.0m 안쪽');
+  {
+    // every distance: the number on the screen is the number spoken
+    const spoken = (w) => {
+      if (w.endsWith('이상')) return 'over3';
+      const m = w.match(/^(?:(\d+)미터)?\s*(\d+)?(센티)?$/);
+      if (!m) return NaN;
+      return m[3] ? Number(m[2]) / 100 : Number(m[1] || 0) + Number(m[2] || 0) / 100;
+    };
+    const shown = (s) => (s.endsWith('이상') ? 'over3' : s.endsWith('cm') ? Number(s.slice(0, -2)) / 100 : Number(s.slice(0, -1)));
+    let bad = '';
+    for (let g = 0.001; g < 4.2 && !bad; g += 0.0037) {
+      const a = shown(labelStroke(out('long', g)).sub.replace('길게 ', '')), b = spoken(phraseStroke(out('long', g)).replace('아웃. 길게 ', ''));
+      if (!(a === b || Math.abs(a - b) < 1e-9)) bad = `out ${g.toFixed(4)}: ${a} vs ${b}`;
+    }
+    for (let d = 0; d < 6 && !bad; d += 0.0037) {
+      const a = shown(labelStroke(call({ depth: d })).sub.replace('베이스라인 ', '').replace(' 안쪽', '')), b = spoken(phraseStroke(call({ depth: d })).replace('인. ', '').replace(' 안쪽', ''));
+      if (!(Math.abs(a - b) < 1e-9)) bad = `depth ${d.toFixed(4)}: ${a} vs ${b}`;
+    }
+    check('label and voice give the same distance for every out and depth', !bad, bad);
+  }
   // a mark that reaches the baseline from 13 cm inside: not "close", depth 0
   const edge = judgeStroke(contactMark(1.0, 11.81, [0, 29, -7], [0, 20, 5]), { u: 1.0, v: 11.81 });
   check('label and voice agree for a mark that ends on the baseline', edge.in && !edge.near && edge.depth < 0.05 && labelStroke(edge).sub === '베이스라인 0.1m 안쪽' && phraseStroke(edge) === '인. 10센티 안쪽',
@@ -406,6 +432,10 @@ const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
     const fence = camera('FENCE30', -1);
     const fenceAsNet = tryCalib(new Pipeline({ mode: 'stroke' }), tapsFor(fence, -1), 'net');
     check('back-fence camera said to be at the net is refused', !!fenceAsNet && fenceAsNet.code === 'end' && /베이스라인에 가까운/.test(fenceAsNet.message), why(fenceAsNet));
+    // (the camera end first: re-tapping with the lines swapped, which the
+    // message used to suggest first, is exactly the order then accepted)
+    const endFirst = (e) => !!e && e.message.indexOf('"카메라를 둔 쪽"') >= 0 && e.message.indexOf('"카메라를 둔 쪽"') < e.message.indexOf('①②');
+    check('a camera-end refusal names the camera end before the lines', endFirst(correctAsBack) && endFirst(fenceAsNet), why(correctAsBack));
     let threw = false;
     try { new Pipeline({ mode: 'stroke' }).setCalibration(taps, W, H, { cameraEnd: 'side' }); } catch (e) { threw = e instanceof TypeError; }
     check('an unknown camera end is a programming error', threw);
@@ -837,6 +867,48 @@ for (const [spot, mirror, fps] of [['FENCE30', 1, 30], ['FENCE30', -1, 60], ['FE
   check('stroke mode uses it; serve does not', MODES.stroke.flags.arcSpin === true && !MODES.serve.flags.arcSpin);
 }
 
+// --- a call rests on the spin fit (pipeline _arcOf proof). A window of
+// samples that is not one flight (a track that took up another ball half
+// way, a ball hitting the back fence, a bounce that went unseen) is taken
+// as one by the plain arc, which can then put its start anywhere, up to
+// 980 m before the net (from the net-side spot with 1 px of noise, 60 such
+// later bounces "proved" in 480 balls). The spin fit cannot fit it, and
+// then there is no proof. Here: the last 0.6 s before a first bounce, with
+// its first half taken from another ball's flight. The first bounces of
+// clean windows keep their proof.
+{
+  const cam = camera('FENCE30');
+  const pipe = new Pipeline({ mode: 'stroke' });
+  pipe.setCalibration(tapsFor(cam, 1), W, H);
+  const rn = rng(17), list = makeStrokeMix(80, 913, { tMax: 4.5 });
+  const from = MODES.stroke.unsure.arcFrom;
+  const samples = (s, t0, t1, shift = 0) => {
+    const out = [];
+    for (let t = Math.ceil((t0 + shift) * 60) / 60; t < t1 + shift - 1e-6; t += 1 / 60) {
+      const q = cam.project(ballAt(s.traj, t - shift));
+      if (q && q[0] >= 0 && q[0] < W && q[1] >= 0 && q[1] < H) out.push({ t, x: q[0] + rn.gauss() * 0.5, y: q[1] + rn.gauss() * 0.5 });
+    }
+    return out;
+  };
+  let firsts = 0, firstProved = 0, glued = 0, plainPassed = 0, proofPassed = 0;
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i], o = list[(i + 7) % list.length];
+    const c = s.traj.contact, co = o.traj.contact;
+    const B = { u: c.X, v: c.Y - NET_Y };
+    const r1 = pipe._arcOf({ pts: samples(s, c.t - 0.7, c.t) }, true, B, null, c.zVertex, c.t);
+    if (r1.arc) { firsts++; if (r1.proof && B.v - r1.proof.near < from) firstProved++; }
+    // the other ball's flight from 0.6 to 0.3 s before its bounce, at the same moments
+    const pts = [...samples(o, co.t - 0.6, co.t - 0.3, c.t - co.t), ...samples(s, c.t - 0.3, c.t)];
+    const r2 = pipe._arcOf({ pts }, true, B, null, c.zVertex, c.t);
+    if (!r2.arc) continue;
+    glued++;
+    if (B.v - r2.arc.near < from) plainPassed++;
+    if (r2.proof && B.v - r2.proof.near < from) proofPassed++;
+  }
+  check('a window that is not one flight proves nothing; clean first bounces keep their proof', glued >= 40 && plainPassed > 0 && proofPassed === 0 && firstProved >= 0.97 * firsts,
+    `glued windows ${glued}: the plain arc "proved" ${plainPassed}, the proof ${proofPassed}; first bounces proved ${firstProved}/${firsts}`);
+}
+
 // --- ball-size limits from the part of the watched volume in the picture
 // (the volume's corners can lie beside the camera, outside the frame)
 {
@@ -876,6 +948,47 @@ for (const [spot, mirror, fps] of [['FENCE30', 1, 30], ['FENCE30', -1, 60], ['FE
   for (let i = 0; i < 3; i++) pipe.process(i / 30, new Uint8ClampedArray(roi.outW * roi.outH * 4), roi.outW, roi.outH, { trusted: true });
   pipe.setMaxPixels(300000);
   check('setMaxPixels resamples the detector memory', pipe.detector.frames === 3 && pipe.detector.w === pipe.calib.roi.outW && pipe.detector.h === pipe.calib.roi.outH);
+
+  // A new stride keeps the frames remembered: a ball moving 4 px a frame is
+  // found on every frame across changes 1 -> 2 -> 1 -> 2 (the memory grows
+  // once, for stride 2, and keeps that size), and rescaling a memory larger
+  // than the stride needs keeps it all.
+  {
+    const d = new Detector();
+    d.configure({ maxArea: 400, maxSpan: 40 });
+    const W0 = 200, H0 = 120;
+    const found = [];
+    for (let i = 0; i < 20; i++) {
+      if (i === 6) d.configure({ stride: 2 });
+      if (i === 10) d.configure({ stride: 1 });
+      if (i === 14) d.configure({ stride: 2 });
+      const c = d.process(frame(W0, H0, 20 + 4 * i, 60, 3), W0, H0);
+      found.push(c.length === 1 && Math.abs(c[0].x - (20 + 4 * i)) < 1);
+    }
+    // (frames 0-1: no two earlier frames yet; frame 6, the first at stride
+    // 2: the frame 4 back was not in the memory of 3)
+    const missed = found.map((f, i) => (f ? -1 : i)).filter((i) => i >= 0);
+    check('Detector: a new stride keeps the remembered frames', same(missed, [0, 1, 6]) && d.feat.length === 5, `missed ${missed.join(',')} memory ${d.feat.length}`);
+    d.rescale(160, 96);
+    const c = d.process(frame(160, 96, (20 + 4 * 20) * 0.8, 60 * 0.8, 2.4), 160, 96);
+    check('Detector: rescaling keeps a memory larger than the stride needs', d.feat.length === 5 && c.length === 1, JSON.stringify(c));
+  }
+  // The stride follows the frame rate with a margin: a 45 fps camera keeps
+  // the stride it has (1/(30 x period) = 1.5 calls for neither), a steady
+  // 60 fps one goes to 2, and back to 1 at 30 fps.
+  {
+    const strideAt = (fps, n, p = new Pipeline({ mode: 'stroke' })) => {
+      if (!p.calib) p.setCalibration(tapsFor(camera('FENCE30'), 1), W, H);
+      const r = p.calib.roi, px = new Uint8ClampedArray(r.outW * r.outH * 4);
+      const t0 = p.lastT === undefined ? 0 : p.lastT + 1;
+      const seen = new Set();
+      for (let i = 0; i < n; i++) { p.process(t0 + i / fps, px, r.outW, r.outH, { trusted: true }); seen.add(p.detector.stride); }
+      return { p, stride: p.detector.stride, seen: [...seen] };
+    };
+    const a45 = strideAt(45, 60), a60 = strideAt(60, 30);
+    const back = strideAt(30, 40, a60.p);
+    check('stride: 45 fps keeps 1, 60 fps goes to 2, 30 fps back to 1', same(a45.seen, [1]) && a60.stride === 2 && back.stride === 1, JSON.stringify([a45.seen, a60.stride, back.stride]));
+  }
 }
 
 // --- several balls in play: the next ball is in flight when one is reported

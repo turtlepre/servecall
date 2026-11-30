@@ -13,7 +13,7 @@
 
 import { Pipeline } from '../src/pipeline.js';
 import { MODES } from '../src/modes.js';
-import { rng, ballAt, cutAtNet, strokeTruth, NET_Y, BALL_R } from './sim.js';
+import { rng, ballAt, cutAtNet, strokeTruth, aimStroke, NET_Y, BALL_R } from './sim.js';
 import { CONFIGS, makeStrokes, strokeCamera, strokeTaps, machineRally, nextCourtBall, looseBall, intoNet } from './stroke-accuracy.js';
 
 const quick = process.argv.includes('--quick');
@@ -30,19 +30,21 @@ const check = (name, ok, detail = '') => {
 // camera's side), 'next' (on the court next door), 'roll' (rolling or hopping
 // about, no stroke). Detections: the projected centre plus gaussian noise
 // (sigma px), missing at random (pmiss), only inside the frame and the region
-// the pipeline processes. Returns the events, each with `at` (the frame time
-// it was given out at).
-export function scene({ cfg = 'FENCE30', fps = 30, sigma = 0.5, pmiss = 0, seed = 5, balls, tEnd, mirror = false, settings = {}, mode = 'stroke', onFrame = null, make = (o) => new Pipeline(o) }) {
+// the pipeline processes; drop: share of frames not processed at all, at
+// random (a phone that cannot keep up). Returns the events, each with `at`
+// (the frame time it was given out at).
+export function scene({ cfg = 'FENCE30', fps = 30, sigma = 0.5, pmiss = 0, drop = 0, seed = 5, balls, tEnd, mirror = false, settings = {}, mode = 'stroke', onFrame = null, make = (o) => new Pipeline(o) }) {
   const cam = strokeCamera(CONFIGS[cfg]);
   const pipe = make({ mode, ...settings });
   pipe.setCalibration(strokeTaps(cam, mirror), W, H, { cameraEnd: CONFIGS[cfg].end || 'back' });
   let cur = [];
   pipe.detector.process = () => cur;
-  const rm = rng(seed + 1), rn = rng(seed + 2);
+  const rm = rng(seed + 1), rn = rng(seed + 2), rd = rng(seed + 3);
   const dt = 1 / fps;
   const ev = [];
   for (let k = 0; k * dt < tEnd; k++) {
     const tg = k * dt;
+    if (drop && rd() < drop) continue; // (a frame the phone did not process)
     const roi = pipe.calib.roi, sx = roi.w / roi.outW, sy = roi.h / roi.outH;
     cur = [];
     for (const [bi, b] of balls.entries()) {
@@ -164,17 +166,18 @@ function main() {
   // the balls landing in view judged, clear in/out always right. Faster, or
   // from the other spots: no false calls and clear in/out right (the rest is
   // reported).
+  // Everywhere: no "놓쳤어요" after a ball's call, nor for no ball at all.
   const TARGET = ['FENCE30', 'FENCE25'];
-  const pass = (o, gap, cfg = 'FENCE30') => o.falseCalls === 0 && o.wrongClear === 0 && (gap < 2.5 || !TARGET.includes(cfg) || (o.silent <= Math.max(1, 0.01 * o.view) && o.ok >= 0.95 * o.view));
+  const pass = (o, gap, cfg = 'FENCE30') => o.falseCalls === 0 && o.wrongClear === 0 && o.both === 0 && o.stray === 0 && (gap < 2.5 || !TARGET.includes(cfg) || (o.silent <= Math.max(1, 0.01 * o.view) && o.ok >= 0.95 * o.view));
 
-  function runMix(label, list, { gap, cfg = 'FENCE30', fps = 30, mirror = false, sigma = 0.5, pmiss = 0, seed = 5, settings } = {}) {
+  function runMix(label, list, { gap, cfg = 'FENCE30', fps = 30, mirror = false, sigma = 0.5, pmiss = 0, drop = 0, seed = 5, settings } = {}) {
     const balls = spaced(list, gap);
-    const ev = scene({ cfg, fps, sigma, pmiss, seed, balls, tEnd: lastT(balls), mirror, settings });
+    const ev = scene({ cfg, fps, sigma, pmiss, drop, seed, balls, tEnd: lastT(balls), mirror, settings });
     return tally(balls, ev, { cfg, mirror });
   }
 
   const cadences = quick ? [2, 3] : [1.5, 2, 2.5, 3, 4, 6];
-  const spots = quick ? [['FENCE30', 30]] : [['FENCE30', 30], ['FENCE30', 60], ['FENCE25', 30], ['FENCE25', 60], ['FENCE16', 30], ['SIDEBASE30', 30], ['NETSIDE30', 60]];
+  const spots = quick ? [['FENCE30', 30]] : [['FENCE30', 30], ['FENCE30', 60], ['FENCE25', 30], ['FENCE25', 60], ['FENCE16', 30], ['SIDEBASE30', 30], ['NETSIDE30', 60], ['NETSIDE3M', 30], ['NETSIDE3M', 60]];
   for (const [cfg, fps] of spots) {
     for (const gap of cadences) {
       const o = runMix('mix', mix, { gap, cfg, fps });
@@ -185,6 +188,15 @@ function main() {
   for (const [gap, fps] of quick ? [] : [[2, 30], [3, 60]]) {
     const o = runMix('mix', mix, { gap, cfg: 'FENCE30', fps, mirror: true });
     check(`ball mix, FENCE30 on the left, ${fps} fps, one every ${gap} s`, pass(o, gap), show(o) + detail(o));
+  }
+  // A 45 fps camera, and a 60 fps one of whose frames a slow phone processes
+  // only some (half, a third, at random): the frame period the tracker
+  // measures sits between 1/60 and 1/30 s. (With half the frames gone, two
+  // in a row are often missing at a bounce, which cannot then be placed:
+  // "놓쳤어요", never a wrong call or silence.)
+  for (const [fps, drop, minOk] of quick ? [[45, 0, 0.95]] : [[45, 0, 0.95], [45, 0.05, 0.95], [60, 0.5, 0.5], [60, 0.33, 0.8]]) {
+    const o = runMix('mix', mix, { gap: 3, cfg: 'FENCE30', fps, drop });
+    check(`ball mix, FENCE30 ${fps} fps${drop ? `, ${Math.round(drop * 100)} % of frames not processed` : ''}, one every 3 s`, o.falseCalls === 0 && o.wrongClear === 0 && o.both === 0 && o.stray === 0 && o.silent <= Math.max(1, 0.01 * o.view) && o.ok >= minOk * o.view, show(o) + detail(o));
   }
 
   const scenes = quick ? [['FENCE30', 30]] : [['FENCE30', 30], ['FENCE30', 60], ['FENCE25', 60], ['FENCE16', 30]];
@@ -208,8 +220,54 @@ function main() {
     for (const [cfg, fps] of scenes) {
       for (const gap of quick ? [2] : [2, 2.5]) {
         const o = runBalls(spaced(list, gap), { cfg, fps });
-        check(`lobs, ${cfg} ${fps} fps, one every ${gap} s`, o.falseCalls === 0 && o.wrongClear === 0 && o.both === 0 && o.silent <= Math.max(1, 0.02 * o.view) && o.ok >= 0.9 * o.view, show(o) + detail(o));
+        check(`lobs, ${cfg} ${fps} fps, one every ${gap} s`, o.falseCalls === 0 && o.wrongClear === 0 && o.both === 0 && o.stray === 0 && o.silent <= Math.max(1, 0.02 * o.view) && o.ok >= 0.9 * o.view, show(o) + detail(o));
       }
+    }
+  }
+
+  // --- defensive lobs, 45-60 degrees up, a ball every 3 s: the hop after a
+  // lob's call goes out of the top of the frame for a second or more and
+  // comes down again near the camera, a new track with nothing to tell it
+  // from a ball that came over the net but its size (pipeline.js _bornNear)
+  // and its flight from the called bounce (_hopOf). It is that ball: no
+  // "놓쳤어요" for it, before or after the next ball's call. (Seen 13 times
+  // in 720 such balls before.) Also from a 1.6 m tripod, where a ball
+  // rebounding from the back fence passes the camera at its own height.
+  {
+    const r = rng(311), list = [];
+    for (let guard = 0; list.length < (quick ? 30 : 120) && guard < 50000; guard++) {
+      const start = [r.range(-3.2, 3.2), r.range(-1.3, 0.3), r.range(0.6, 1.15)];
+      const traj = aimStroke({ start, X: r.range(-3.6, 3.6), Y: NET_Y + r.range(7, 11.5), elevation: r.range(45, 60), spin: r.range(0, 10), e: r.range(0.7, 0.86), mu: r.range(0.55, 0.75), tauC: r.range(0.0035, 0.0055), tMax: 6 });
+      if (traj && traj.contact) list.push({ kind: 'lob', traj, tb: traj.contact.t, tNet: traj.netZ.t });
+    }
+    for (const [cfg, fps] of quick ? [['FENCE30', 30]] : [['FENCE30', 30], ['FENCE30', 60], ['FENCE25', 30], ['FENCE25', 60], ['FENCE16', 30]]) {
+      const o = runBalls(spaced(list, 3), { cfg, fps });
+      check(`high lobs, ${cfg} ${fps} fps, one every 3 s`, o.falseCalls === 0 && o.wrongClear === 0 && o.both === 0 && o.stray === 0 && o.silent <= Math.max(1, 0.02 * o.view) && o.ok >= 0.9 * o.view, show(o) + detail(o));
+    }
+  }
+
+  // --- a lob, then a drive to nearly the same spot that bounces 0.2-0.7 s
+  // after it: a ball of its own, not the lob read again (pipeline.js: only
+  // a reading of the same bounce, at the same moment, is held after a call).
+  // Before, about half of such drives went silent.
+  {
+    const r = rng(812), balls = [];
+    let t = 0.5;
+    for (let guard = 0; balls.length < (quick ? 40 : 120) && guard < 50000; guard++) {
+      const U = r.range(-3.5, 3.5), V = r.range(8, 11.3);
+      const lob = aimStroke({ start: [r.range(-3, 3), r.range(-1.2, 0.2), r.range(0.7, 1.1)], X: U, Y: NET_Y + V, elevation: r.range(25, 40), spin: r.range(0, 10), tMax: 4.5 });
+      if (!lob) continue;
+      const drive = aimStroke({ start: [r.range(-3, 3), r.range(-1.2, 0.2), r.range(0.7, 1.1)], X: U + r.range(-0.4, 0.4), Y: NET_Y + V + r.range(-0.4, 0.4), speed: r.range(27, 36), spin: r.range(0, 15), tMax: 4.5 });
+      if (!drive || drive.netZ.z > 3) continue;
+      const t2 = t + lob.contact.t + r.range(0.2, 0.7) - drive.contact.t;
+      if (t2 < t + 0.8) continue; // (time to swing again)
+      balls.push({ kind: 'lob', traj: lob, tb: lob.contact.t, tNet: lob.netZ.t, role: 'stroke', t0: t });
+      balls.push({ kind: 'drive', traj: drive, tb: drive.contact.t, tNet: drive.netZ.t, role: 'stroke', t0: t2 });
+      t = Math.max(t + lob.T[lob.T.length - 1], t2 + drive.T[drive.T.length - 1]) + 0.5;
+    }
+    for (const [cfg, fps] of quick ? [['FENCE30', 30]] : [['FENCE30', 30], ['FENCE30', 60], ['FENCE25', 60]]) {
+      const o = runBalls(balls, { cfg, fps });
+      check(`a drive landing 0.2-0.7 s after a lob at the same spot, ${cfg} ${fps} fps`, o.falseCalls === 0 && o.wrongClear === 0 && o.both === 0 && o.stray === 0 && o.silent === 0 && o.ok >= 0.97 * o.view, show(o) + detail(o));
     }
   }
 
@@ -294,12 +352,18 @@ function main() {
   }
 
   // --- the bounce out of sight for three frames: "놓쳤어요", soon, never a call
+  // (The net-side spots: every ball is first seen past the net there, so a
+  // ball whose bounce the tracker does not find at all cannot be told from
+  // a ball of no concern, and passes in silence; one whose bounce is found
+  // too loosely to place is announced. 8 % silent from 1.5 m past the net,
+  // 14 % from 3 m.)
   {
     const list = makeStrokes(quick ? 24 : 80, 707, { tMax: 4.5 });
-    for (const [cfg, fps] of scenes) {
+    for (const [cfg, fps] of quick ? scenes : [...scenes, ['NETSIDE30', 60], ['NETSIDE3M', 30]]) {
       const balls = spaced(list, 3).map((b) => ({ ...b, hide: (tl) => Math.abs(tl - b.tb) < 1.5 / 30 }));
       const o = runBalls(balls, { cfg, fps });
-      check(`bounce out of sight, ${cfg} ${fps} fps`, o.ok === 0 && o.falseCalls === 0 && o.silent <= Math.max(1, 0.02 * o.view) && o.lateUnsure < 1.3, `${show(o)}, latest "놓쳤어요" ${o.lateUnsure.toFixed(2)} s after the bounce` + detail(o));
+      const net = cfg.startsWith('NETSIDE');
+      check(`bounce out of sight, ${cfg} ${fps} fps`, o.ok === 0 && o.falseCalls === 0 && o.stray === 0 && o.silent <= Math.max(1, (net ? 0.2 : 0.02) * o.view) && o.lateUnsure < 1.3, `${show(o)}, latest "놓쳤어요" ${o.lateUnsure.toFixed(2)} s after the bounce` + detail(o));
     }
   }
 

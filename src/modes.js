@@ -164,9 +164,14 @@ const stroke = {
   // (pipeline.js _perBall), not by the one-ball timers.
   // arcSpin: the first-bounce proof fits the flight with its spin
   // (refine.js arcBackSpin); topspin bends a groundstroke as much as drag.
+  // A call rests on that fit: when it shows that the samples are not one
+  // clean flight, there is no proof (pipeline.js _arcOf).
   // sizeInFrame: the detector's ball-size limits come from the part of the
   // watched volume that is in the picture (pipeline.js _ballSizes).
-  flags: { perBall: true, arcSpin: true, sizeInFrame: true },
+  // sizePast: a ball first seen far larger than a ball at the net can look
+  // was nearer than the net, so past it (pipeline.js _bornNear): from a low
+  // camera, a ball rebounding from the back fence at the camera's height.
+  flags: { perBall: true, arcSpin: true, sizeInFrame: true, sizePast: true },
 };
 
 export const MODE_KEYS = Object.freeze(['serve', 'stroke']);

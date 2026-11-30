@@ -55,6 +55,10 @@ function velocityFromRays(cam, B, tau, pts) {
   return solve(A, b);
 }
 
+// What hopLength gives for a flight that, followed back, does not come down
+// before it reaches an impossible speed (see below).
+export const RUNAWAY = 1000;
+
 // Follows a flight back in time from the point B, where the ball has
 // velocity v, to where it left the ground. Returns the distance along the
 // court (box v, metres) between that place and B. lift: extra vertical
@@ -75,7 +79,7 @@ function hopLength(B, v, lift = 0) {
     w = [w[0] - am[0] * h, w[1] - am[1] * h, w[2] - am[2] * h];
     // Going back in time drag speeds the ball up, without limit: an arc
     // that has not come down by now came from very far away.
-    if (!(Math.hypot(w[0], w[1], w[2]) < 150)) return 1000;
+    if (!(Math.hypot(w[0], w[1], w[2]) < 150)) return RUNAWAY;
     if (i > 0 && q[2] <= B[2]) {
       const k = (p[2] - B[2]) / Math.max(1e-9, p[2] - q[2]); // where this step crosses the ground level
       return B[1] - (p[1] + (q[1] - p[1]) * k);
@@ -242,7 +246,7 @@ function hopLengthSpin(B, v, c) {
     const am = spinAcc(wm, c);
     const q = [p[0] - wm[0] * h, p[1] - wm[1] * h, p[2] - wm[2] * h];
     w = [w[0] - am[0] * h, w[1] - am[1] * h, w[2] - am[2] * h];
-    if (!(Math.hypot(w[0], w[1], w[2]) < 150)) return 1000;
+    if (!(Math.hypot(w[0], w[1], w[2]) < 150)) return RUNAWAY;
     if (i > 0 && q[2] <= B[2]) {
       const k = (p[2] - B[2]) / Math.max(1e-9, p[2] - q[2]);
       return B[1] - (p[1] + (q[1] - p[1]) * k);
@@ -256,9 +260,13 @@ const SPIN_LO = -1.2, SPIN_HI = 0.6; // spin range, as a fraction of the drag (h
 const SPIN_SCALE = 0.6; // a weak prior: spin of 0.6 times the drag costs as much as a pixel of misfit
 
 // Same arguments and result as arcBack ({ back, near, far, v, fwd, n }),
-// plus c (the fitted spin) and rms (px, per sample). floor: the least pixel
-// noise assumed per axis; k: how many standard deviations the range spans.
-// Returns null when the flight cannot be fitted.
+// plus c (the fitted spin), rms (px, per sample) and runaway: even the
+// shortest flight in the range, followed back, never came down
+// (hopLengthSpin gave up on it), so `near` says nothing about where the arc
+// began (a longer one that runs away does not matter: it began further
+// back still). floor: the least pixel noise assumed per axis; k: how many
+// standard deviations the range spans. Returns null when the flight cannot
+// be fitted.
 export function arcBackSpin(cam, B, tau, pts, { floor = 0.5, k = 2.5 } = {}) {
   if (!cam.ray) return null;
   const S = pts.filter((p) => p.t < tau - 1e-6).sort((a, b) => b.t - a.t);
@@ -358,14 +366,104 @@ export function arcBackSpin(cam, B, tau, pts, { floor = 0.5, k = 2.5 } = {}) {
     for (const sgn of [-1, 1]) {
       const w = [0, 1, 2].map((j) => v[j] + sgn * len * V[j][i]);
       const cw = Math.min(SPIN_HI, Math.max(SPIN_LO, c + sgn * len * V[3][i]));
-      if (!(w[2] < 0)) return { back, near: -Infinity, far: Infinity, v, fwd: -Infinity, n, c, rms };
+      if (!(w[2] < 0)) return { back, near: -Infinity, far: Infinity, v, fwd: -Infinity, n, c, rms, runaway: false };
       if (w[1] < fwd) fwd = w[1];
       const d = hopLengthSpin(B, w, cw);
       if (d < near) near = d;
       if (d > far) far = d;
     }
   }
-  return { back, near, far, v, fwd, n, c, rms };
+  return { back, near, far, v, fwd, n, c, rms, runaway: near >= RUNAWAY };
+}
+
+// Positions of a ball leaving B with velocity v and spin c, at the times dts
+// after (all > 0, earliest first).
+function flyFrom(B, v, c, dts) {
+  const out = new Array(dts.length);
+  let p = B, w = v, t = 0, k = 0;
+  while (k < dts.length) {
+    const step = Math.min(dts[k] - t, 0.004);
+    const a = spinAcc(w, c);
+    const wm = [w[0] + a[0] * step / 2, w[1] + a[1] * step / 2, w[2] + a[2] * step / 2];
+    const am = spinAcc(wm, c);
+    p = [p[0] + wm[0] * step, p[1] + wm[1] * step, p[2] + wm[2] * step];
+    w = [w[0] + am[0] * step, w[1] + am[1] * step, w[2] + am[2] * step];
+    t += step;
+    if (Math.abs(t - dts[k]) < 1e-12) out[k++] = p;
+  }
+  return out;
+}
+
+// Could the image samples pts (all later than tau) be a ball that left the
+// ground at B (court u, v and the height of its centre) at time tau and flew
+// on without touching anything? The flight from B is fitted to them (its
+// velocity and spin; gravity and drag as in arcBackSpin). A ball that
+// bounced at B and was lost hops on along such a flight; another ball, seen
+// at the same moments, almost never lies on one. Returns { v, c, rms, n }
+// (rms: px per sample) or null when no flight leaving B upwards fits at all.
+export function hopFrom(cam, B, tau, pts) {
+  if (!cam.ray) return null;
+  const S = pts.filter((p) => p.t > tau + 1e-6).sort((a, b) => a.t - b.t);
+  if (S.length < 4) return null;
+  const dts = S.map((p) => p.t - tau);
+  const v0 = velocityFromRays(cam, B, tau, S); // gravity only, to start from
+  if (!v0 || !v0.every(Number.isFinite)) return null;
+  const m = 2 * S.length + 1;
+  const resid = (th, out) => {
+    const P = flyFrom(B, [th[0], th[1], th[2]], th[3], dts);
+    for (let i = 0; i < S.length; i++) {
+      const q = cam.project(P[i][0], P[i][1], P[i][2]);
+      if (!q) return false;
+      out[2 * i] = q[0] - S[i].x;
+      out[2 * i + 1] = q[1] - S[i].y;
+    }
+    out[m - 1] = th[3] / SPIN_SCALE;
+    return true;
+  };
+  let th = [...v0, 0];
+  const r = new Float64Array(m), r2 = new Float64Array(m);
+  if (!resid(th, r)) return null;
+  let cost = r.reduce((a, x) => a + x * x, 0), lambda = 1e-3;
+  const J = [0, 1, 2, 3].map(() => new Float64Array(m));
+  for (let it = 0; it < 30; it++) {
+    for (let j = 0; j < 4; j++) {
+      const t2 = th.slice();
+      t2[j] += 1e-3;
+      if (!resid(t2, r2)) return null;
+      for (let i = 0; i < m; i++) J[j][i] = (r2[i] - r[i]) / 1e-3;
+    }
+    const A = [0, 1, 2, 3].map(() => [0, 0, 0, 0]);
+    for (let a = 0; a < 4; a++) for (let b = 0; b <= a; b++) {
+      let t = 0;
+      for (let i = 0; i < m; i++) t += J[a][i] * J[b][i];
+      A[a][b] = A[b][a] = t;
+    }
+    const g = [0, 1, 2, 3].map((a) => { let t = 0; for (let i = 0; i < m; i++) t -= J[a][i] * r[i]; return t; });
+    let improved = false, done = false;
+    for (let tries = 0; tries < 8; tries++) {
+      const d = solve(A.map((row, i) => row.map((x, j) => (i === j ? x * (1 + lambda) + 1e-9 : x))), g);
+      if (!d) { lambda *= 10; continue; }
+      const t2 = th.map((x, i) => x + d[i]);
+      t2[3] = Math.min(SPIN_HI, Math.max(SPIN_LO, t2[3]));
+      if (resid(t2, r2)) {
+        const c2 = r2.reduce((a, x) => a + x * x, 0);
+        if (c2 < cost) {
+          if ((cost - c2) / cost < 1e-8) done = true;
+          th = t2; r.set(r2); cost = c2;
+          lambda = Math.max(1e-7, lambda / 5);
+          improved = true;
+          break;
+        }
+      }
+      lambda *= 10;
+    }
+    if (!improved || done) break;
+  }
+  const v = th.slice(0, 3);
+  if (!v.every(Number.isFinite) || !(v[2] > 0)) return null; // a ball leaves the ground going up
+  let sse = 0;
+  for (let i = 0; i < m - 1; i++) sse += r[i] * r[i];
+  return { v, c: th[3], rms: Math.sqrt(sse / S.length), n: S.length };
 }
 
 // th = [u, v, tau, v1(3), v2(3), spin1(3), spin2(3)]; zB: height of the vertex.

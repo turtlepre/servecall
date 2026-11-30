@@ -41,6 +41,13 @@ export const CONFIGS = {
   SIDEBASE30: { name: '옆 펜스, 베이스라인 연장선 3.5m 뒤, 높이 3.0m', pos: [9.0, 27.3, 3.0], target: [-2.0, 19.5, -1] },
   A25: { name: '서브 위치 A (베이스라인 뒤 1.5m), 높이 2.5m', pos: [6.5, 25.3, 2.5], target: [1.5, 21.25, -0.5] },
   NETSIDE30: { name: '옆 펜스, 네트 지나 1.5m, 높이 3.0m', pos: [9.0, 13.4, 3.0], target: [-1.0, 21.0, -1], end: 'net' },
+  // the net-side spot the app recommends, 3 m past the net (from 2.5 m on no
+  // correct taps are refused at 3 px of error), aimed diagonally at the far
+  // baseline 36 degrees off straight across, 16 degrees down: the whole view
+  // zone is in the frame with the aim 3 degrees off either way. (Short balls
+  // near the net are then out of the picture until they land; nearer the
+  // net fewer are, but taps are refused more often.)
+  NETSIDE3M: { name: '옆 펜스, 네트 지나 3m, 높이 3.0m', pos: [9.0, 14.885, 3.0], target: [0.91, 20.76, 0.13], end: 'net' },
 };
 
 const SINGLES = 4.115, BASE = 11.885;
@@ -451,8 +458,10 @@ export function report(key, fps, s, res) {
 async function main() {
   // --quick (npm test): the recommended spot, 14 balls at 30 fps and 8 at
   // 60 fps. --check (npm run test:stroke): both recommended spots, 30 balls
-  // at each frame rate, against the targets. Both tap with 1.5 px of error,
-  // snap the corners and jitter and drop frames as a phone does.
+  // at each frame rate, against the targets, then three more runs (a 45 fps
+  // camera, half the frames of a 60 fps one, a stream of balls from a 1.6 m
+  // tripod; see below). Both tap with 1.5 px of error, snap the corners and
+  // jitter and drop frames as a phone does.
   const quick = flag('--quick'), checkRun = flag('--check'), gated = quick || checkRun;
   const only = opt('--only', null);
   const fpsList = opt('--fps', null) ? opt('--fps').split(',').map(Number) : [30, 60];
@@ -544,16 +553,39 @@ async function main() {
     const fs = await import('node:fs');
     fs.writeFileSync(dump, JSON.stringify(dumps));
   }
+  // --check also runs what the slots above do not: a 45 fps camera; a 60 fps
+  // one of whose frames a slow phone processes only half, at random (the
+  // detector's frame pacing must not lose the ball each time the measured
+  // frame rate wavers: before, 13 of 40 were judged here, now as many as
+  // without pacing); and, from a 1.6 m tripod, one continuous stream of
+  // balls, each flying on to its end - its hops and rebounds from the back
+  // fence pass the low camera - where no ball may be announced twice.
+  // (judged: the least share of the balls in view; with half the frames
+  // gone, two in a row are often missing at a bounce, "놓쳤어요".)
+  if (checkRun && !only) {
+    for (const x of [
+      { key: 'FENCE30', fps: 45, n: 20, drop: 0.05, judged: 0.9 },
+      { key: 'FENCE30', fps: 60, n: 20, drop: 0.5, judged: 0.45, label: '프레임 절반만 처리' },
+      { key: 'FENCE16', fps: 30, n: 24, drop: 0.05, gap: 2, judged: 0.85, label: '2초마다 이어서' },
+    ]) {
+      const t0 = Date.now();
+      const res = runConfig(CONFIGS[x.key], { fps: x.fps, strokes: all.slice(0, x.n), seed, exposure, clickSigma, jitter, drop: x.drop, snap, snapRadius, court, gap: x.gap || 0 });
+      if (!res.calib) { rows.push({ key: x.key, fps: x.fps, refused: true }); continue; }
+      const s = summarize(res);
+      rows.push({ key: x.key, fps: x.fps, s, judgedMin: x.judged, label: x.label });
+      console.log(`${report(x.key, x.fps, s, res)} ${((Date.now() - t0) / 1000).toFixed(0)}s${x.label ? ` (${x.label})` : ''}`);
+    }
+  }
   if (gated) {
     // the targets, as far as these small runs can tell: no false calls,
-    // clear in/out always right, at most one ball silent, landing error
-    // median 6 cm and 90 % 12 cm; judged 95 % of the balls in view is for
-    // the long runs (one frame dropped at a bounce costs a ball here: 85 %
-    // of 14, 90 % of 30)
-    const bad = rows.filter((x) => x.refused || x.s.falseCalls > 0 || x.s.clearWrong > 0 || x.s.judged < (quick ? 0.85 : 0.9) * x.s.nView || x.s.silent > 1
+    // clear in/out always right, no ball both called and announced as not
+    // judged, at most one ball silent, landing error median 6 cm and 90 %
+    // 12 cm; judged 95 % of the balls in view is for the long runs (one
+    // frame dropped at a bounce costs a ball here: 85 % of 14, 90 % of 30)
+    const bad = rows.filter((x) => x.refused || x.s.falseCalls > 0 || x.s.clearWrong > 0 || x.s.bothUnsure > 0 || x.s.judged < (x.judgedMin ?? (quick ? 0.85 : 0.9)) * x.s.nView || x.s.silent > 1
       || !(x.s.errMedian <= 0.06) || !(x.s.err90 <= 0.12));
     if (bad.length) {
-      console.error(`\n${quick ? 'QUICK ' : ''}STROKE ACCURACY CHECK FAILED: ${bad.map((x) => `${x.key} ${x.fps}fps`).join(', ')}`);
+      console.error(`\n${quick ? 'QUICK ' : ''}STROKE ACCURACY CHECK FAILED: ${bad.map((x) => `${x.key} ${x.fps}fps${x.label ? ` (${x.label})` : ''}`).join(', ')}`);
       process.exit(1);
     }
     console.log(`\n${quick ? 'quick ' : ''}stroke accuracy check passed`);

@@ -147,19 +147,30 @@ export function phraseStroke(j) {
   return `아웃. ${DIR_WORDS[j.dir]} ${distanceWords(j.gap)}`;
 }
 
-// Distance for the screen: centimetres below a metre, else metres with one decimal.
-function lengthText(m) {
-  const cm = Math.max(1, Math.round(m * 100));
-  return cm < 100 ? `${cm}cm` : `${m.toFixed(1)}m`;
+// How far out, for the screen, rounded as the voice says it (court.js
+// distanceWords): 5 cm steps below a metre (at least 5 cm), tenths of a
+// metre below 3 m, then "3m 이상".
+function outText(m) {
+  const cm = Math.max(5, Math.round(m * 100 / 5) * 5);
+  if (cm < 100) return `${cm}cm`;
+  if (m >= 3) return '3m 이상';
+  return `${(Math.round(m * 10) / 10).toFixed(1)}m`;
 }
 
-// Short label for the screen. The depth is rounded as depthWords rounds it
-// below 3 m (tenths, at least 0.1 m), so the screen and the voice agree for
-// a ball whose mark reaches the baseline but starts well inside it (not
-// "close", depth 0): "0.1m" with "10센티", never "0.0m".
+// How deep, for the screen, rounded as depthWords says it: tenths of a metre
+// (at least 0.1 m) below 3 m, then half metres.
+function depthText(m) {
+  const dm = Math.max(1, Math.round(m * 10));
+  return dm < 30 ? `${(dm / 10).toFixed(1)}m` : `${(Math.round(m * 2) / 2).toFixed(1)}m`;
+}
+
+// Short label for the screen, with the distances rounded as the voice says
+// them, so that the two always agree: for a ball whose mark reaches the
+// baseline but starts well inside it (not "close", depth 0) "0.1m" with
+// "10센티", never "0.0m"; "35cm" with "35센티", never "37cm".
 export function labelStroke(j) {
-  if (j.in) return { main: 'IN', sub: j.near ? '라인 근처' : j.short ? '짧음 (서비스라인 앞)' : `베이스라인 ${(Math.max(1, Math.round(j.depth * 10)) / 10).toFixed(1)}m 안쪽` };
-  return { main: 'OUT', sub: `${DIR_WORDS[j.dir]} ${lengthText(j.gap)}` };
+  if (j.in) return { main: 'IN', sub: j.near ? '라인 근처' : j.short ? '짧음 (서비스라인 앞)' : `베이스라인 ${depthText(j.depth)} 안쪽` };
+  return { main: 'OUT', sub: `${DIR_WORDS[j.dir]} ${outText(j.gap)}` };
 }
 
 // Signed area of a polygon in image pixels (y pointing down): positive when
@@ -193,7 +204,9 @@ export function resolveStrokeCorners(points) {
 }
 
 const ORDER_HINT = '①은 베이스라인과 카메라에 가까운 사이드라인이 만나는 모서리, ②는 그 베이스라인의 먼 쪽 끝입니다.';
-const LINES_HINT = '①②는 베이스라인의 두 끝, ③④는 서비스라인의 두 끝입니다.';
+// (the camera end first: with the wrong end chosen, the lines tapped the
+// other way round are accepted, the court turned half round)
+const END_HINT = '먼저 홈 화면의 "카메라를 둔 쪽"이 카메라를 실제로 둔 쪽과 맞는지 확인하세요. 잘못 고른 채로 모서리를 바꿔 찍으면 코트가 반 바퀴 돌아간 채로 받아져 판정이 모두 틀립니다. 맞게 골랐다면 ①②를 베이스라인의 두 끝에, ③④를 서비스라인의 두 끝에 찍었는지 확인하세요.';
 
 // The middle of the judged back court, between the service line and the
 // baseline. A camera and its "twin" (below) always stand on opposite sides
@@ -238,8 +251,14 @@ const HFOV_MIN = 45, HFOV_MAX = 100; // degrees; a phone's 1x lens is 55-80
 //    the camera stands at tells them apart, so a camera computed at the
 //    other end from the one given (`end`), or within END_MARGIN of the
 //    middle, is refused. If `end` is wrong, the correct order is refused and
-//    the second of these two orders is accepted with the court 2 m off; the
-//    default is the spot the app recommends.
+//    the second of these two orders is accepted, with the court turned half
+//    round about its middle: baseline and service line swapped, and left
+//    and right. Every call is then wrong: a ball landing at (u, v) is judged
+//    at (-u, 2 * STROKE_MID - v), metres away (1.7-8.3 m for landings across
+//    the back court, up to 12.5 m for court points further off). So the
+//    refusal ('end') names the camera end first, before the lines:
+//    re-tapping with the lines swapped is exactly that order. The default
+//    is the spot the app recommends.
 // Measured (8 families of spots on both sides: back-fence corner, middle
 // and centre, side fence behind the baseline, level with the back court,
 // level with the service line, just past the net; 1.3-3.5 m high, field of
@@ -267,10 +286,10 @@ export function strokeCameraProblem(cam, { side = 1, pastNet = 0.5, end = 'back'
   const fit = cam.residual;
   if (!cam.estimated || (fit && !(fit.angle <= FIT_ANGLE && fit.ratio <= FIT_RATIO))) return no('shape', `모서리 네 점이 코트 모양과 맞지 않습니다. 모서리를 찍은 순서와 위치를 확인하세요. ${ORDER_HINT}`);
   if (!(cam.hfov >= HFOV_MIN && cam.hfov <= HFOV_MAX)) return no('fov', `모서리로 계산한 카메라 화각이 약 ${Math.round(cam.hfov)}°로 휴대폰 1배 렌즈와 맞지 않습니다. 줌을 1배로 두고 모서리를 찍은 순서를 확인하세요. ${ORDER_HINT}`);
-  if (!(cv > pastNet)) return no('pastNet', `카메라가 네트 위나 그 너머에 있는 것으로 계산됩니다. 모서리를 찍은 순서를 확인하고 확대창으로 정확히 맞추세요. ${ORDER_HINT} 카메라를 네트 바로 옆에 두었다면 네트에서 3m 넘게 떨어진 곳으로 옮기세요.`);
+  if (!(cv > pastNet)) return no('pastNet', `카메라가 네트 위나 그 너머에 있는 것으로 계산됩니다. 모서리를 찍은 순서를 확인하고 확대창으로 정확히 맞추세요. ${ORDER_HINT} 카메라를 네트 바로 옆에 두었다면 네트를 2.5~3m 지난 곳으로 옮기세요.`);
   if (Math.abs(cu) < 5.0 && cv < BASELINE - 0.5) return no('inCourt', `카메라가 공이 떨어지는 코트 안에 있는 것으로 계산됩니다. 모서리를 찍은 순서를 확인하세요. ${ORDER_HINT}`);
-  if (end === 'back' && !(cv > STROKE_MID + END_MARGIN)) return no('end', `카메라가 베이스라인보다 서비스라인에 가까운 쪽에 있는 것으로 계산됩니다. 베이스라인과 서비스라인을 바꿔 찍지 않았는지 확인하세요. ${LINES_HINT} 순서가 맞다면 카메라를 베이스라인 쪽(코트 뒤 펜스)으로 옮기세요.`);
-  if (end === 'net' && !(cv < STROKE_MID - END_MARGIN)) return no('end', `카메라가 서비스라인보다 베이스라인에 가까운 쪽에 있는 것으로 계산됩니다. 베이스라인과 서비스라인을 바꿔 찍지 않았는지 확인하세요. ${LINES_HINT} 순서가 맞다면 카메라를 네트 쪽에 두었다고 고른 것이 맞는지 확인하세요.`);
+  if (end === 'back' && !(cv > STROKE_MID + END_MARGIN)) return no('end', `카메라가 베이스라인보다 서비스라인에 가까운 쪽에 있는 것으로 계산됩니다. ${END_HINT} 카메라가 코트 옆 가운데쯤(네트에서 8~10m)에 있다면 그 자리는 쓸 수 없으니 코트 뒤쪽이나 네트 쪽으로 옮기세요.`);
+  if (end === 'net' && !(cv < STROKE_MID - END_MARGIN)) return no('end', `카메라가 서비스라인보다 베이스라인에 가까운 쪽에 있는 것으로 계산됩니다. ${END_HINT} 카메라가 코트 옆 가운데쯤(네트에서 8~10m)에 있다면 그 자리는 쓸 수 없으니 코트 뒤쪽이나 네트 쪽으로 옮기세요.`);
   if (Math.abs(cu) > 4.0 && Math.sign(cu) !== side) return no('farSide', `카메라가 '먼' 사이드라인 쪽에 있는 것으로 계산됩니다. 모서리를 거꾸로 돌며 찍었다면 처음부터 다시 찍으세요. ${ORDER_HINT}`);
   if (ch < 0.3 || ch > 12) return no('height', `카메라 높이가 약 ${ch.toFixed(1)}m로 계산됩니다. 모서리 위치를 확인하세요.`);
   return null;
