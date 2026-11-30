@@ -1,22 +1,45 @@
 // 서브콜 — UI controller: camera, corner calibration, live calls, stats.
+//
+// Two practice modes (modes.js): serve (the far service box) and stroke
+// (groundstrokes, judged on the far half court). The mode is picked on the
+// home screen; everything that differs between the two - which corners are
+// tapped, the line names, the judgement, the words, the map - comes from the
+// active profile (pipe.mode).
 
 import { Pipeline, TimeSource } from './pipeline.js';
-import { CORNERS, BOX_W, BOX_L, NEAR_BAND, GUIDE_LINES, label } from './court.js';
+import { BOX_W, BOX_L, NEAR_BAND } from './court.js';
+import { MODE_KEYS, getMode } from './modes.js';
+import { CAMERA_ENDS, SINGLES_HALF, DOUBLES_HALF, BASELINE, SERVICE_LINE } from './stroke.js';
 import { homography, applyH } from './geometry.js';
-import { snapCorners } from './snap.js';
+import { snapCorners, snapBackCourt } from './snap.js';
 import { Voice } from './voice.js';
 import { loadJSON, saveJSON } from './store.js';
 
 const $ = (s) => document.querySelector(s);
+const setText = (sel, text) => { const el = $(sel); if (el) el.textContent = text; };
 const KEYS = { settings: 'servecall.settings.v1', calib: 'servecall.calib.v1', calls: 'servecall.calls.v1' };
+// Each mode keeps its own last corners (a serve box's corners make no sense
+// as the back court's) and its own point the day's stats count from. Serve
+// keeps the keys it always had.
+const CALIB_KEYS = { serve: KEYS.calib, stroke: 'servecall.calib.stroke.v1' };
+const SINCE_KEYS = { serve: 'servecall.since.v1', stroke: 'servecall.since.stroke.v1' };
+// Calls kept (both modes together, oldest dropped first). An hour of stroke
+// practice, a ball every 2-3 s, makes well over a thousand.
+const MAX_CALLS = 5000;
 
-const DEFAULTS = { res: '720', fps: 60, voiceMode: 'both', keepAlive: true, rate: 1.1, snap: true, threshold: 30 };
+// mode: 'serve' | 'stroke'; cameraEnd (stroke): which end of the far back
+// court the camera stands at, 'back' (behind the baseline or at a side fence
+// behind the middle of the back court) or 'net' (beside the net or the
+// service line). Four taps cannot tell the two apart (stroke.js).
+const DEFAULTS = { res: '720', fps: 60, voiceMode: 'both', keepAlive: true, rate: 1.1, snap: true, threshold: 30, mode: 'serve', cameraEnd: 'back' };
 const settings = { ...DEFAULTS, ...loadJSON(KEYS.settings, {}) };
+if (!MODE_KEYS.includes(settings.mode)) settings.mode = DEFAULTS.mode;
+if (!CAMERA_ENDS.includes(settings.cameraEnd)) settings.cameraEnd = DEFAULTS.cameraEnd;
 const saveSettings = () => saveJSON(KEYS.settings, settings);
 
 const video = $('#video');
 const voice = new Voice({ mode: settings.voiceMode, rate: settings.rate, keepAlive: settings.keepAlive });
-const pipe = new Pipeline({ threshold: settings.threshold });
+const pipe = new Pipeline({ threshold: settings.threshold, mode: settings.mode });
 const proc = document.createElement('canvas');
 const pctx = proc.getContext('2d', { willReadFrequently: true });
 
@@ -32,7 +55,7 @@ const state = {
   snapResult: null,
   running: false,
   vfc: 0,
-  calls: loadJSON(KEYS.calls, []),
+  calls: (() => { const c = loadJSON(KEYS.calls, []); return Array.isArray(c) ? c.filter((x) => x && typeof x === 'object') : []; })(),
   last: null,
   debug: false,
   procMs: 0,
@@ -46,13 +69,15 @@ const state = {
   events: [],
   unsureEvents: [],
   shutter: null,
-  since: loadJSON('servecall.since.v1', 0), // stats count from here
+  since: { serve: loadJSON(SINCE_KEYS.serve, 0), stroke: loadJSON(SINCE_KEYS.stroke, 0) }, // per mode: stats count from here
   roughSince: 0,
   roughWarned: false,
   wakeSaid: false,
   deviceId: null,
   zoom: null,
   calibSize: null,
+  calibError: null, // { text, pts }: why the corners were refused (stroke), while they stay as they were
+  zoomWarned: false,
 };
 
 // ---------------------------------------------------------------- screens --
@@ -143,6 +168,56 @@ function bindSettings() {
     saveSettings();
   };
   sens.oninput = applySens;
+}
+
+// ---------------------------------------------------------- practice mode --
+
+const END_NAMES = { back: '뒤쪽', net: '네트 쪽' };
+
+// What the chosen mode shows: elements marked serve-only or stroke-only, the
+// two choices on the home screen, and the words that follow the mode.
+// (Elements a page of the previous version, still held in a cache, lacks are
+// skipped.)
+function applyModeUI() {
+  const key = settings.mode;
+  document.body.dataset.mode = key;
+  // (the attribute, not the hidden property: the corner maps are SVG, which
+  // has no such property)
+  for (const el of document.querySelectorAll('.serve-only')) el.toggleAttribute('hidden', key !== 'serve');
+  for (const el of document.querySelectorAll('.stroke-only')) el.toggleAttribute('hidden', key !== 'stroke');
+  for (const b of document.querySelectorAll('#modeSeg [data-mode]')) b.setAttribute('aria-checked', String(b.dataset.mode === key));
+  for (const b of document.querySelectorAll('#endSeg [data-end]')) b.setAttribute('aria-checked', String(b.dataset.end === settings.cameraEnd));
+  setText('#endNote', `카메라: ${END_NAMES[settings.cameraEnd]}`);
+  $('#court')?.setAttribute('aria-label', key === 'stroke' ? '최근 공이 떨어진 위치' : '최근 서브가 떨어진 위치');
+}
+
+// The mode is chosen on the home screen only: a calibration, the stats and
+// the map on the other screens all belong to one mode.
+function chooseMode(key) {
+  if (!MODE_KEYS.includes(key) || state.screen !== 'home') return;
+  settings.mode = key;
+  saveSettings();
+  if (pipe.mode.key !== key) pipe.setMode(key);
+  state.last = null;
+  applyModeUI();
+  // (the judging screen shows this mode's stats from now on)
+  renderStats();
+  renderCourt();
+  renderVerdict(null);
+}
+
+function bindModes() {
+  $('#modeSeg')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-mode]');
+    if (b) chooseMode(b.dataset.mode);
+  });
+  $('#endSeg')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-end]');
+    if (!b || !CAMERA_ENDS.includes(b.dataset.end)) return;
+    settings.cameraEnd = b.dataset.end;
+    saveSettings();
+    applyModeUI();
+  });
 }
 
 // ----------------------------------------------------------------- camera --
@@ -248,15 +323,30 @@ function cameraError(err) {
 
 // ---------------------------------------------------------- calibration --
 
+// The corners last used in the active mode, or null. (Stroke: only those
+// placed for the camera end chosen now; the other end is another spot.)
+function savedCalib() {
+  const key = pipe.mode.key;
+  const saved = loadJSON(CALIB_KEYS[key] || KEYS.calib, null);
+  if (!saved || !Array.isArray(saved.pts) || saved.pts.length !== 4) return null;
+  if (!saved.pts.every((p) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))) return null;
+  if (key === 'stroke' && (saved.cameraEnd || 'back') !== settings.cameraEnd) return null;
+  return saved;
+}
+
 function startCalibration({ keepPoints = false } = {}) {
   stopLoop();
+  // The pipeline runs the mode chosen on the home screen; the corners mean
+  // other lines in each mode, so this comes before any of them is placed.
+  if (pipe.mode.key !== settings.mode) pipe.setMode(settings.mode);
   if (!keepPoints) {
-    const saved = loadJSON(KEYS.calib, null);
+    const saved = savedCalib();
     state.pts = [null, null, null, null];
     state.active = 0;
     $('#loadPrev').hidden = !(saved && saved.vw === video.videoWidth && saved.vh === video.videoHeight);
   }
   state.snapResult = null;
+  state.calibError = null;
   state.calibSize = [video.videoWidth, video.videoHeight];
   document.body.classList.toggle('file-mode', state.source === 'file');
   $('#camInfo').textContent = state.source === 'file' ? '영상 파일' : cameraInfo();
@@ -271,26 +361,45 @@ function startCalibration({ keepPoints = false } = {}) {
   updateCalibUI();
 }
 
+const SERVE_HINTS = [
+  '네트와 센터라인(가운데 라인)이 만나는 모서리부터 찍으세요. 오른쪽 그림은 서버 쪽에서 본 모양이라, 카메라 화면에서는 방향이 다를 수 있습니다.',
+  '서비스 박스의 모서리를 터치하세요(사이드는 안쪽 단식 라인). 손가락 굵기만큼 어긋나도 자동 맞춤이 라인을 찾아 보정합니다.',
+  '박스 둘레의 라인 이름과 흰 점선이 실제 코트와 맞으면 잘 맞은 것입니다. 이름이 다르면 [이름 돌리기]나 [센터↔사이드]를 누르고, 점이 어긋나면 끌어서 고치세요(천천히 움직입니다).',
+];
+const STROKE_HINTS = [
+  '카메라에 가장 가까운 베이스라인 모서리부터 찍고, 베이스라인을 따라 먼 쪽 끝, 그다음 서비스라인의 먼 쪽 끝과 가까운 쪽 끝 순서로 도세요. 사이드라인은 안쪽 단식 라인입니다.',
+  '단식 사이드라인(안쪽 라인)과 베이스라인·서비스라인이 만나는 모서리를 터치하세요. 손가락 굵기만큼 어긋나도 자동 맞춤이 라인을 찾아 보정합니다.',
+  '코트 둘레의 라인 이름과 흰 점선이 실제 코트와 맞으면 잘 맞은 것입니다. 노란 짧은 선은 베이스라인 뒤 1·2·3m로, 화면 안에 있어야 길게 나간 공을 판정합니다. 이름이 다르면 [이름 돌리기]를 누르고, 점이 어긋나면 끌어서 고치세요(천천히 움직입니다).',
+];
+
+// Why the corners were refused, while they are still the ones refused.
+function calibErrorText() {
+  const e = state.calibError;
+  return e && e.pts === JSON.stringify(state.pts) ? e.text : '';
+}
+
 function updateCalibUI() {
+  const M = pipe.mode, stroke = M.key === 'stroke';
   const placed = state.pts.filter(Boolean).length;
   const i = state.active;
   $('#stepNum').textContent = `${i + 1}`;
-  $('#stepText').textContent = CORNERS[i].label;
-  $('#stepHint').textContent = placed === 0
-    ? '네트와 센터라인(가운데 라인)이 만나는 모서리부터 찍으세요. 오른쪽 그림은 서버 쪽에서 본 모양이라, 카메라 화면에서는 방향이 다를 수 있습니다.'
-    : placed < 4
-      ? '서비스 박스의 모서리를 터치하세요(사이드는 안쪽 단식 라인). 손가락 굵기만큼 어긋나도 자동 맞춤이 라인을 찾아 보정합니다.'
-      : '박스 둘레의 라인 이름과 흰 점선이 실제 코트와 맞으면 잘 맞은 것입니다. 이름이 다르면 [이름 돌리기]나 [센터↔사이드]를 누르고, 점이 어긋나면 끌어서 고치세요(천천히 움직입니다).';
+  $('#stepText').textContent = M.corners[i].label;
+  const hints = stroke ? STROKE_HINTS : SERVE_HINTS;
+  const error = calibErrorText();
+  $('#stepHint').textContent = error || hints[placed === 0 ? 0 : placed < 4 ? 1 : 2];
+  $('#stepHint').classList.toggle('error', !!error);
   $('#calibDone').disabled = placed < 4;
   // (a page of the previous version, still held in a cache, lacks these)
-  for (const b of [$('#rotateNames'), $('#flipNames')]) if (b) b.hidden = placed < 4;
+  // The centre line exists only in the service box.
+  const rotate = $('#rotateNames'), flip = $('#flipNames');
+  if (rotate) rotate.hidden = placed < 4;
+  if (flip) flip.hidden = placed < 4 || stroke;
   // With all four placed, camera, zoom and the last position would only
   // throw them away: their row makes room for the name buttons.
   document.querySelector('#calib .calib-bar')?.classList.toggle('all-placed', placed === 4);
   positionToast();
   for (let k = 0; k < 4; k++) {
-    const dot = document.querySelector(`#cornerMap [data-corner="${k}"]`);
-    if (dot) {
+    for (const dot of document.querySelectorAll(`.corner-map [data-corner="${k}"]`)) {
       dot.classList.toggle('active', k === i);
       dot.classList.toggle('placed', !!state.pts[k]);
     }
@@ -379,12 +488,12 @@ function bindCalibration() {
   if ($('#rotateNames')) $('#rotateNames').onclick = renumber(ROTATE);
   if ($('#flipNames')) $('#flipNames').onclick = renumber(FLIP);
   $('#loadPrev').onclick = () => {
-    const saved = loadJSON(KEYS.calib, null);
-    if (saved?.pts?.length === 4) {
+    const saved = savedCalib();
+    if (saved) {
       state.pts = saved.pts.map((p) => [...p]);
       state.active = 0;
       updateCalibUI();
-      toast('지난번 모서리를 불러왔습니다. 카메라를 옮겼다면 다시 맞추세요. 박스 둘레의 라인 이름도 확인하세요.');
+      toast(`지난번 모서리를 불러왔습니다. 카메라를 옮겼다면 다시 맞추세요. ${pipe.mode.key === 'stroke' ? '코트' : '박스'} 둘레의 라인 이름도 확인하세요.`);
     }
   };
   $('#calibDone').onclick = finishCalibration;
@@ -408,6 +517,12 @@ function bindCalibration() {
         state.active = 0;
         updateCalibUI();
         toast('줌을 바꿔서 모서리를 지웠습니다. 다시 맞춰 주세요.');
+      }
+      // From the back-fence corner the court and the 3 m behind it fill
+      // nearly all of the 1x picture: any zoom cuts some of it off.
+      if (pipe.mode.key === 'stroke' && !state.zoomWarned && z > (state.caps.zoom?.min ?? 1) * 1.05) {
+        state.zoomWarned = true;
+        toast('스트로크 연습에서는 줌을 최소로 두세요. 줌을 당기면 베이스라인 뒤나 코트 끝이 화면 밖으로 나갑니다.', 6000);
       }
     } catch { /* zoom not applied */ }
   };
@@ -446,11 +561,16 @@ function snapRadius() {
 }
 
 function finishCalibration() {
+  const M = pipe.mode, stroke = M.key === 'stroke';
   let pts = state.pts.map((p) => [...p]);
   state.snapResult = null;
   if (settings.snap) {
     try {
-      const res = snapCorners(grabFrame(), pts, { radius: snapRadius() });
+      // (stroke: the court coordinates of the taps tell the snapper which
+      // lines meet at each corner, and on which side the camera stands)
+      const res = stroke
+        ? snapBackCourt(grabFrame(), pts, { uv: M.resolveCorners(pts).uv, radius: snapRadius() })
+        : snapCorners(grabFrame(), pts, { radius: snapRadius() });
       state.snapResult = res;
       pts = res.pts;
     } catch (err) {
@@ -458,19 +578,140 @@ function finishCalibration() {
     }
   }
   try {
-    pipe.setCalibration(pts, video.videoWidth, video.videoHeight);
+    if (stroke) pipe.setCalibration(pts, video.videoWidth, video.videoHeight, { cameraEnd: settings.cameraEnd });
+    else pipe.setCalibration(pts, video.videoWidth, video.videoHeight);
   } catch (err) {
-    toast(err.message || '모서리 위치를 확인해 주세요.', 5000);
+    if (stroke) refused(err);
+    else toast(err.message || '모서리 위치를 확인해 주세요.', 5000);
     return;
   }
-  saveJSON(KEYS.calib, { vw: video.videoWidth, vh: video.videoHeight, pts: state.pts, at: Date.now() });
+  state.calibError = null;
+  const saved = { vw: video.videoWidth, vh: video.videoHeight, pts: state.pts, at: Date.now() };
+  if (stroke) saved.cameraEnd = settings.cameraEnd;
+  saveJSON(CALIB_KEYS[M.key] || KEYS.calib, saved);
   const c = pipe.calib;
+  if (stroke) {
+    $('#calibInfo').textContent = `카메라 높이 약 ${c.cam.height.toFixed(1)}m · 백코트 가운데까지 약 ${distanceToBackCourt(c).toFixed(0)}m · ${behindText(c.coverage)}`;
+    // What snapping did, then what is wrong with the camera's spot, if
+    // anything: the player may carry on either way.
+    const snapMsg = settings.snap ? strokeSnapMessage(state.snapResult) : '';
+    toast(snapMsg || '시작합니다.', snapMsg && snapMsg !== STROKE_SNAP_ALL ? 7000 : 3200);
+    for (const warn of strokeWarnings(c)) {
+      toast(warn.text, 10000);
+      if (warn.say) voice.notice(warn.say);
+    }
+    startJudging();
+    return;
+  }
   const snapMsg = settings.snap ? snapMessage(state.snapResult) : '';
   $('#calibInfo').textContent = `카메라 높이 약 ${c.cam.height.toFixed(1)}m${c.cam.estimated ? '' : ' (추정값)'} · 박스까지 약 ${distanceToBox(c).toFixed(0)}m`;
   const warn = calibrationWarning(c);
   toast(warn ? warn.text : snapMsg || '시작합니다.', warn ? 9000 : 3200);
   if (warn && warn.say) voice.notice(warn.say);
   startJudging();
+}
+
+// Stroke: the pipeline refused the corners (stroke.js: no camera could have
+// seen the court this way, or not from the end the player chose). The
+// reason stays in the panel until the corners change, since the next touch
+// puts the message away; the player is at the phone, so a short spoken line
+// points to it.
+const REFUSED_SAY = {
+  end: '카메라를 둔 쪽과 모서리가 맞지 않아요. 화면 안내를 보세요',
+  pastNet: '카메라가 네트 너머로 계산돼요. 화면 안내를 보세요',
+};
+function refused(err) {
+  let text = err?.message || '모서리 위치를 확인해 주세요.';
+  // (four taps cannot tell the two ends apart; the player said which)
+  if (err?.code === 'end') text += ` 지금 고른 카메라 위치는 '${END_NAMES[settings.cameraEnd]}'입니다. 홈 화면의 "카메라를 둔 쪽"에서 바꿀 수 있습니다.`;
+  state.calibError = { text, pts: JSON.stringify(state.pts) };
+  toast(text, 10000);
+  voice.say(REFUSED_SAY[err?.code] || '모서리 순서나 위치를 확인해 주세요. 화면에 안내가 있어요');
+  updateCalibUI();
+}
+
+// Stroke lines, as snapBackCourt names them, and the two lines that meet at
+// each corner in the tap order.
+const STROKE_LINE_NAMES = { base: '베이스라인', sideNear: '가까운 사이드라인', sideFar: '먼 사이드라인', service: '서비스라인' };
+const STROKE_CORNER_LINES = [['base', 'sideNear'], ['base', 'sideFar'], ['service', 'sideFar'], ['service', 'sideNear']];
+const CIRCLED = ['①', '②', '③', '④'];
+const STROKE_SNAP_ALL = '라인 4개를 찾아 모서리를 보정했습니다.';
+
+// What back-court snapping did, in the player's terms.
+function strokeSnapMessage(res) {
+  if (!res) return '라인 자동 맞춤을 하지 못해 직접 맞춘 위치를 씁니다.';
+  const found = res.found || [];
+  const names = (keys) => keys.map((k) => STROKE_LINE_NAMES[k] || k).join(', ');
+  const missing = Object.keys(STROKE_LINE_NAMES).filter((k) => !found.includes(k));
+  if (missing.length === 4) return '라인을 찾지 못해 직접 맞춘 위치를 씁니다. 흰 점선이 라인과 겹치는지 확인하세요.';
+  const out = [];
+  let check = false;
+  if (missing.length) { out.push(`${names(missing)}을 찾지 못해 그쪽은 직접 맞춘 위치를 씁니다.`); check = true; }
+  if (res.movedSides?.length) out.push(`${names(res.movedSides)} 쪽 모서리가 복식 라인에 찍혀 있어 단식 라인으로 옮겼습니다.`);
+  else if (res.movedSide) out.push('사이드라인 쪽 모서리가 복식 라인에 찍혀 있어 단식 라인으로 옮겼습니다.');
+  if (res.onDoubles?.length) {
+    out.push(`${names(res.onDoubles)} 쪽 점이 복식 라인에 찍힌 것 같은데 단식 라인을 찾지 못해 찍은 위치를 그대로 썼습니다. 확대창을 보며 안쪽(단식) 라인에 맞추세요.`);
+    check = true;
+  }
+  // Both lines of a corner were found, yet it stayed where it was tapped:
+  // their crossing lies further from the tap than a finger misses by.
+  const loose = STROKE_CORNER_LINES.map((ls, k) => (res.snapped && !res.snapped[k] && ls.every((l) => found.includes(l)) ? k : -1)).filter((k) => k >= 0);
+  if (loose.length) {
+    out.push(`${loose.map((k) => CIRCLED[k]).join('·')} 모서리는 두 라인을 찾았지만 찍은 점에서 멀어 옮기지 않았습니다. 그 점이 모서리에 맞는지 확대창으로 확인하세요.`);
+    check = true;
+  }
+  if (!out.length) return STROKE_SNAP_ALL;
+  if (check) out.push('흰 점선이 라인과 겹치는지 확인하세요.');
+  return out.join(' ');
+}
+
+// How far past the baseline the picture reaches, for the info line.
+function behindText(cov) {
+  if (!cov) return '';
+  return cov.behind >= 3.95 ? '베이스라인 뒤 4m 이상 보임' : `베이스라인 뒤 ${cov.behind.toFixed(1)}m까지 보임`;
+}
+
+// The far half court must be in the picture, with room past the baseline
+// and beside the sidelines (calib.coverage): balls landing outside it cannot
+// be judged. Judging goes on either way.
+function coverageWarning(c) {
+  const cov = c.coverage;
+  // wideL / wideR are beyond the hitter's left and right sidelines; the
+  // player knows them as the far and near sideline from the camera.
+  const nearW = c.side < 0 ? cov.wideL : cov.wideR, farW = c.side < 0 ? cov.wideR : cov.wideL;
+  const parts = [];
+  let say = '';
+  if (cov.behind < 2.5) {
+    parts.push(cov.behind < 0.05 ? '베이스라인 뒤가 화면에 보이지 않아요. 길게 나간 공을 놓칠 수 있어요.' : `베이스라인 뒤 ${cov.behind.toFixed(1)}m까지만 보여요. 길게 나간 공을 놓칠 수 있어요.`);
+    say = '베이스라인 뒤가 화면에 다 들어오지 않아요. 길게 나간 공을 놓칠 수 있어요';
+  }
+  const sides = [];
+  if (nearW < 0.95) sides.push(`가까운 사이드라인 바깥 ${nearW.toFixed(1)}m`);
+  if (farW < 0.95) sides.push(`먼 사이드라인 바깥 ${farW.toFixed(1)}m`);
+  if (sides.length) {
+    parts.push(`${sides.join(', ')}까지만 보여요. 옆으로 나간 공을 놓칠 수 있어요.`);
+    say = say || '코트 옆이 화면에 다 들어오지 않아요. 옆으로 나간 공을 놓칠 수 있어요';
+  }
+  if (!parts.length) {
+    parts.push(`공이 떨어질 곳의 ${Math.max(1, Math.round((1 - cov.frac) * 100))}%가 화면 밖이에요.`);
+    say = '코트가 화면에 다 들어오지 않아요';
+  }
+  parts.push('카메라를 더 뒤로, 더 높이 옮기거나 방향을 고치고, 줌은 최소로 두세요. 이대로 계속해도 됩니다.');
+  return { text: parts.join(' '), say };
+}
+
+// Stroke: the camera's spot (the corners themselves were checked by the
+// pipeline). Each { text } for the screen, { say } (or '') for the earphones.
+function strokeWarnings(c) {
+  const out = [];
+  if (c.coverage && !c.coverage.ok) out.push(coverageWarning(c));
+  if (c.cam.height < 1.8) out.push({ text: `카메라 높이가 약 ${c.cam.height.toFixed(1)}m로 낮습니다. 라인 근처와 깊이 판정이 부정확할 수 있으니 가능하면 펜스 클램프로 2.5~3m에 올리세요.`, say: '' });
+  return out;
+}
+
+function distanceToBackCourt(c) {
+  const [u, v] = c.cam.C;
+  return Math.hypot(u, v - (SERVICE_LINE + BASELINE) / 2);
 }
 
 const LINE_NAMES = { center: '센터라인', side: '사이드라인', service: '서비스라인' };
@@ -672,15 +913,34 @@ function adaptSpeed() {
   }
 }
 
+// The calls are kept in storage, written shortly after each one (a burst of
+// calls costs one write) and at once when the page is hidden.
+let callsTimer = 0;
+function saveCalls() {
+  clearTimeout(callsTimer);
+  callsTimer = 0;
+  saveJSON(KEYS.calls, state.calls);
+}
+function addCall(rec) {
+  state.calls.push(rec);
+  if (state.calls.length > MAX_CALLS) state.calls.splice(0, state.calls.length - MAX_CALLS);
+  if (!callsTimer) callsTimer = setTimeout(saveCalls, 400);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && callsTimer) saveCalls(); });
+window.addEventListener('pagehide', () => { if (callsTimer) saveCalls(); });
+
 function onCall(ev) {
   const call = ev.call;
-  const rec = { at: Date.now(), u: +ev.court.u.toFixed(3), v: +ev.court.v.toFixed(3), in: call.in, dir: call.dir, gap: +call.gap.toFixed(3), near: call.near };
-  state.calls.push(rec);
-  if (state.calls.length > 500) state.calls.shift();
-  saveJSON(KEYS.calls, state.calls);
+  const M = getMode(ev.mode || pipe.mode.key);
+  const rec = { at: Date.now(), mode: M.key, u: +ev.court.u.toFixed(3), v: +ev.court.v.toFixed(3), in: call.in, dir: call.dir, gap: +call.gap.toFixed(3), near: call.near };
+  if (M.key === 'stroke') Object.assign(rec, { depth: call.depth === null ? null : +call.depth.toFixed(3), short: call.short, side: call.side });
+  addCall(rec);
   state.last = { ...rec, img: pipe.courtToImage(ev.court.u, ev.court.v), shownAt: performance.now() };
-  state.events.push({ t: ev.t, u: ev.court.u, v: ev.court.v, in: call.in, method: ev.method });
-  voice.announce(call);
+  // (stroke: on screen the depth and distance as judged, not as rounded for
+  // storage, so that the label says what the voice says)
+  if (M.key === 'stroke') Object.assign(state.last, { gap: call.gap, depth: call.depth });
+  state.events.push({ t: ev.t, u: ev.court.u, v: ev.court.v, in: call.in, method: ev.method, mode: M.key, call: { ...call } });
+  voice.announce(call, M.phrase(call));
   renderVerdict(state.last);
   renderStats();
   renderCourt();
@@ -688,9 +948,7 @@ function onCall(ev) {
 
 // The ball was followed over the net but its bounce could not be judged.
 function onUnsure(ev) {
-  state.calls.push({ at: Date.now(), unsure: true });
-  if (state.calls.length > 500) state.calls.shift();
-  saveJSON(KEYS.calls, state.calls);
+  addCall({ at: Date.now(), mode: ev.mode || pipe.mode.key, unsure: true });
   state.last = { unsure: true, shownAt: performance.now() };
   state.unsureEvents.push({ t: ev.t });
   voice.announceUnsure();
@@ -703,7 +961,7 @@ function renderVerdict(rec) {
   if (!rec) {
     el.dataset.state = 'idle';
     $('#verdictMain').textContent = '대기 중';
-    $('#verdictSub').textContent = '서브를 넣으면 바로 알려 드립니다';
+    $('#verdictSub').textContent = pipe.mode.key === 'stroke' ? '공을 치면 바로 알려 드립니다' : '서브를 넣으면 바로 알려 드립니다';
     return;
   }
   if (rec.unsure) {
@@ -715,7 +973,7 @@ function renderVerdict(rec) {
     el.classList.add('pop');
     return;
   }
-  const l = label(rec);
+  const l = getMode(rec.mode).label(rec);
   el.dataset.state = rec.in ? 'in' : 'out';
   $('#verdictMain').textContent = l.main;
   $('#verdictSub').textContent = l.sub || (rec.in ? '박스 안' : '');
@@ -725,7 +983,8 @@ function renderVerdict(rec) {
 }
 
 function renderStats() {
-  const all = sessionCalls();
+  if (pipe.mode.key === 'stroke') { renderStrokeStats(); return; }
+  const all = sessionCalls('serve');
   const calls = all.filter((c) => !c.unsure);
   const missed = all.length - calls.length;
   const n = calls.length;
@@ -741,10 +1000,44 @@ function renderStats() {
   $('#statOutDetail').textContent = parts.join(' / ');
 }
 
-// Today's calls since the stats were last cleared.
-function sessionCalls() {
-  const since = Math.max(state.since, new Date().setHours(0, 0, 0, 0));
-  return state.calls.filter((c) => c.at >= since);
+// Today's calls in one mode since its stats were last cleared. (Calls kept
+// from before there were modes are serves.)
+function sessionCalls(key = pipe.mode.key) {
+  const since = Math.max(state.since[key] || 0, new Date().setHours(0, 0, 0, 0));
+  return state.calls.filter((c) => c.at >= since && (c.mode || 'serve') === key);
+}
+
+// Stroke stats, by where the balls landed: one band per row, far to near.
+// Depth is binned as the voice says it (tenths of a metre).
+const tenths = (m) => Math.round((m ?? 0) * 10) / 10;
+const STROKE_BANDS = [
+  { label: '길게 아웃', cls: 'out', test: (c) => !c.in && c.dir === 'long' },
+  { label: '0~1m', cls: 'in', test: (c) => c.in && !c.short && tenths(c.depth) < 1 },
+  { label: '1~2m', cls: 'in', test: (c) => c.in && !c.short && tenths(c.depth) >= 1 && tenths(c.depth) < 2 },
+  { label: '2~3m', cls: 'in', test: (c) => c.in && !c.short && tenths(c.depth) >= 2 && tenths(c.depth) < 3 },
+  { label: '3m~서비스라인', cls: 'in', test: (c) => c.in && !c.short && tenths(c.depth) >= 3 },
+  { label: '짧음', cls: 'in short', test: (c) => c.in && c.short },
+  { label: '옆으로 아웃', cls: 'out', test: (c) => !c.in && c.dir === 'wide' },
+];
+
+function renderStrokeStats() {
+  const all = sessionCalls('stroke');
+  const calls = all.filter((c) => !c.unsure);
+  const missed = all.length - calls.length;
+  const n = calls.length;
+  const pct = (k) => `${n ? Math.round((k / n) * 100) : 0}%`;
+  const ins = calls.filter((c) => c.in);
+  setText('#sTotal', String(n));
+  setText('#sIn', n ? `${ins.length} · ${pct(ins.length)}` : '0');
+  const depths = ins.map((c) => c.depth).filter(Number.isFinite);
+  setText('#sDepth', depths.length ? `${(depths.reduce((a, b) => a + b, 0) / depths.length).toFixed(1)}m` : '-');
+  setText('#sDetail', missed ? `판정 못 함 ${missed}` : '');
+  const hist = $('#depthHist');
+  if (!hist) return;
+  const counts = STROKE_BANDS.map((b) => calls.filter(b.test).length);
+  const most = Math.max(1, ...counts);
+  hist.innerHTML = STROKE_BANDS.map((b, i) => `<div class="hist-row ${b.cls}"><span class="h-lbl">${b.label}</span><span class="h-bar"><i style="width:${((counts[i] / most) * 100).toFixed(1)}%"></i></span><span class="h-val">${counts[i]} · ${pct(counts[i])}</span></div>`).join('');
+  hist.setAttribute('aria-label', `깊이별 공 수: ${STROKE_BANDS.map((b, i) => `${b.label} ${counts[i]}`).join(', ')}`);
 }
 
 // Box from the server's point of view: net at the bottom. For a deuce-side
@@ -761,7 +1054,9 @@ function boxIsAdSide() {
 }
 
 function renderCourt() {
+  if (pipe.mode.key === 'stroke') { renderStrokeCourt(); return; }
   const svg = $('#court');
+  svg.classList.remove('stroke');
   const ad = boxIsAdSide();
   const m = 0.9;
   svg.setAttribute('viewBox', `${-m} ${-m} ${BOX_W + 2 * m} ${BOX_L + 2 * m}`);
@@ -789,6 +1084,40 @@ function renderCourt() {
     ${dots}`;
 }
 
+// Stroke: the far half court from the hitter's side, net at the bottom and
+// baseline at the top, the hitter's right on the right (stroke u). Faint
+// bands mark 1, 2 and 3 m inside the baseline; long outs up to 3 m and wide
+// outs into the alley stay on the map.
+function renderStrokeCourt() {
+  const svg = $('#court');
+  if (!svg) return;
+  svg.classList.add('stroke');
+  const S = SINGLES_HALF, D = DOUBLES_HALF, B = BASELINE, L = SERVICE_LINE;
+  const m = 0.45, top = B + 3.3, bottom = 1.1;
+  const x0 = -D - m, w = 2 * (D + m), h = top + bottom;
+  svg.setAttribute('viewBox', `${x0} ${-top} ${w} ${h}`);
+  const calls = sessionCalls('stroke').filter((c) => !c.unsure).slice(-60);
+  const dots = calls.map((c, i) => {
+    const cx = Math.max(x0 + 0.2, Math.min(x0 + w - 0.2, c.u));
+    const cy = Math.max(-top + 0.2, Math.min(bottom - 0.2, -c.v));
+    const last = i === calls.length - 1;
+    const cls = `dot ${c.in ? 'in' : 'out'}${c.near ? ' near' : ''}${last ? ' last' : ''}`;
+    return `<circle class="${cls}" cx="${cx.toFixed(3)}" cy="${cy.toFixed(3)}" r="${last ? 0.4 : 0.26}"/>`;
+  }).join('');
+  // band d: from d - 1 to d metres inside the baseline
+  const bands = [1, 2, 3].map((d) => `<rect class="band${d % 2 ? ' alt' : ''}" x="${-S}" y="${-(B - d + 1)}" width="${2 * S}" height="1"/>`).join('');
+  const marks = [1, 2, 3].map((d) => `<text class="lbl small" x="${-S - (D - S) / 2}" y="${-(B - d) + 0.22}">${d}m</text>`).join('');
+  svg.innerHTML = `
+    <rect class="surface" x="${x0}" y="${-top}" width="${w}" height="${h}"/>
+    ${bands}
+    <path class="cline faint" d="M${-D} 0V${-B}M${D} 0V${-B}M${-D} ${-B}H${-S}M${S} ${-B}H${D}"/>
+    <path class="cline" d="M${-S} 0V${-B}H${S}V0M${-S} ${-L}H${S}M0 0V${-L}"/>
+    <line class="net" x1="${x0}" y1="0" x2="${x0 + w}" y2="0"/>
+    <text class="lbl" x="0" y="${bottom - 0.25}">네트</text>
+    ${marks}
+    ${dots}`;
+}
+
 // ---------------------------------------------------------------- overlay --
 
 function sizeCanvas(canvas, stage) {
@@ -802,10 +1131,11 @@ function sizeCanvas(canvas, stage) {
   return g;
 }
 
-// The names of the box's edges, written just outside each edge, so that a
-// corner order that does not match the court shows at a glance.
-const EDGE_NAMES = ['네트', '사이드라인', '서비스라인', '센터라인']; // edges after corners 0-1, 1-2, 2-3, 3-0
-function drawEdgeNames(g, corners) {
+// The names of the edges of the tapped quadrilateral (the profile's
+// edgeNames: edge k runs from corner k to corner k + 1), written just
+// outside each edge, so that a corner order that does not match the court
+// shows at a glance.
+function drawEdgeNames(g, corners, names) {
   const cx = corners.reduce((a, p) => a + p[0], 0) / 4, cy = corners.reduce((a, p) => a + p[1], 0) / 4;
   g.save();
   g.font = '600 12px system-ui, sans-serif';
@@ -819,16 +1149,17 @@ function drawEdgeNames(g, corners) {
     mx += (mx - cx) / d * 14; my += (my - cy) / d * 14;
     g.lineWidth = 3;
     g.strokeStyle = 'rgba(0,0,0,0.75)';
-    g.strokeText(EDGE_NAMES[k], mx, my);
+    g.strokeText(names[k], mx, my);
     g.fillStyle = '#ffffff';
-    g.fillText(EDGE_NAMES[k], mx, my);
+    g.fillText(names[k], mx, my);
   });
   g.restore();
 }
 
-// Dashed outlines of the other painted lines, predicted from the box corners.
-// If they sit on the real lines, the corners are right.
-function drawGuideLines(g, toStage, map) {
+// Dashed outlines of the other painted lines (the profile's guideLines),
+// predicted from the tapped corners. If they sit on the real lines, the
+// corners are right.
+function drawGuideLines(g, toStage, map, lines) {
   g.save();
   // keep them inside the picture (the stage is wider than the video)
   const [x0, y0] = toStage(0, 0), [x1, y1] = toStage(video.videoWidth, video.videoHeight);
@@ -839,7 +1170,7 @@ function drawGuideLines(g, toStage, map) {
   g.setLineDash([7, 6]);
   g.strokeStyle = 'rgba(255,255,255,0.7)';
   g.beginPath();
-  for (const [a, b] of GUIDE_LINES) {
+  for (const [a, b] of lines) {
     const N = 8;
     let pen = false;
     for (let i = 0; i <= N; i++) {
@@ -850,6 +1181,43 @@ function drawGuideLines(g, toStage, map) {
     }
   }
   g.stroke();
+  g.restore();
+}
+
+// Stroke: short marks 1, 2 and 3 m past the baseline (the profile's
+// depthMarks), solid and labelled: if they are in the picture, so are long
+// balls that far out.
+function drawDepthMarks(g, toStage, map, marks, baseline) {
+  if (!marks.length) return;
+  g.save();
+  const [x0, y0] = toStage(0, 0), [x1, y1] = toStage(video.videoWidth, video.videoHeight);
+  g.beginPath();
+  g.rect(x0, y0, x1 - x0, y1 - y0);
+  g.clip();
+  g.lineWidth = 2.5;
+  g.lineCap = 'round';
+  g.strokeStyle = 'rgba(214,240,0,0.9)';
+  g.font = '600 11px system-ui, sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'bottom';
+  g.lineJoin = 'round';
+  for (const [a, b] of marks) {
+    const p = map(a[0], a[1]), q = map(b[0], b[1]);
+    if (!p || !q || ![...p, ...q].every((x) => Number.isFinite(x) && Math.abs(x) < 1e5)) continue;
+    const [px, py] = toStage(p[0], p[1]), [qx, qy] = toStage(q[0], q[1]);
+    g.beginPath(); g.moveTo(px, py); g.lineTo(qx, qy); g.stroke();
+    // the one in the middle of each row carries its distance
+    if (Math.abs(a[0] + b[0]) < 0.01) {
+      const label = `${Math.round((a[1] - baseline) * 10) / 10}m`;
+      g.lineWidth = 3;
+      g.strokeStyle = 'rgba(0,0,0,0.75)';
+      g.strokeText(label, (px + qx) / 2, Math.min(py, qy) - 3);
+      g.fillStyle = 'rgba(214,240,0,0.95)';
+      g.fillText(label, (px + qx) / 2, Math.min(py, qy) - 3);
+      g.lineWidth = 2.5;
+      g.strokeStyle = 'rgba(214,240,0,0.9)';
+    }
+  }
   g.restore();
 }
 
@@ -876,13 +1244,18 @@ function drawCalib() {
   }
   g.stroke();
   if (pts.every(Boolean)) {
-    const H = homography(CORNERS.map((c) => c.uv), pts);
+    // (the court coordinates of the taps as the pipeline will take them:
+    // stroke mode mirrors them for a camera on the other side)
+    const M = pipe.mode;
+    const H = homography(M.resolveCorners(pts).uv, pts);
     if (H) {
       // Points behind the camera map to nonsense; keep those in front.
       const map = (u, v) => (H[6] * u + H[7] * v + H[8] > 1e-6 ? applyH(H, u, v) : null);
-      drawGuideLines(g, (x, y) => [f.ox + x * f.s, f.oy + y * f.s], map);
+      const toStage = (x, y) => [f.ox + x * f.s, f.oy + y * f.s];
+      drawGuideLines(g, toStage, map, M.guideLines);
+      drawDepthMarks(g, toStage, map, M.depthMarks, M.zone.vMax);
     }
-    drawEdgeNames(g, pts.map((q) => P(q)));
+    drawEdgeNames(g, pts.map((q) => P(q)), M.edgeNames);
   }
   // The instruction panel lies over the picture: fade it while a corner is
   // being moved or sits underneath it.
@@ -969,21 +1342,23 @@ function drawJudge() {
   if (!c) return;
   const f = fit(stage);
   const P = (x, y) => [f.ox + x * f.s, f.oy + y * f.s];
-  // box outline from the box model (after line snapping)
+  const M = pipe.mode;
+  // outline of the tapped corners from the court model (after line
+  // snapping), at the court coordinates the calibration used
+  const uv = c.uv || M.corners.map((cn) => cn.uv);
+  const corners = uv.map((q) => P(...pipe.courtToImage(q[0], q[1])));
   g.lineWidth = 2;
   g.strokeStyle = 'rgba(214,240,0,0.9)';
   g.beginPath();
-  CORNERS.forEach((cn, k) => {
-    const [x, y] = P(...pipe.courtToImage(cn.uv[0], cn.uv[1]));
-    if (k === 0) g.moveTo(x, y); else g.lineTo(x, y);
-  });
+  corners.forEach(([x, y], k) => { if (k === 0) g.moveTo(x, y); else g.lineTo(x, y); });
   g.closePath();
   g.stroke();
   {
     const H = c.H;
     const map = (u, v) => (H[6] * u + H[7] * v + H[8] > 1e-6 ? applyH(H, u, v) : null);
-    drawGuideLines(g, P, map);
-    drawEdgeNames(g, CORNERS.map((cn) => P(...pipe.courtToImage(cn.uv[0], cn.uv[1]))));
+    drawGuideLines(g, P, map, M.guideLines);
+    drawDepthMarks(g, P, map, M.depthMarks, M.zone.vMax);
+    drawEdgeNames(g, corners, M.edgeNames);
   }
   if (state.debug) {
     const roi = c.roi;
@@ -1259,8 +1634,9 @@ function bindJudge() {
     startCalibration({ keepPoints: true });
   };
   $('#clearStats').onclick = () => {
-    state.since = Date.now(); // kept in memory too: storage can be unavailable
-    saveJSON('servecall.since.v1', state.since);
+    const key = pipe.mode.key; // (each mode's stats are cleared on their own)
+    state.since[key] = Date.now(); // kept in memory too: storage can be unavailable
+    saveJSON(SINCE_KEYS[key], state.since[key]);
     state.last = null;
     renderStats();
     renderCourt();
@@ -1305,7 +1681,9 @@ function bindJudge() {
   window.addEventListener('resize', () => requestAnimationFrame(drawOverlay));
 }
 
+applyModeUI();
 bindSettings();
+bindModes();
 bindHome();
 bindCalibration();
 bindJudge();
@@ -1322,6 +1700,8 @@ window.__servecall = {
   voice,
   state,
   watch,
+  settings,
+  messages: { strokeSnap: strokeSnapMessage, coverage: coverageWarning },
   setPoints(pts) {
     state.pts = pts.map((p) => [...p]);
     updateCalibUI();

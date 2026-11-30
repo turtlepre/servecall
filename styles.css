@@ -104,6 +104,38 @@ button, select, input { font: inherit; color: inherit; }
 .tagline { margin: 2px 0 0; color: var(--muted); max-width: 52ch; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 
+/* practice mode (home only) and, for strokes, where the camera stands */
+.mode-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.segmented {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 12px;
+  border: 1px solid var(--rule);
+  background: var(--surface);
+}
+.segmented button {
+  min-height: 44px;
+  min-width: 96px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 700;
+  font-size: 16px;
+  cursor: pointer;
+}
+.segmented button[aria-checked="true"] { background: var(--ball); color: var(--ball-ink); }
+.segmented button:focus-visible { outline: 3px solid var(--court); outline-offset: 2px; }
+.mode-note { margin: 0; color: var(--muted); font-size: 14px; }
+.segmented.two-line button { display: grid; align-content: center; min-height: 54px; padding: 6px 14px; text-align: left; line-height: 1.25; font-size: 15px; }
+.segmented.two-line small { font-size: 12px; font-weight: 500; }
+.guide-text { display: grid; gap: 14px; min-width: 0; }
+.end-pick { display: grid; gap: 8px; }
+.end-pick .segmented { justify-self: start; max-width: 100%; }
+.end-title { margin: 0; font-weight: 700; }
+
 .card {
   background: var(--surface);
   border: 1px solid var(--rule);
@@ -124,6 +156,9 @@ button, select, input { font: inherit; color: inherit; }
 .g-cam.alt circle { fill: var(--surface); }
 .g-cam text { font-size: 1.6px; font-weight: 800; text-anchor: middle; fill: var(--ink); }
 .g-lbl { font-size: 1.5px; fill: var(--muted); text-anchor: middle; }
+.g-lbl.g-strong { font-weight: 700; fill: var(--ink); }
+.g-view { fill: rgba(127, 140, 133, 0.22); stroke: var(--muted); stroke-width: 0.12; stroke-dasharray: 0.45 0.3; }
+.g-aim { fill: none; stroke: var(--ink); stroke-width: 0.16; stroke-dasharray: 0.5 0.35; opacity: 0.7; }
 .tips { margin: 0; padding-left: 20px; display: grid; gap: 8px; max-width: 62ch; }
 .tips b { color: var(--accent); }
 .settings summary { cursor: pointer; list-style-position: inside; }
@@ -185,6 +220,18 @@ body > video { display: none; }
 .corner-map circle.active { fill: var(--ball); stroke: var(--ball); }
 .cm-n { font-size: 0.5px; font-weight: 800; text-anchor: middle; fill: #ffffff; pointer-events: none; }
 .map-note { margin: 4px 0 0; font-size: 11px; opacity: 0.7; }
+/* stroke: the picture a camera at the back-fence corner shows */
+.corner-map.stroke-map { width: 220px; max-width: 100%; border-radius: 4px; }
+.sm-frame { fill: #1d2b24; }
+.sm-court { fill: rgba(31, 79, 122, 0.95); }
+.sm-zone { fill: rgba(214, 240, 0, 0.2); }
+.sm-line { fill: none; stroke: var(--chalk); stroke-width: 0.045; }
+.sm-net { fill: none; stroke: #c6ced0; stroke-width: 0.07; stroke-dasharray: 0.16 0.1; }
+.cm-lbl.sm-lbl { font-size: 0.34px; }
+.corner-map.stroke-map circle { stroke-width: 0.05; }
+.cm-n.sm-n { font-size: 0.32px; }
+/* the corners could not be accepted: why, until they change */
+.hint.error { color: #ffc4b9; font-weight: 600; opacity: 1; }
 .loupe {
   position: absolute;
   top: max(10px, env(safe-area-inset-top));
@@ -263,6 +310,27 @@ body > video { display: none; }
 .court .dot.near { stroke: var(--ball); stroke-width: 0.06; }
 .court .dot.last { stroke: var(--ball); stroke-width: 0.07; }
 .stats-col { min-width: 0; display: grid; gap: 6px; }
+/* stroke: the far half court is wider than a service box */
+body[data-mode="stroke"] .court-wrap { grid-template-columns: minmax(104px, 128px) minmax(0, 1fr); }
+.court .band { fill: rgba(255,255,255,0.06); }
+.court .band.alt { fill: rgba(255,255,255,0.13); }
+.court .cline { fill: none; stroke: var(--chalk); stroke-width: 0.09; }
+.court .cline.faint { stroke: rgba(244,247,245,0.55); stroke-width: 0.07; }
+.court.stroke .net { stroke-width: 0.12; stroke-dasharray: 0.36 0.24; }
+.court.stroke .lbl { font-size: 0.78px; }
+.court.stroke .lbl.small { font-size: 0.62px; fill: rgba(255,255,255,0.6); }
+.court.stroke .dot { stroke-width: 0.06; }
+.court.stroke .dot.near { stroke-width: 0.12; }
+.court.stroke .dot.last { stroke-width: 0.14; }
+/* depth histogram: one row per band, far to near */
+.hist { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; gap: 3px 8px; align-items: center; font-size: 12px; }
+.hist-row { display: contents; }
+.hist-row .h-lbl { color: var(--muted); white-space: nowrap; }
+.hist-row .h-bar { height: 10px; border-radius: 3px; background: var(--rule); overflow: hidden; }
+.hist-row .h-bar i { display: block; height: 100%; border-radius: 3px; background: var(--in); }
+.hist-row.out .h-bar i { background: var(--out); }
+.hist-row.short .h-bar i { opacity: 0.5; }
+.hist-row .h-val { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .stats { margin: 0; display: grid; gap: 4px; }
 .stats div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding-bottom: 4px; border-bottom: 1px solid var(--rule); }
 .stats dt { font-size: 13px; color: var(--muted); white-space: nowrap; }
@@ -308,6 +376,7 @@ body.file-mode .file-only { display: inline-flex; }
     padding: 8px 12px;
   }
   .corner-map { width: 76px; }
+  .corner-map.stroke-map { width: 132px; }
   .cm-lbl, .map-note { display: none; } /* too small to read at this size */
   .hint { font-size: 12px; margin: 4px 0 0; }
 }
