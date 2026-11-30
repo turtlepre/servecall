@@ -464,12 +464,12 @@ node test/stroke-accuracy.js --only FENCE30 --fps 30 --n 200 --snap --click 1.5 
 
 | 버전 | 날짜 | 내용 | 파일 | 받기 |
 |---|---|---|---|---|
-| **v3.0** (지금) | 2026-11-30 | 스트로크 모드 추가: 내 베이스라인에서 친 공을 반대편 단식 코트에서 판정하고 깊이(베이스라인 안쪽 거리)를 알려 줌. 홈 화면에서 서브·스트로크 선택, 모드별 모서리·통계 저장, 깊이별 통계와 낙하 지도, 백코트 라인 자동 맞춤, 보기 범위 경고. 업데이트 뒤 인터넷 되는 곳에서 한 번만 열면 인터넷 없이도 새 버전이 열리도록 오프라인 사본을 버전마다 따로 저장. 서브 모드 판정은 v2.0과 같음 | [보기](https://github.com/turtlepre/servecall/tree/v3.0) | [zip](https://github.com/turtlepre/servecall/archive/refs/tags/v3.0.zip) |
+| **v3.0** (지금) | 2026-11-30 | 스트로크 모드 추가: 내 베이스라인에서 친 공을 반대편 단식 코트에서 판정하고 깊이(베이스라인 안쪽 거리)를 알려 줌. 홈 화면에서 서브·스트로크 선택, 모드별 모서리·통계 저장, 깊이별 통계와 낙하 지도, 백코트 라인 자동 맞춤, 보기 범위 경고. 업데이트 뒤 인터넷 되는 곳에서 한 번만 열면 인터넷 없이도 새 버전이 열리도록 오프라인 사본을 버전마다 따로 저장. 서브 모드 판정은 v2.0과 같음 | [보기](https://github.com/turtlepre/servecall/tree/05411fb) | [zip](https://github.com/turtlepre/servecall/archive/05411fb.zip) |
 | **v2.0** | 2026-11-17 | 실제 코트 녹화 분석 후 개선. 박스 둘레 라인 이름과 [이름 돌리기]·[센터↔사이드], 낮은 카메라에서 라인 자동 맞춤이 크게 빗나가던 버그 수정, 모서리 화면 안내 개선 | [보기](https://github.com/turtlepre/servecall/tree/bac6223) | [zip](https://github.com/turtlepre/servecall/archive/bac6223.zip) |
 | (중간본, 쓰지 마세요) | 2026-11-17 | 모서리 순서 자동 바로잡기. 바르게 찍은 순서를 뒤집는 문제가 있어 v2.0에서 뺌 | [보기](https://github.com/turtlepre/servecall/tree/b3b33c0) | [zip](https://github.com/turtlepre/servecall/archive/b3b33c0.zip) |
 | **v1.0** | 2026-11-17 | 처음 만든 앱. 낮은 카메라에서 손가락으로 대충 찍으면 라인 자동 맞춤이 네트 쪽 모서리를 크게 빗나가게 옮기는 버그가 있음 | [보기](https://github.com/turtlepre/servecall/tree/18ba1ac) | [zip](https://github.com/turtlepre/servecall/archive/18ba1ac.zip) |
 
-버전마다 무엇을 바꿨는지는 [변경 기록](https://github.com/turtlepre/servecall/commits/main)에, v1.0과 v2.0의 차이는 [비교 화면](https://github.com/turtlepre/servecall/compare/18ba1ac...bac6223)에, v2.0과 v3.0의 차이는 [비교 화면](https://github.com/turtlepre/servecall/compare/bac6223...v3.0)에 있습니다. (v3.0부터는 버전마다 그 버전의 README까지 담은 커밋에 `v3.0` 같은 태그를 붙여 링크합니다.)
+버전마다 무엇을 바꿨는지는 [변경 기록](https://github.com/turtlepre/servecall/commits/main)에, v1.0과 v2.0의 차이는 [비교 화면](https://github.com/turtlepre/servecall/compare/18ba1ac...bac6223)에, v2.0과 v3.0의 차이는 [비교 화면](https://github.com/turtlepre/servecall/compare/bac6223...05411fb)에 있습니다.
 
 ## 개발
 
