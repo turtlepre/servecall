@@ -3,9 +3,11 @@
 // Also: placing the corners by touch, recovering when the camera is taken
 // away, and starting without a connection. Stroke mode: the mode and camera
 // end choices, the back-court corners by touch (snapping, [이름 돌리기],
-// refused orders), the calls and their words on a synthetic groundstroke
-// video (fake camera and file), the warning for a camera that cannot see past
-// the baseline, each mode keeping its own corners and stats, and starting in
+// refused orders, taps that went round the other way, a phone held upright),
+// the calls and their words on a synthetic groundstroke video (fake camera,
+// file, and a phone too slow for the full processing size), the panel on a
+// phone held sideways, the warning for a camera that cannot see past the
+// baseline, each mode keeping its own corners and stats, and starting in
 // stroke mode without a connection. And the update from the release players
 // have now (v2.0, read from git): after one online open the new version must
 // start without a connection.
@@ -688,6 +690,8 @@ async function runStrokeTouch(browser) {
   const toScreen = await screenMap(page);
   const T = strokeTruth.corners;
   const offsets = [[3, -2], [-3, 2], [2, 3], [-2, -3]];
+  // (a phone held sideways: nothing about turning it)
+  const sideways = !(await page.textContent('#stepHint')).includes('세로');
   const labels = [];
   for (let i = 0; i < 4; i++) {
     labels.push(await page.textContent('#stepText'));
@@ -706,7 +710,7 @@ async function runStrokeTouch(browser) {
   await page.waitForSelector('#judge:not([hidden])');
   const res = await page.evaluate(() => ({ pts: window.__servecall.pipe.calib.points, side: window.__servecall.pipe.calib.side, found: window.__servecall.state.snapResult?.found || [] }));
   const errs = res.pts.map((p, i) => Math.hypot(p[0] - T[i][0], p[1] - T[i][1]));
-  const touchOk = order && labelsOk && buttons && once && round && res.found.length === 4 && errs.every((e) => e < 1.5) && res.side === 1;
+  const touchOk = sideways && order && labelsOk && buttons && once && round && res.found.length === 4 && errs.every((e) => e < 1.5) && res.side === 1;
   console.log(`\n[스트로크: 터치로 모서리] 안내 순서 ${labelsOk ? '맞음' : '틀림'} · 찍은 순서 ${order ? '맞음' : '틀림'} · [이름 돌리기] 한 번 ${once ? '한 칸' : '이상'}, 네 번 ${round ? '제자리' : '이상'} · 라인 맞춤 ${res.found.join(',')} · 모서리 오차 ${errs.map((e) => e.toFixed(2)).join(' / ')}px${touchOk ? '' : '  ✗'}`);
 
   // Started at the near service-line corner: no camera sees the court so.
@@ -727,7 +731,7 @@ async function runStrokeTouch(browser) {
     toast: document.querySelector('#toast').textContent,
     said: window.__servecall.voice.spoken.map((x) => x.text),
   }));
-  const refusedOk = refused.calib && refused.error && refused.hint.includes('모서리') && refused.toast.includes(refused.hint.slice(0, 20)) && refused.said.length > spokenBefore;
+  const refusedOk = refused.calib && refused.error && refused.hint.includes('모서리') && refused.hint.includes('[이름 돌리기]로 번호를 바꾸고') && refused.toast.includes(refused.hint.slice(0, 20)) && refused.said.length > spokenBefore;
   if (shotsDir) await page.screenshot({ path: join(shotsDir, 'calib-stroke-refused.png') });
   await page.click('#rotateNames');
   const cleared = await page.evaluate(() => !document.querySelector('#stepHint').classList.contains('error'));
@@ -736,16 +740,47 @@ async function runStrokeTouch(browser) {
   const accepted = await page.waitForSelector('#judge:not([hidden])', { timeout: 3000 }).then(() => true).catch(() => false);
   console.log(`[스트로크: 다른 모서리부터 찍었을 때] 받지 않음 ${refused.calib && refused.error ? '예' : '아니오'} ("${refused.hint.slice(0, 40)}...", 음성 "${refused.said[refused.said.length - 1]}") · [이름 돌리기] 한 번에 안내 지워짐 ${cleared ? '예' : '아니오'} · 순서 ${fixed ? '맞음' : '틀림'} · [완료] ${accepted ? '받음' : '안 받음'}${refusedOk && cleared && fixed && accepted ? '' : '  ✗'}`);
 
-  // The camera end chosen does not match the spot: refused with the end named.
+  // Went round the other way: no numbering is taken. After all four have
+  // been refused, the panel and the voice say to tap again from ①.
+  await page.click('#recalib');
+  await page.waitForSelector('#calib:not([hidden])');
+  await page.click('#calibReset');
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), [T[0], T[3], T[2], T[1]]);
+  const tries = [];
+  for (let k = 0; k < 4; k++) {
+    if (k) await page.click('#rotateNames');
+    await page.click('#calibDone');
+    await page.waitForTimeout(250);
+    tries.push(await page.evaluate(() => ({
+      calib: !document.querySelector('#calib').hidden,
+      hint: document.querySelector('#stepHint').textContent,
+      said: window.__servecall.voice.spoken.at(-1)?.text || '',
+    })));
+  }
+  const restart = (t) => t.hint.includes('번호를 네 가지로 모두 돌려도') && t.hint.includes('[처음부터]');
+  const reversedOk = tries.every((t) => t.calib) && tries.slice(0, 3).every((t) => !restart(t)) && restart(tries[3])
+    && tries[3].said === '모서리를 처음부터 다시 찍어 주세요. 화면에 안내가 있어요';
+  await page.click('#calibReset');
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), T);
+  await page.click('#calibDone');
+  const retapped = await page.waitForSelector('#judge:not([hidden])', { timeout: 3000 }).then(() => true).catch(() => false);
+  console.log(`[스트로크: 반대 방향으로 돌며 찍었을 때] 번호 네 가지 모두 받지 않음 ${tries.every((t) => t.calib) ? '예' : '아니오'} · 네 번째에 처음부터 다시 찍으라는 안내 ${restart(tries[3]) ? '예' : '아니오'} (음성 "${tries[3].said}") · 다시 찍은 뒤 ${retapped ? '받음' : '안 받음'}${reversedOk && retapped ? '' : '  ✗'}`);
+
+  // The camera end chosen does not match the spot: refused, and the end
+  // named as the thing to check once the baseline corners are right (not
+  // simply to switch: taps turned half round would then be taken).
   await page.click('#stopBtn');
   await page.click('#endSeg [data-end="net"]');
   await page.click('#startCam');
   await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  const endInfo = await page.textContent('#camInfo');
   await page.evaluate((pts) => window.__servecall.setPoints(pts), T);
   await page.click('#calibDone');
   await page.waitForTimeout(300);
   const endHint = await page.textContent('#stepHint');
-  const endOk = (await page.isVisible('#calib')) && endHint.includes("'네트 쪽'");
+  const endSaid = await page.evaluate(() => window.__servecall.voice.spoken.at(-1)?.text || '');
+  const endOk = (await page.isVisible('#calib')) && endHint.includes("(지금 '네트 쪽')") && endHint.includes('①②를 베이스라인에 바르게 찍었는데도')
+    && endSaid === '모서리 순서나 위치를 확인해 주세요. 화면에 안내가 있어요' && endInfo.includes('카메라: 네트 쪽');
   await page.click('#calibBack');
   await page.click('#endSeg [data-end="back"]');
   await page.click('#startCam');
@@ -788,7 +823,7 @@ async function runStrokeTouch(browser) {
   console.log(`[스트로크: 라인 맞춤 안내] 복식 라인 터치: "${dbl.toast.split('\n').find((l) => l.includes('복식')) || '안내 없음'}" · 모서리 오차 ${dblErr.map((e) => e.toFixed(2)).join(' / ')}px · 그 밖의 안내 ${msgOk ? '맞음' : '틀림'}${dblOk && msgOk ? '' : '  ✗'}`);
   if (!msgOk) console.log(msgs);
   if (errors.length) console.log('page errors:', errors);
-  return touchOk && refusedOk && cleared && fixed && accepted && endOk && endBack && dblOk && msgOk && !errors.length;
+  return touchOk && refusedOk && cleared && fixed && accepted && reversedOk && retapped && endOk && endBack && dblOk && msgOk && !errors.length;
 }
 
 // The stroke video as a file, at normal speed.
@@ -874,6 +909,37 @@ async function runStrokeCoverage(browser) {
   return ok;
 }
 
+// The stroke spot through a phone held upright (the back court does not fit
+// an upright picture): the corner screen says to turn the phone, and so does
+// the refusal, ahead of the reason the pipeline gives (a field of view of
+// about 40 degrees), with nothing about renumbering.
+async function runStrokePortrait(browser) {
+  const pt = strokeTruth.portrait;
+  if (!pt?.webm || !existsSync(join(outDir, pt.webm))) { console.log('\n[스트로크: 세로 화면] WebM 없음, 건너뜀 (make-video를 다시 실행하세요)'); return true; }
+  const { ctx, page, errors } = await openPage(browser);
+  await page.click('#modeSeg [data-mode="stroke"]');
+  await page.setInputFiles('#fileInput', join(outDir, pt.webm));
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  const first = await page.evaluate(() => ({ hint: document.querySelector('#stepHint').textContent, toast: document.querySelector('#toast').textContent }));
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), pt.corners);
+  await page.evaluate(() => window.__servecall.finish());
+  await page.waitForTimeout(300);
+  const got = await page.evaluate(() => ({
+    calib: !document.querySelector('#calib').hidden,
+    hint: document.querySelector('#stepHint').textContent,
+    toast: document.querySelector('#toast').textContent,
+    said: window.__servecall.voice.spoken.at(-1)?.text || '',
+  }));
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'calib-stroke-portrait.png') });
+  await ctx.close();
+  const upright = '세로로 찍은 영상입니다';
+  const ok = first.hint.startsWith(upright) && first.toast.includes(upright) && got.calib && got.hint.startsWith(upright) && got.hint.includes('화각')
+    && !got.hint.includes('[이름 돌리기]') && got.toast.split(upright).length === 2 && got.said === '폰을 가로로 돌려 주세요. 화면에 안내가 있어요' && !errors.length;
+  console.log(`\n[스트로크: 세로 화면] 모서리 화면 "${first.hint.slice(0, 34)}..." · [완료] ${got.calib ? '받지 않음' : '받음'} ("${got.hint.slice(0, 34)}...") · 음성 "${got.said}"${ok ? '' : '  ✗'}`);
+  if (errors.length) console.log('page errors:', errors);
+  return ok;
+}
+
 const server = await startServer(PORT);
 const browser = await chromium.launch({
   args: [
@@ -903,6 +969,7 @@ const RUNS = [
   ['stroke-file', () => runStrokeFile(browser)],
   ['stroke-slow', () => runStrokeSlow(browser)],
   ['stroke-coverage', () => runStrokeCoverage(browser)],
+  ['stroke-portrait', () => runStrokePortrait(browser)],
   ['offline', () => runOffline(browser, server)],
   ['offline-update', () => runUpdate(browser)],
   ['offline-boot', () => runBootError(browser)],

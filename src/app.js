@@ -77,6 +77,7 @@ const state = {
   zoom: null,
   calibSize: null,
   calibError: null, // { text, pts }: why the corners were refused (stroke), while they stay as they were
+  refusals: null, // { set, orders }: the numberings of these points refused so far (stroke)
   zoomWarned: false,
 };
 
@@ -102,6 +103,11 @@ function toast(msg, ms = 3200) {
   toasts.push({ msg, until: now + ms });
   while (toasts.length > 3) toasts.shift();
   showToasts();
+}
+// A message taken off before its time (one that a newer message repeats).
+function dropToast(msg) {
+  const at = toasts.findIndex((x) => x.msg === msg);
+  if (at >= 0) { toasts.splice(at, 1); showToasts(); }
 }
 function showToasts() {
   const now = performance.now();
@@ -347,9 +353,15 @@ function startCalibration({ keepPoints = false } = {}) {
   }
   state.snapResult = null;
   state.calibError = null;
+  state.refusals = null;
   state.calibSize = [video.videoWidth, video.videoHeight];
   document.body.classList.toggle('file-mode', state.source === 'file');
-  $('#camInfo').textContent = state.source === 'file' ? '영상 파일' : cameraInfo();
+  // (stroke: also the camera end chosen, which the corners are checked
+  // against - the note under the corner map is hidden on a phone held
+  // sideways)
+  const stroke = pipe.mode.key === 'stroke';
+  $('#camInfo').textContent = `${state.source === 'file' ? '영상 파일' : cameraInfo()}${stroke ? ` · 카메라: ${END_NAMES[settings.cameraEnd]}` : ''}`;
+  if (stroke && isPortrait()) toast(portraitText(), 8000);
   $('#scrubRow').hidden = state.source !== 'file';
   if (state.source === 'file') {
     video.pause();
@@ -369,8 +381,18 @@ const SERVE_HINTS = [
 const STROKE_HINTS = [
   '카메라에 가장 가까운 베이스라인 모서리부터 찍고, 베이스라인을 따라 먼 쪽 끝, 그다음 서비스라인의 먼 쪽 끝과 가까운 쪽 끝 순서로 도세요. 사이드라인은 안쪽 단식 라인입니다.',
   '단식 사이드라인(안쪽 라인)과 베이스라인·서비스라인이 만나는 모서리를 터치하세요. 손가락 굵기만큼 어긋나도 자동 맞춤이 라인을 찾아 보정합니다.',
-  '코트 둘레의 라인 이름과 흰 점선이 실제 코트와 맞으면 잘 맞은 것입니다. 노란 짧은 선은 베이스라인 뒤 1·2·3m로, 화면 안에 있어야 길게 나간 공을 판정합니다. 이름이 다르면 [이름 돌리기]를 누르고, 점이 어긋나면 끌어서 고치세요(천천히 움직입니다).',
+  // (tapped the other way round, no renumbering matches: only a new start does)
+  '코트 둘레의 라인 이름과 흰 점선이 실제 코트와 맞으면 잘 맞은 것입니다. 노란 짧은 선은 베이스라인 뒤 1·2·3m로, 화면 안에 있어야 길게 나간 공을 판정합니다. 이름이 다르면 [이름 돌리기]를 누르고, 돌려도 맞지 않으면 반대 방향으로 돈 것이니 [처음부터] 다시 찍으세요. 점이 어긋나면 끌어서 고치세요(천천히 움직입니다).',
 ];
+
+// Stroke: a picture taller than wide. From the stroke spots the back court
+// and the room behind it only fit across a phone held sideways (an upright
+// phone's 1x lens is about 40 degrees wide), and the corners are then refused
+// with a field of view that seems to be about zoom or the tap order.
+const portraitText = () => (state.source === 'file'
+  ? '세로로 찍은 영상입니다. 스트로크 연습은 폰을 가로로 두고 찍어야 반대편 코트 뒤쪽까지 화면에 다 들어옵니다.'
+  : '폰이 세로로 놓여 있습니다. 세로 화면에는 반대편 코트 뒤쪽이 다 들어오지 않으니 폰을 가로로 돌려 고정하세요.');
+const isPortrait = () => video.videoHeight > video.videoWidth;
 
 // Why the corners were refused, while they are still the ones refused.
 function calibErrorText() {
@@ -386,7 +408,8 @@ function updateCalibUI() {
   $('#stepText').textContent = M.corners[i].label;
   const hints = stroke ? STROKE_HINTS : SERVE_HINTS;
   const error = calibErrorText();
-  $('#stepHint').textContent = error || hints[placed === 0 ? 0 : placed < 4 ? 1 : 2];
+  const hint = hints[placed === 0 ? 0 : placed < 4 ? 1 : 2];
+  $('#stepHint').textContent = error || (stroke && isPortrait() ? `${portraitText()} ${hint}` : hint);
   $('#stepHint').classList.toggle('error', !!error);
   $('#calibDone').disabled = placed < 4;
   // (a page of the previous version, still held in a cache, lacks these)
@@ -616,17 +639,44 @@ function finishCalibration() {
 // reason stays in the panel until the corners change, since the next touch
 // puts the message away; the player is at the phone, so a short spoken line
 // points to it.
+//
+// [이름 돌리기] puts right taps started at the wrong corner, but not taps
+// that went round the other way (no numbering of those is taken), nor
+// correct taps with the wrong camera end chosen. So once every numbering of
+// the same points has been refused, the player is told to tap again from ①,
+// and only then to check the camera end - never simply to switch it: four
+// taps cannot tell the two ends apart, and with the other end chosen, taps
+// turned half round are taken, and the court with them (every call wrong).
 const REFUSED_SAY = {
-  end: '카메라를 둔 쪽과 모서리가 맞지 않아요. 화면 안내를 보세요',
   pastNet: '카메라가 네트 너머로 계산돼요. 화면 안내를 보세요',
 };
+const TRY_TURNS = '라인 이름이 실제와 다르면 [이름 돌리기]로 번호를 바꾸고 [완료]를 다시 누르세요.';
+const allTurnsText = (end) => `번호를 네 가지로 모두 돌려도 받지 않습니다. 모서리를 반대 방향으로 돌며 찍은 것 같으니 [처음부터]를 누르고, ①(카메라에 가장 가까운 베이스라인 모서리)에서 베이스라인을 따라 ②로 찍으세요. 그래도 같으면 홈 화면의 "카메라를 둔 쪽"(지금 '${END_NAMES[end]}')이 카메라를 실제로 둔 쪽과 맞는지 확인하세요.`;
+// The tapped points as a set (renumbering does not change it).
+const pointSet = (pts) => JSON.stringify(pts.map((p) => p.map((x) => Math.round(x * 10) / 10)).sort((a, b) => a[0] - b[0] || a[1] - b[1]));
 function refused(err) {
-  let text = err?.message || '모서리 위치를 확인해 주세요.';
-  // (four taps cannot tell the two ends apart; the player said which)
-  if (err?.code === 'end') text += ` 지금 고른 카메라 위치는 '${END_NAMES[settings.cameraEnd]}'입니다. 홈 화면의 "카메라를 둔 쪽"에서 바꿀 수 있습니다.`;
+  const code = err?.code;
+  const set = pointSet(state.pts);
+  if (state.refusals?.set !== set) state.refusals = { set, orders: new Set() };
+  state.refusals.orders.add(JSON.stringify(state.pts));
+  const allTurns = state.refusals.orders.size >= 4;
+  const parts = [];
+  // (held upright, no numbering fits: the phone has to be turned first)
+  if (isPortrait()) parts.push(portraitText(), err?.message || '모서리 위치를 확인해 주세요.');
+  else if (allTurns) parts.push(allTurnsText(settings.cameraEnd));
+  else {
+    parts.push(err?.message || '모서리 위치를 확인해 주세요.');
+    if (code === 'end') parts.push(`①②를 베이스라인에 바르게 찍었는데도 이 안내가 나오면 홈 화면의 "카메라를 둔 쪽"(지금 '${END_NAMES[settings.cameraEnd]}')이 카메라를 실제로 둔 쪽과 맞는지 확인하세요.`);
+    // ('farSide' already says to start again)
+    if (code !== 'farSide') parts.push(TRY_TURNS);
+  }
+  const text = parts.join(' ');
   state.calibError = { text, pts: JSON.stringify(state.pts) };
+  dropToast(portraitText()); // (this one says it again, first)
   toast(text, 10000);
-  voice.say(REFUSED_SAY[err?.code] || '모서리 순서나 위치를 확인해 주세요. 화면에 안내가 있어요');
+  voice.say(isPortrait() ? '폰을 가로로 돌려 주세요. 화면에 안내가 있어요'
+    : allTurns ? '모서리를 처음부터 다시 찍어 주세요. 화면에 안내가 있어요'
+      : REFUSED_SAY[code] || '모서리 순서나 위치를 확인해 주세요. 화면에 안내가 있어요');
   updateCalibUI();
 }
 

@@ -5,6 +5,8 @@
 //                                           groundstrokes, camera at the far back-fence corner
 //   coverage.webm (truth in truth-stroke.json)
 //                                           a still court from a camera that cannot see past the baseline
+//   portrait.webm (truth in truth-stroke.json)
+//                                           the stroke spot through a phone held upright
 //   node test/make-video.js [outDir]
 
 import { openSync, writeSync, closeSync, writeFileSync, mkdirSync, existsSync, unlinkSync } from 'node:fs';
@@ -63,24 +65,25 @@ export function makeVideo(outDir) {
 }
 
 // Frames (RGBA from frameAt(k)) as a Y4M file, BT.601 limited range, 4:2:0.
-function writeY4M(path, nFrames, frameAt) {
+// (W x H unless another size is given)
+function writeY4M(path, nFrames, frameAt, [w, h] = [W, H]) {
   const fd = openSync(path, 'w');
-  writeSync(fd, `YUV4MPEG2 W${W} H${H} F${FPS}:1 Ip A1:1 C420\n`);
-  const Y = new Uint8Array(W * H), U = new Uint8Array((W / 2) * (H / 2)), V = new Uint8Array((W / 2) * (H / 2));
+  writeSync(fd, `YUV4MPEG2 W${w} H${h} F${FPS}:1 Ip A1:1 C420\n`);
+  const Y = new Uint8Array(w * h), U = new Uint8Array((w / 2) * (h / 2)), V = new Uint8Array((w / 2) * (h / 2));
   for (let k = 0; k < nFrames; k++) {
     const rgba = frameAt(k);
-    for (let p = 0, j = 0; p < W * H; p++, j += 4) {
+    for (let p = 0, j = 0; p < w * h; p++, j += 4) {
       Y[p] = Math.max(16, Math.min(235, 16 + 0.257 * rgba[j] + 0.504 * rgba[j + 1] + 0.098 * rgba[j + 2]));
     }
-    for (let by = 0; by < H / 2; by++) {
-      for (let bx = 0; bx < W / 2; bx++) {
+    for (let by = 0; by < h / 2; by++) {
+      for (let bx = 0; bx < w / 2; bx++) {
         let r = 0, g = 0, b = 0;
         for (const [ox, oy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
-          const j = ((by * 2 + oy) * W + bx * 2 + ox) * 4;
+          const j = ((by * 2 + oy) * w + bx * 2 + ox) * 4;
           r += rgba[j]; g += rgba[j + 1]; b += rgba[j + 2];
         }
         r /= 4; g /= 4; b /= 4;
-        const q = by * (W / 2) + bx;
+        const q = by * (w / 2) + bx;
         U[q] = Math.max(16, Math.min(240, 128 - 0.148 * r - 0.291 * g + 0.439 * b));
         V[q] = Math.max(16, Math.min(240, 128 + 0.439 * r - 0.368 * g - 0.071 * b));
       }
@@ -154,6 +157,7 @@ export function makeStrokeVideo(outDir) {
     W, H, fps: FPS, corners: strokeCorners(cam), camera: { ...STROKE_CAM, hfov: 66 }, cameraEnd: 'back', idle: S_IDLE, slot: S_SLOT, frames: nFrames,
     strokes: strokes.map((s) => ({ ...s.call, kmh: s.kmh, phrase: phraseStroke(s.call), tBounce: s.tBounce })),
     coverage: makeCoverageClip(outDir),
+    portrait: makePortraitClip(outDir),
   };
   writeFileSync(join(outDir, 'truth-stroke.json'), JSON.stringify(truth, null, 2));
   return { y4m, webm, truth };
@@ -178,6 +182,30 @@ function makeCoverageClip(outDir) {
   return { webm: webm ? 'coverage.webm' : null, camera: COVER_CAM, corners, ...cov };
 }
 
+// A still from the stroke spot through a phone held upright: the same 1x
+// lens, 66 degrees across the picture held sideways, is about 40 degrees
+// across it upright, and the back court does not fit. As WebM, for the file
+// mode; the truth is the corners as projected (not all in the picture) and
+// why the pipeline refuses them.
+const PORTRAIT = { W: 540, H: 960, hfov: (2 * Math.atan(Math.tan((33 * Math.PI) / 180) * (540 / 960)) * 180) / Math.PI };
+function makePortraitClip(outDir) {
+  const cam = makeCamera({ ...STROKE_CAM, W: PORTRAIT.W, H: PORTRAIT.H, hfov: PORTRAIT.hfov });
+  const fr = new FrameRenderer(cam, renderBackground(cam), { seed: 13, chroma: false });
+  const y4m = join(outDir, 'portrait.y4m');
+  const full = { x: 0, y: 0, w: PORTRAIT.W, h: PORTRAIT.H };
+  writeY4M(y4m, Math.round(1.5 * FPS), () => fr.render(full, []), [PORTRAIT.W, PORTRAIT.H]);
+  const webm = toWebM(y4m, join(outDir, 'portrait.webm'));
+  unlinkSync(y4m); // (a browser plays only the WebM)
+  const corners = strokeCorners(cam);
+  let refused = null;
+  try {
+    new Pipeline({ mode: 'stroke' }).setCalibration(corners, PORTRAIT.W, PORTRAIT.H, { cameraEnd: 'back' });
+  } catch (err) {
+    refused = err.code || err.message;
+  }
+  return { webm: webm ? 'portrait.webm' : null, camera: { ...STROKE_CAM, hfov: PORTRAIT.hfov }, W: PORTRAIT.W, H: PORTRAIT.H, corners, refused };
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const out = process.argv[2] || new URL('./out/', import.meta.url).pathname;
   const r = makeVideo(out);
@@ -188,5 +216,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   for (const s of st.truth.strokes) console.log(`  t=${s.tBounce.toFixed(2)}s (${s.u.toFixed(2)}, ${s.v.toFixed(2)}) ${s.kmh} km/h ${s.in ? 'IN' : 'OUT'}  "${s.phrase}"`);
   const cv = st.truth.coverage;
   console.log(`wrote ${cv.webm ? join(out, cv.webm) : '(no WebM: ffmpeg missing)'}: sees ${cv.behind.toFixed(2)} m past the baseline, ${(cv.frac * 100).toFixed(0)}% of the view zone`);
+  const pt = st.truth.portrait;
+  console.log(`wrote ${pt.webm ? join(out, pt.webm) : '(no WebM: ffmpeg missing)'}: ${pt.W}x${pt.H}, ${pt.camera.hfov.toFixed(1)} degrees across, corners refused: ${pt.refused || 'no'}`);
   if (!existsSync(out)) process.exit(1);
 }
