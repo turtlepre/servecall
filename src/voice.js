@@ -1,7 +1,7 @@
 // Spoken calls and beeps. Sound goes to whatever output the phone uses,
-// so connected Bluetooth earphones get it automatically.
-
-import { phrase } from './court.js';
+// so connected Bluetooth earphones get it automatically. The words of a call
+// come from the caller (the practice mode's profile, modes.js): this module
+// knows nothing about courts.
 
 const COUNT = ['하나', '둘', '셋', '넷', '다섯', '여섯', '일곱', '여덟', '아홉', '열'];
 
@@ -161,9 +161,11 @@ export class Voice {
     else this.alertTimer = setTimeout(() => this.say(text), d * 1000);
   }
 
-  announce(call) {
+  // call: { in, ... } picks the beep; text: what to say (mode.phrase(call)).
+  // (Without a text - a page of the previous version, still held in a cache,
+  // calls it so - just in or out.)
+  announce(call, text = call.in ? '인' : '아웃') {
     this.lastCallAt = Date.now();
-    const text = phrase(call);
     if (this.mode === 'beep') {
       this.spoken.push({ at: Date.now(), text: `[beep] ${text}` });
       this.beep(call.in ? 'in' : 'out');

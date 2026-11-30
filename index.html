@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#10201a">
-<meta name="description" content="혼자 하는 테니스 서브 연습용 인·아웃 판독기. 반대편에 세운 폰 카메라가 공이 떨어진 곳을 보고 블루투스 이어폰으로 알려 줍니다.">
+<meta name="description" content="혼자 하는 테니스 서브·스트로크 연습용 인·아웃 판독기. 반대편에 세운 폰 카메라가 공이 떨어진 곳을 보고 블루투스 이어폰으로 알려 줍니다.">
 <title>서브콜</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -22,9 +22,19 @@
       </svg>
       <div>
         <h1>서브콜</h1>
-        <p class="tagline">혼자 하는 서브 연습. 공이 떨어진 곳을 보고 이어폰으로 인·아웃을 불러 줍니다.</p>
+        <p class="tagline serve-only">혼자 하는 서브 연습. 공이 떨어진 곳을 보고 이어폰으로 인·아웃을 불러 줍니다.</p>
+        <p class="tagline stroke-only" hidden>혼자 하는 스트로크 연습. 반대편 코트에 떨어진 공을 보고 이어폰으로 인·아웃과 깊이를 불러 줍니다.</p>
       </div>
     </header>
+
+    <div class="mode-pick">
+      <div id="modeSeg" class="segmented" role="radiogroup" aria-label="연습 종류">
+        <button type="button" role="radio" data-mode="serve" aria-checked="true">서브</button>
+        <button type="button" role="radio" data-mode="stroke" aria-checked="false">스트로크</button>
+      </div>
+      <p class="mode-note serve-only">반대편 서비스 박스에 떨어진 서브를 판정합니다.</p>
+      <p class="mode-note stroke-only" hidden>내 베이스라인에서 친 공이 반대편 코트에 처음 떨어진 곳을 판정합니다.</p>
+    </div>
 
     <div class="actions">
       <button id="startCam" class="btn primary big">카메라로 시작</button>
@@ -32,7 +42,7 @@
       <label class="btn file">영상 파일로 테스트<input id="fileInput" type="file" accept="video/*" hidden></label>
     </div>
 
-    <section class="card guide" aria-labelledby="guideTitle">
+    <section class="card guide serve-only" aria-labelledby="guideTitle">
       <h2 id="guideTitle">카메라 두는 곳</h2>
       <div class="guide-body">
         <svg class="court-guide" viewBox="-7.5 -5 17.5 34" role="img" aria-label="코트 위에서 본 카메라 위치. 서버는 아래쪽 베이스라인 오른쪽, 서브는 위쪽 왼편 박스로 가고, 카메라는 위쪽 오른쪽 뒤 코너(A) 또는 오른쪽 옆 서비스라인 연장선(B)에 둡니다.">
@@ -61,6 +71,49 @@
           <li>공은 봤는데 판정하지 못하면 <b>"놓쳤어요"</b>라고 합니다. 아무 소리도 없으면 네트에 걸렸거나 공이 보이지 않은 것입니다.</li>
           <li>화면이 꺼지거나 카메라가 멈추면 판정도 멈춥니다. 그때는 <b>경고음과 말</b>로 알려 주니 폰을 확인하세요.</li>
         </ol>
+      </div>
+    </section>
+
+    <section class="card guide stroke-only" aria-labelledby="guideStrokeTitle" hidden>
+      <h2 id="guideStrokeTitle">카메라 두는 곳</h2>
+      <div class="guide-body">
+        <svg class="court-guide" viewBox="-7.5 -9.8 19 39.3" role="img" aria-label="코트 위에서 본 카메라 위치. 나는 아래쪽 베이스라인에서 치고, 공은 위쪽 반대편 코트에 떨어집니다. 카메라는 위쪽 오른쪽 뒤 펜스 코너에 높이 두고, 대각선으로 반대편 사이드라인 쪽 서비스라인 뒤를 향하게 합니다. 네트 쪽 자리는 서비스라인을 연장한 펜스입니다.">
+          <rect x="-5.5" y="-0.1" width="11" height="24" class="g-court"/>
+          <rect x="-4.1" y="0" width="8.2" height="11.9" class="g-target"/>
+          <rect x="-4.1" y="0" width="8.2" height="23.8" class="g-lines"/>
+          <line x1="-5.5" y1="11.9" x2="5.5" y2="11.9" class="g-net"/>
+          <line x1="-4.1" y1="5.5" x2="4.1" y2="5.5" class="g-lines"/>
+          <line x1="-4.1" y1="18.3" x2="4.1" y2="18.3" class="g-lines"/>
+          <line x1="0" y1="5.5" x2="0" y2="18.3" class="g-lines"/>
+          <polygon points="9,-6 -6.85,-3.85 4,11.26" class="g-view"/>
+          <path d="M9 -6 L-3.5 4.8" class="g-aim"/>
+          <circle cx="1.2" cy="24.8" r="0.9" class="g-server"/>
+          <path d="M1.2 23.6 L-1.6 2.2" class="g-serve"/>
+          <path d="M-1.6 2.2 L-2.1 -2.4" class="g-serve after"/>
+          <g class="g-cam"><circle cx="9" cy="-6" r="1.25"/></g>
+          <text x="9" y="-7.75" class="g-lbl g-strong">카메라</text>
+          <g class="g-cam alt"><circle cx="9" cy="5.5" r="0.95"/></g>
+          <text x="9" y="7.9" class="g-lbl">네트 쪽</text>
+          <text x="1.2" y="27.8" class="g-lbl">나</text>
+        </svg>
+        <div class="guide-text">
+          <ol class="tips">
+            <li><b>뒤 펜스 코너</b>: 반대편 코트 뒤 펜스 코너에 둡니다. 베이스라인 뒤 5~6m, 복식 라인 바깥 3m쯤입니다.</li>
+            <li><b>높이</b>: 최대한 높게. 펜스 클램프로 2.5~3m에 걸면 좋습니다. 낮을수록 라인 근처와 깊이 판정이 흔들립니다.</li>
+            <li><b>1배 렌즈, 줌 최소</b>로 두고, 대각선으로 반대편 사이드라인 쪽 서비스라인 조금 뒤를 향하게 합니다. 베이스라인 뒤 3m까지 화면에 들어와야 길게 나간 공도 판정합니다(모서리를 찍으면 화면에 1·2·3m 표시가 나옵니다).</li>
+            <li>폰은 <b>가로</b>로 고정하고, <b>밝은 낮</b>에 쓰세요.</li>
+            <li>카메라는 치는 자리에서 30m 넘게 떨어집니다. 이어폰을 이 폰에 연결하고 <b>소리 테스트</b>로 들리는지 확인하세요.</li>
+            <li>"인. 1미터 50 안쪽"(베이스라인에서 잰 깊이), "인. 짧아요"(서비스라인 앞), "아웃. 길게 30센티"처럼 알려 줍니다. 공은 봤는데 판정하지 못하면 <b>"놓쳤어요"</b>라고 합니다.</li>
+          </ol>
+          <div class="end-pick">
+            <p class="end-title" id="endTitle">카메라를 둔 쪽</p>
+            <div id="endSeg" class="segmented two-line" role="radiogroup" aria-labelledby="endTitle">
+              <button type="button" role="radio" data-end="back" aria-checked="true"><b>뒤쪽 (권장)</b><small>베이스라인 뒤나 베이스라인 쪽 옆 펜스</small></button>
+              <button type="button" role="radio" data-end="net" aria-checked="false"><b>네트 쪽</b><small>네트나 서비스라인 옆</small></button>
+            </div>
+            <p class="fine">네트 쪽에 둘 때는 네트에서 3m 넘게 떨어진 곳에 두세요. 옆 펜스 중 서비스라인과 베이스라인 사이 한가운데쯤은 어느 쪽인지 모서리로 가릴 수 없어 쓸 수 없습니다.</p>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -94,7 +147,7 @@
         <div class="step"><span id="stepNum" class="step-num">1</span><span id="stepText"></span></div>
         <p id="stepHint" class="hint"></p>
       </div>
-      <svg id="cornerMap" class="corner-map" viewBox="-1.6 -1.2 7.4 8.6" aria-hidden="true">
+      <svg id="cornerMap" class="corner-map serve-only" viewBox="-1.6 -1.2 7.4 8.6" aria-hidden="true">
         <rect x="0" y="0" width="4.14" height="6.4" class="cm-box"/>
         <line x1="-0.8" y1="6.4" x2="4.94" y2="6.4" class="cm-net"/>
         <text x="2.07" y="7.25" class="cm-lbl">네트</text>
@@ -106,7 +159,23 @@
         <text x="5.05" y="3.2" class="cm-lbl side" transform="rotate(90 5.05 3.2)">센터라인</text>
         <text x="-0.9" y="3.2" class="cm-lbl side" transform="rotate(-90 -0.9 3.2)">사이드라인</text>
       </svg>
-      <p class="map-note">서브 넣는 자리에서 본 듀스 박스 (애드는 좌우 반대)</p>
+      <svg id="cornerMapStroke" class="corner-map stroke-map stroke-only" viewBox="0 0 9.6 5.4" aria-hidden="true" hidden>
+        <rect x="0" y="0" width="9.6" height="5.4" class="sm-frame"/>
+        <polygon points="3.47,1.91 -0.87,2.46 -1.93,1.94 1.61,1.66" class="sm-court"/>
+        <polygon points="-0.87,2.46 3.47,1.91 7.19,2.41 2.45,4.11" class="sm-court"/>
+        <polygon points="3.56,3.72 6.89,2.52 4.74,2.2 1.29,2.87" class="sm-zone"/>
+        <path d="M-0.08 2.37 L3.56 3.72 M3.11 1.96 L6.89 2.52 M-0.87 2.46 L2.45 4.11 M3.47 1.91 L7.19 2.41 M4.74 2.2 L1.29 2.87 M1.77 2.13 L3.37 2.47 M7.19 2.41 L2.45 4.11" class="sm-line"/>
+        <polyline points="3.69,1.54 1.73,1.77 -1.57,1.98" class="sm-net"/>
+        <text x="1.9" y="1.36" class="cm-lbl sm-lbl">네트</text>
+        <text x="5.55" y="3.5" class="cm-lbl sm-lbl" transform="rotate(-20 5.55 3.5)">베이스라인</text>
+        <text x="2.75" y="2.38" class="cm-lbl sm-lbl" transform="rotate(-11 2.75 2.38)">서비스라인</text>
+        <circle data-corner="0" cx="3.56" cy="3.72" r="0.27"/><text x="3.56" y="3.84" class="cm-n sm-n">1</text>
+        <circle data-corner="1" cx="6.89" cy="2.52" r="0.27"/><text x="6.89" y="2.64" class="cm-n sm-n">2</text>
+        <circle data-corner="2" cx="4.74" cy="2.2" r="0.27"/><text x="4.74" y="2.32" class="cm-n sm-n">3</text>
+        <circle data-corner="3" cx="1.29" cy="2.87" r="0.27"/><text x="1.29" y="2.99" class="cm-n sm-n">4</text>
+      </svg>
+      <p class="map-note serve-only">서브 넣는 자리에서 본 듀스 박스 (애드는 좌우 반대)</p>
+      <p class="map-note stroke-only" hidden>뒤 펜스 코너의 카메라에서 본 화면 (반대쪽 코너면 좌우 반대) · <span id="endNote">카메라: 뒤쪽</span></p>
     </div>
     <div class="calib-bar">
       <button id="calibBack" class="btn ghost">뒤로</button>
@@ -135,7 +204,7 @@
     </div>
     <div class="court-wrap">
       <svg id="court" class="court" role="img" aria-label="최근 서브가 떨어진 위치"></svg>
-      <div class="stats-col">
+      <div class="stats-col serve-only">
         <dl class="stats">
           <div><dt>오늘 서브</dt><dd id="statTotal">0</dd></div>
           <div><dt>인</dt><dd id="statIn">0</dd></div>
@@ -143,7 +212,16 @@
         </dl>
         <p id="statOutDetail" class="detail"></p>
       </div>
+      <div class="stats-col stroke-only" hidden>
+        <dl class="stats">
+          <div><dt>오늘 공</dt><dd id="sTotal">0</dd></div>
+          <div><dt>인</dt><dd id="sIn">0</dd></div>
+          <div><dt>평균 깊이</dt><dd id="sDepth">-</dd></div>
+        </dl>
+        <p id="sDetail" class="detail"></p>
+      </div>
     </div>
+    <div id="depthHist" class="hist stroke-only" role="img" aria-label="깊이별 공 수" hidden></div>
     <label class="sens"><span>감도</span><input id="sens" type="range" min="15" max="60" step="1"><span class="sens-ends">둔하게 · 민감하게</span></label>
     <div class="panel-actions">
       <button id="recalib" class="btn">다시 맞추기</button>
@@ -163,7 +241,8 @@
 <div id="soundtest" class="modal" hidden>
   <div class="modal-card">
     <h2>소리 테스트</h2>
-    <p>이 폰을 카메라 자리에 두고 서브 넣을 자리로 걸어가세요. 2초마다 숫자를 읽습니다(2분 동안). 숫자가 끊기거나 건너뛰면 블루투스 거리가 부족한 것입니다.</p>
+    <p class="serve-only">이 폰을 카메라 자리에 두고 서브 넣을 자리로 걸어가세요. 2초마다 숫자를 읽습니다(2분 동안). 숫자가 끊기거나 건너뛰면 블루투스 거리가 부족한 것입니다.</p>
+    <p class="stroke-only" hidden>이 폰을 카메라 자리에 두고 공을 칠 자리(내 베이스라인)로 걸어가세요. 카메라가 치는 자리에서 30m 넘게 떨어질 수 있습니다. 2초마다 숫자를 읽습니다(2분 동안). 숫자가 끊기거나 건너뛰면 블루투스 거리가 부족한 것입니다. 그때는 카메라를 더 높이 올리거나, 설정 → 알림을 "효과음만"으로 하고 이어폰 연결을 끊은 뒤 폰 스피커 볼륨을 최대로 해 보세요.</p>
     <div id="soundCount" class="count">0</div>
     <button id="soundStop" class="btn primary">멈추기</button>
   </div>
@@ -173,6 +252,16 @@
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <video id="video" playsinline muted></video>
+<p id="bootError" class="alert boot-error" role="alert" hidden>앱 파일 일부를 불러오지 못해 앱을 시작하지 못했습니다. 인터넷이 되는 곳에서 앱을 다시 열고 5초쯤 기다린 뒤 쓰세요.</p>
+<script>
+  // A file of the app could not be loaded: opened without a connection from
+  // an incomplete stored copy, as the worker of an earlier version leaves
+  // when an update did not finish. Say so, rather than show buttons that do
+  // nothing. (A module that fails to load fails the script element.)
+  addEventListener('error', (e) => {
+    if (e.target instanceof HTMLScriptElement) document.getElementById('bootError').hidden = false;
+  }, true);
+</script>
 <script type="module" src="src/app.js"></script>
 </body>
 </html>

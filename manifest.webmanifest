@@ -1,7 +1,7 @@
 {
   "name": "서브콜",
   "short_name": "서브콜",
-  "description": "혼자 하는 테니스 서브 연습용 인·아웃 판독기",
+  "description": "혼자 하는 테니스 서브·스트로크 연습용 인·아웃 판독기",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

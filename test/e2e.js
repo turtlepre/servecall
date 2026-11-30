@@ -1,26 +1,83 @@
 // End-to-end test in Chromium: the synthetic serve video is fed in as a fake
 // camera (and separately as a video file); the app must call each serve.
 // Also: placing the corners by touch, recovering when the camera is taken
-// away, and starting without a connection.
+// away, and starting without a connection. Stroke mode: the mode and camera
+// end choices, the back-court corners by touch (snapping, [이름 돌리기],
+// refused orders, taps that went round the other way, a phone held upright),
+// the calls and their words on a synthetic groundstroke video (fake camera,
+// file, and a phone too slow for the full processing size), the panel on a
+// phone held sideways, the warning for a camera that cannot see past the
+// baseline, each mode keeping its own corners and stats, and starting in
+// stroke mode without a connection. And the update from the release players
+// have now (v2.0, read from git): after one online open the new version must
+// start without a connection.
 //   node test/make-video.js && node test/e2e.js [--shots dir]
 
+import http from 'node:http';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { readFileSync, existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix, extname } from 'node:path';
 import { startServer } from './serve.js';
+import { phraseStroke, STROKE_CORNERS, DOUBLES_HALF, BASELINE, SERVICE_LINE } from '../src/stroke.js';
+import { makeCamera, NET_Y } from './sim.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const outDir = new URL('./out/', import.meta.url).pathname;
 const args = process.argv.slice(2);
 const shotsDir = args.includes('--shots') ? args[args.indexOf('--shots') + 1] : null;
+// --only stroke: just the runs whose name contains that (serve, stroke, offline, ...)
+const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 if (shotsDir) mkdirSync(shotsDir, { recursive: true });
 
-if (!existsSync(join(outDir, 'truth.json')) || !existsSync(join(outDir, 'serves.y4m'))) {
+if (!['truth.json', 'serves.y4m', 'truth-stroke.json', 'strokes.y4m'].every((f) => existsSync(join(outDir, f)))) {
   console.error('run "node test/make-video.js" first');
   process.exit(1);
 }
 const truth = JSON.parse(readFileSync(join(outDir, 'truth.json'), 'utf8'));
+const strokeTruth = JSON.parse(readFileSync(join(outDir, 'truth-stroke.json'), 'utf8'));
 const PORT = Number(process.env.PORT || 8124);
+
+// The offline copy (sw.js SHELL) must hold every file the app loads: the
+// page's own files and every module reachable from src/app.js. One missing
+// module and the app cannot start without a connection (as happened when
+// src/modes.js was added). Read from the sources, no browser needed.
+const appRoot = new URL('../', import.meta.url).pathname;
+// The file list in a worker's source.
+const shellOf = (src) => {
+  const m = src.match(/const SHELL = \[([\s\S]*?)\];/);
+  return m ? [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]) : [];
+};
+const SHELL = shellOf(readFileSync(join(appRoot, 'sw.js'), 'utf8'));
+function checkShell() {
+  const page = readFileSync(join(appRoot, 'index.html'), 'utf8');
+  const wanted = new Set();
+  for (const [, ref] of page.matchAll(/\s(?:href|src)="([^"#?:]+)"/g)) wanted.add(posix.normalize(ref));
+  // static imports and re-exports (also spread over several lines), bare
+  // imports and dynamic imports with a fixed path
+  const IMPORTS = [
+    /\b(?:import|export)\b[^'";]*?\bfrom\s*['"](\.{1,2}\/[^'"]+)['"]/g,
+    /\bimport\s*['"](\.{1,2}\/[^'"]+)['"]/g,
+    /\bimport\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g,
+  ];
+  const todo = [...wanted].filter((f) => f.endsWith('.js'));
+  const seen = new Set();
+  const broken = [];
+  while (todo.length) {
+    const f = todo.pop();
+    if (seen.has(f)) continue;
+    seen.add(f);
+    wanted.add(f);
+    let src = '';
+    try { src = readFileSync(join(appRoot, f), 'utf8'); } catch { broken.push(f); continue; }
+    for (const re of IMPORTS) for (const [, spec] of src.matchAll(re)) todo.push(posix.normalize(posix.join(posix.dirname(f), spec)));
+  }
+  const missing = [...wanted].filter((f) => !SHELL.includes(f)).sort();
+  const absent = SHELL.filter((f) => f !== './' && !existsSync(join(appRoot, f)));
+  const ok = SHELL.length > 0 && !missing.length && !absent.length && !broken.length && SHELL.includes('./');
+  console.log(`\n[오프라인 사본 목록] sw.js SHELL ${SHELL.length}개 · 앱이 불러오는 파일 ${wanted.size}개 (모듈 ${seen.size}개)${missing.length ? ` · 목록에 없음: ${missing.join(', ')}` : ''}${absent.length ? ` · 없는 파일: ${absent.join(', ')}` : ''}${broken.length ? ` · 읽을 수 없는 모듈: ${broken.join(', ')}` : ''}${ok ? '' : '  ✗'}`);
+  return ok;
+}
 
 function compare(name, events, spoken) {
   const want = truth.serves;
@@ -252,12 +309,17 @@ async function runOffline(browser, server) {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`http://localhost:${PORT}/`);
   await page.evaluate(() => navigator.serviceWorker.ready);
-  // (the stored copy is one cache among a few: count the largest)
-  const files = await page.waitForFunction(async () => {
-    let n = 0;
-    for (const k of await caches.keys()) n = Math.max(n, (await (await caches.open(k)).keys()).length);
-    return n >= 17 ? n : 0;
-  }, null, { timeout: 15000 }).then((h) => h.jsonValue()).catch(() => 0);
+  // (the stored copy is one cache among a few: the one holding every file)
+  const files = await page.waitForFunction(async (shell) => {
+    const want = shell.map((f) => new URL(f, location.href).href);
+    for (const k of await caches.keys()) {
+      const c = await caches.open(k);
+      let n = 0;
+      for (const u of want) if (await c.match(u)) n++;
+      if (n === want.length) return n;
+    }
+    return 0;
+  }, SHELL, { timeout: 15000 }).then((h) => h.jsonValue()).catch(() => 0);
   await page.reload(); // now served through the worker
   const started = async (limit) => {
     const t0 = Date.now();
@@ -271,13 +333,609 @@ async function runOffline(browser, server) {
   };
   await ctx.setOffline(true);
   const offlineMs = await started(8000);
+  // ... also in stroke mode, which needs the stroke modules
+  await page.evaluate(() => localStorage.setItem('servecall.settings.v1', JSON.stringify({ mode: 'stroke' })));
+  const strokeMs = await started(8000);
+  const strokeOn = strokeMs < Infinity && await page.evaluate(() => window.__servecall.pipe.mode.key === 'stroke' && document.querySelector('.guide.stroke-only').getClientRects().length > 0);
+  await page.evaluate(() => localStorage.removeItem('servecall.settings.v1'));
   await ctx.setOffline(false);
   server.delayMs = 8000;
   const hangingMs = await started(20000);
   server.delayMs = 0;
   await ctx.close();
-  const ok = files >= 17 && offlineMs < 3000 && hangingMs < 4500 && !errors.length;
-  console.log(`\n[인터넷 없이 열기] 저장된 파일 ${files}개 · 오프라인에서 ${offlineMs}ms · 응답 없는 연결에서 ${hangingMs}ms 만에 시작${ok ? '' : '  ✗'}`);
+  const ok = files === SHELL.length && offlineMs < 3000 && strokeMs < 3000 && strokeOn && hangingMs < 4500 && !errors.length;
+  console.log(`\n[인터넷 없이 열기] 저장된 파일 ${files}/${SHELL.length}개 · 오프라인에서 ${offlineMs}ms (스트로크 모드 ${strokeOn ? `${strokeMs}ms` : '열리지 않음'}) · 응답 없는 연결에서 ${hangingMs}ms 만에 시작${ok ? '' : '  ✗'}`);
+  if (errors.length) console.log('page errors:', errors);
+  return ok;
+}
+
+// The release players have now. All releases up to it have the same worker.
+const PREV = { name: 'v2.0', commit: 'bac6223' };
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json',
+};
+
+// The update as a player gets it: the release before in use (its worker
+// installed, its copy renewed), then this version put online, the app
+// opened once with a connection and left for 5 s as the README asks, then
+// opened at the court without one, in both modes. During that one open the
+// worker of the release before is still in charge, and 4 s into it renews
+// its own copy, with its own shorter file list: this version's copy must
+// come through that whole (at first it did not, and the app could not start).
+async function runUpdate(browser) {
+  const git = (...a) => execFileSync('git', ['-C', appRoot, ...a], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 });
+  let oldFiles;
+  try {
+    oldFiles = new Set(git('ls-tree', '-r', '--name-only', PREV.commit).toString().split('\n').filter(Boolean));
+  } catch {
+    console.log(`\n[${PREV.name}에서 업데이트] git 기록에 ${PREV.name}(${PREV.commit})이 없어 건너뜀`);
+    return true;
+  }
+  const oldBodies = new Map();
+  const readOld = (p) => {
+    if (!oldBodies.has(p)) oldBodies.set(p, oldFiles.has(p) ? git('show', `${PREV.commit}:${p}`) : null);
+    return oldBodies.get(p);
+  };
+  // One address serves the release before, then this one.
+  let release = 'old';
+  const asked = [];
+  const srv = http.createServer((req, res) => {
+    const path = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/+/, '') || 'index.html';
+    const file = join(appRoot, path);
+    let body = null;
+    if (file.startsWith(appRoot)) {
+      try { body = release === 'old' ? readOld(path) : readFileSync(file); } catch { body = null; }
+    }
+    if (release === 'new') asked.push(path);
+    if (!body) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { 'content-type': TYPES[extname(path)] || 'application/octet-stream', 'cache-control': 'no-store' });
+    res.end(body);
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const url = `http://localhost:${srv.address().port}/`;
+  const ctx = await browser.newContext({ viewport: { width: 900, height: 420 }, deviceScaleFactor: 1 });
+  const page = await ctx.newPage();
+  const errors = [];
+  // The stored copies: how many hold every file of this version, and how
+  // many are still named the way the release before named them.
+  const stores = () => page.evaluate(async (shell) => {
+    const want = shell.map((f) => new URL(f, location.href).href);
+    let whole = 0, old = 0;
+    for (const k of await caches.keys()) {
+      if (k.endsWith(' meta')) continue;
+      if (/^servecall \S+ set /.test(k)) old++;
+      const c = await caches.open(k);
+      let n = 0;
+      for (const u of want) if (await c.match(u)) n++;
+      if (n === want.length) whole++;
+    }
+    return { whole, old };
+  }, SHELL);
+  const startsIn = async (mode) => {
+    await page.evaluate((m) => localStorage.setItem('servecall.settings.v1', JSON.stringify({ mode: m })), mode);
+    const t0 = Date.now();
+    try {
+      await page.reload({ waitUntil: 'load' });
+      await page.waitForFunction((m) => window.__servecall?.pipe?.mode?.key === m && !!document.querySelector('#modeSeg') && document.querySelector('#bootError').hidden, mode, { timeout: 8000 });
+      return Date.now() - t0;
+    } catch {
+      return Infinity;
+    }
+  };
+  let ok = false;
+  try {
+    await page.goto(url);
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    const oldShell = shellOf(git('show', `${PREV.commit}:sw.js`).toString());
+    await page.waitForFunction(async (n) => {
+      for (const k of await caches.keys()) if (!k.endsWith(' meta') && (await (await caches.open(k)).keys()).length >= n) return true;
+      return false;
+    }, oldShell.length, { timeout: 15000 });
+    await page.reload();
+    await page.waitForTimeout(5000); // (its renewal, 4 s after an open)
+    const before = await stores();
+    release = 'new';
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.reload();
+    await page.waitForTimeout(5000);
+    const after = await stores();
+    await ctx.setOffline(true);
+    const serveMs = await startsIn('serve');
+    const strokeMs = await startsIn('stroke');
+    // The old worker's renewal took place during the open: its file list
+    // has court.js and lacks modes.js.
+    const count = (f) => asked.filter((p) => p === f).length;
+    const oldRenewals = count('src/court.js') - count('src/modes.js');
+    ok = before.old > 0 && oldRenewals > 0 && after.whole >= 1 && after.old === 0 && serveMs < 3000 && strokeMs < 3000 && !errors.length;
+    console.log(`\n[${PREV.name}에서 업데이트] 인터넷 되는 곳에서 한 번 열고 5초 뒤: 예전 워커의 사본 갱신 ${oldRenewals}번 · 이 버전 전체 사본 ${after.whole}개 · 예전 사본 ${before.old}개 → ${after.old}개`);
+    console.log(`  인터넷 없이: 서브 모드 ${serveMs < Infinity ? `${serveMs}ms` : '열리지 않음'} · 스트로크 모드 ${strokeMs < Infinity ? `${strokeMs}ms` : '열리지 않음'}${ok ? '' : '  ✗'}`);
+  } finally {
+    await ctx.close();
+    srv.close();
+  }
+  if (errors.length) console.log('page errors:', errors);
+  return ok;
+}
+
+// A file of the app that cannot be loaded (as from the incomplete copy that
+// an unfinished update leaves with the worker of the release before): the
+// screen says what to do, rather than showing buttons that do nothing; and
+// when the app loads, it says nothing.
+async function runBootError(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 900, height: 420 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
+  const page = await ctx.newPage();
+  await page.route('**/src/stroke.js', (r) => r.abort());
+  await page.goto(`http://localhost:${PORT}/`);
+  const shown = await page.waitForSelector('#bootError', { state: 'visible', timeout: 5000 }).then(() => true).catch(() => false);
+  const text = shown ? await page.textContent('#bootError') : '';
+  await page.unroute('**/src/stroke.js');
+  await page.reload();
+  const quiet = await page.waitForFunction(() => !!window.__servecall, null, { timeout: 5000 }).then(() => page.isHidden('#bootError')).catch(() => false);
+  await ctx.close();
+  const ok = shown && text.includes('인터넷이 되는 곳에서') && quiet;
+  console.log(`\n[앱 파일을 불러오지 못했을 때] 안내 ${shown ? `"${text}"` : '없음'} · 정상일 때 ${quiet ? '안내 없음' : '안내가 보임'}${ok ? '' : '  ✗'}`);
+  return ok;
+}
+
+// ---------------------------------------------------------------- stroke --
+
+async function openPage(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 900, height: 420 }, deviceScaleFactor: 1 });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`http://localhost:${PORT}/`);
+  return { ctx, page, errors };
+}
+// Video pixel -> page pixel on the corner screen.
+async function screenMap(page) {
+  const f = await page.evaluate(() => {
+    const st = document.querySelector('#calibStage').getBoundingClientRect();
+    const v = document.querySelector('#video');
+    const s = Math.min(st.width / v.videoWidth, st.height / v.videoHeight);
+    return { left: st.left, top: st.top, s, ox: (st.width - v.videoWidth * s) / 2, oy: (st.height - v.videoHeight * s) / 2 };
+  });
+  return ([x, y]) => [f.left + f.ox + x * f.s, f.top + f.oy + y * f.s];
+}
+// Is it drawn (on the screen showing now)?
+const drawn = (page, sel) => page.evaluate((q) => { const el = document.querySelector(q); return !!el && el.getClientRects().length > 0; }, sel);
+const homeState = (page) => page.evaluate(() => ({
+  mode: [...document.querySelectorAll('#modeSeg [data-mode]')].filter((b) => b.getAttribute('aria-checked') === 'true').map((b) => b.dataset.mode).join(),
+  end: [...document.querySelectorAll('#endSeg [data-end]')].filter((b) => b.getAttribute('aria-checked') === 'true').map((b) => b.dataset.end).join(),
+  serveGuide: document.querySelector('.guide.serve-only').getClientRects().length > 0,
+  strokeGuide: document.querySelector('.guide.stroke-only').getClientRects().length > 0,
+  saved: JSON.parse(localStorage.getItem('servecall.settings.v1') || '{}'),
+  pipe: window.__servecall.pipe.mode.key,
+}));
+const ptsNow = (page) => page.evaluate(() => window.__servecall.state.pts.map((p) => (p ? p.slice() : null)));
+// got[i] lies at map[i] of `ref`
+const nearPts = (got, ref, map, tol = 3) => got.every((p, i) => p && Math.hypot(p[0] - ref[map[i]][0], p[1] - ref[map[i]][1]) < tol);
+const kindOf = (c) => (c.in ? (c.short ? 'short' : 'in') : c.dir);
+
+// The calls on the stroke video against the truth: one call per ball, in
+// order; in or out and the side it missed on as true; the landing point
+// within 20 cm; the depth (in) or the miss (out) within the words' rounding
+// (15 / 10 cm); and the voice saying what the stroke profile says for the
+// call (spoken in order, after the beep).
+function compareStrokes(name, events, spoken) {
+  const want = strokeTruth.strokes;
+  const calls = events.filter((e) => e.mode === 'stroke');
+  let ok = calls.length === want.length && events.length === calls.length;
+  const said = spoken.map((x) => x.text);
+  let from = 0;
+  const lines = want.map((s, i) => {
+    const e = calls[i];
+    const t = `  #${i + 1} 실제 ${s.in ? 'IN ' : 'OUT'} (${s.u.toFixed(2)}, ${s.v.toFixed(2)}) "${s.phrase}"`;
+    if (!e) { ok = false; return `${t}  ->  판정 없음  ✗`; }
+    const c = e.call;
+    const err = Math.hypot(e.u - s.u, e.v - s.v);
+    const number = s.in ? (s.short || Math.abs(c.depth - s.depth) < 0.15) : Math.abs(c.gap - s.gap) < 0.10;
+    const words = phraseStroke(c);
+    const at = said.indexOf(words, from);
+    if (at >= 0) from = at + 1;
+    const good = kindOf(c) === kindOf(s) && c.side === s.side && err < 0.2 && number && at >= 0;
+    if (!good) ok = false;
+    return `${t}  ->  ${c.in ? 'IN ' : 'OUT'} (${e.u.toFixed(2)}, ${e.v.toFixed(2)}) "${words}"${at >= 0 ? '' : ' (말하지 않음)'} 오차 ${(err * 100).toFixed(1)}cm ${e.method}${good ? '' : '  ✗'}`;
+  });
+  console.log(`\n[${name}] 판정 ${calls.length}개 (기대 ${want.length}개)${events.length !== calls.length ? ` · 서브 판정 ${events.length - calls.length}개  ✗` : ''}`);
+  console.log(lines.join('\n'));
+  console.log(`  음성: ${said.join(' | ')}`);
+  return ok;
+}
+
+// The mode and camera-end choices on the home screen, the stroke corners
+// placed (as the touch test does them), the calls on the fake camera, the
+// stroke stats; then, after a reload, each mode with its own last corners
+// and stats.
+async function runStrokeCamera(browser) {
+  const { ctx, page, errors } = await openPage(browser);
+  const m0 = await homeState(page);
+  await page.click('#modeSeg [data-mode="stroke"]');
+  const m1 = await homeState(page);
+  await page.click('#endSeg [data-end="net"]');
+  const mNet = await homeState(page);
+  await page.click('#endSeg [data-end="back"]');
+  const mBack = await homeState(page);
+  const choices = m0.mode === 'serve' && m0.serveGuide && !m0.strokeGuide && m0.pipe === 'serve'
+    && m1.mode === 'stroke' && !m1.serveGuide && m1.strokeGuide && m1.saved.mode === 'stroke' && m1.pipe === 'stroke' && m1.end === 'back'
+    && mNet.end === 'net' && mNet.saved.cameraEnd === 'net' && mBack.end === 'back' && mBack.saved.cameraEnd === 'back';
+  console.log(`\n[스트로크: 홈 화면 선택] 처음 ${m0.mode} · [스트로크] 누른 뒤 ${m1.mode} (안내 ${m1.strokeGuide ? '스트로크' : '서브'}, 저장 ${m1.saved.mode}) · 카메라 쪽 ${mNet.end}→${mBack.end} (저장 ${mNet.saved.cameraEnd}→${mBack.saved.cameraEnd})${choices ? '' : '  ✗'}`);
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'home-stroke.png'), fullPage: true });
+  await page.click('#startCam');
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  const t0 = Date.now();
+  const ui = {
+    step: await page.textContent('#stepText'),
+    strokeMap: await drawn(page, '#cornerMapStroke'),
+    serveMap: await drawn(page, '#cornerMap'),
+  };
+  const taps = strokeTruth.corners.map(([x, y], i) => [x + [2, -2, 1.5, -1.5][i], y + [-1.5, 2, 2, -2][i]]);
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), taps);
+  const buttons = (await page.isVisible('#rotateNames')) && (await page.isHidden('#flipNames'));
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'calib-stroke.png') });
+  await page.evaluate(() => window.__servecall.finish());
+  await page.waitForSelector('#judge:not([hidden])');
+  const calib = await page.evaluate(() => {
+    const c = window.__servecall.pipe.calib;
+    return { side: c.side, end: c.cameraEnd, cov: c.coverage, found: window.__servecall.state.snapResult?.found || [], pts: c.points };
+  });
+  const cornerErr = calib.pts.map((p, i) => Math.hypot(p[0] - strokeTruth.corners[i][0], p[1] - strokeTruth.corners[i][1]));
+  const calibOk = ui.step === STROKE_CORNERS[0].label && ui.strokeMap && !ui.serveMap && buttons
+    && calib.side === 1 && calib.end === 'back' && calib.cov.ok && calib.found.length === 4 && cornerErr.every((e) => e < 1.5);
+  console.log(`[스트로크: 모서리] 첫 안내 "${ui.step}" · 그림 ${ui.strokeMap ? '스트로크' : '서브'} · [센터↔사이드] ${buttons ? '숨김' : '보임'} · 라인 맞춤 ${calib.found.join(',')} · 모서리 오차 ${cornerErr.map((e) => e.toFixed(2)).join(' / ')}px · 카메라 쪽 ${calib.side > 0 ? '+u' : '-u'}, ${calib.end} · 베이스라인 뒤 ${calib.cov.behind.toFixed(1)}m${calibOk ? '' : '  ✗'}`);
+  // The fake camera loops the file; watch one pass.
+  const loopMs = (strokeTruth.frames / strokeTruth.fps) * 1000;
+  await page.waitForTimeout(Math.max(1000, loopMs - (Date.now() - t0) + 800));
+  const events = await page.evaluate(() => window.__servecall.state.events);
+  const spoken = await page.evaluate(() => window.__servecall.voice.spoken);
+  const callsOk = compareStrokes('스트로크: 가짜 카메라', events, spoken);
+  // the stroke panel: stats, depth bands and the map
+  const want = strokeTruth.strokes;
+  const panel = await page.evaluate(() => ({
+    total: document.querySelector('#sTotal').textContent,
+    inText: document.querySelector('#sIn').textContent,
+    depth: document.querySelector('#sDepth').textContent,
+    rows: [...document.querySelectorAll('#depthHist .hist-row')].map((r) => [r.querySelector('.h-lbl').textContent, r.querySelector('.h-val').textContent]),
+    dots: document.querySelectorAll('#court circle.dot').length,
+    serveStats: document.querySelector('#statTotal').getClientRects().length > 0,
+    strokeStats: document.querySelector('#sTotal').getClientRects().length > 0 && document.querySelector('#depthHist').getClientRects().length > 0,
+    verdict: [document.querySelector('#verdictMain').textContent, document.querySelector('#verdictSub').textContent],
+    stored: JSON.parse(localStorage.getItem('servecall.calls.v1') || '[]'),
+  }));
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'judge-stroke.png') });
+  const ins = want.filter((s) => s.in).length;
+  const count = (label) => Number((panel.rows.find((r) => r[0] === label)?.[1] || 'NaN').split(' ')[0]);
+  const panelOk = panel.total === String(want.length) && panel.inText.startsWith(`${ins} · `) && panel.dots === want.length && !panel.serveStats && panel.strokeStats
+    && count('길게 아웃') === want.filter((s) => !s.in && s.dir === 'long').length
+    && count('옆으로 아웃') === want.filter((s) => !s.in && s.dir === 'wide').length
+    && count('짧음') === want.filter((s) => s.in && s.short).length
+    && panel.rows.length === 7 && panel.verdict[0] !== '대기 중'
+    && panel.stored.length === want.length && panel.stored.every((c) => c.mode === 'stroke' && typeof c.depth !== 'undefined');
+  console.log(`[스트로크: 판정 화면] 오늘 공 ${panel.total} · 인 ${panel.inText} · 평균 깊이 ${panel.depth} · 지도 점 ${panel.dots}개 · 마지막 "${panel.verdict.join(' ')}" · 저장된 기록 ${panel.stored.length}개 (mode ${[...new Set(panel.stored.map((c) => c.mode))].join(',')})`);
+  console.log(`  깊이별: ${panel.rows.map((r) => `${r[0]} ${r[1]}`).join(' / ')}${panelOk ? '' : '  ✗'}`);
+  // A phone held sideways (780×360): every number whole, none cut off.
+  await page.setViewportSize({ width: 780, height: 360 });
+  await page.waitForTimeout(200);
+  const cut = await page.evaluate(() => [...document.querySelectorAll('#judge .stats-col:not([hidden]) dd')]
+    .filter((dd) => dd.getBoundingClientRect().right > dd.closest('.stats-col').getBoundingClientRect().right + 0.5)
+    .map((dd) => dd.textContent));
+  await page.setViewportSize({ width: 900, height: 420 });
+  console.log(`[스트로크: 가로 780×360 판정 화면] ${cut.length ? `잘린 숫자 ${cut.join(', ')}  ✗` : '숫자가 모두 보임'}`);
+
+  // Each mode keeps its own corners and stats, across a reload. (A serve
+  // call kept from before there were modes has no mode: it is a serve.)
+  await page.click('#stopBtn');
+  await page.evaluate((pts) => {
+    localStorage.setItem('servecall.calib.v1', JSON.stringify({ vw: 960, vh: 540, pts, at: Date.now() }));
+    const calls = JSON.parse(localStorage.getItem('servecall.calls.v1') || '[]');
+    calls.unshift({ at: Date.now() - 60000, u: 2, v: 5, in: true, dir: null, gap: -0.5, near: false });
+    localStorage.setItem('servecall.calls.v1', JSON.stringify(calls));
+  }, truth.corners);
+  await page.reload();
+  const r1 = await homeState(page);
+  const strokeTotal = await page.textContent('#sTotal');
+  await page.click('#startCam');
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  const prevStroke = await page.isVisible('#loadPrev');
+  if (prevStroke) await page.click('#loadPrev');
+  const loadedStroke = nearPts(await ptsNow(page), taps, [0, 1, 2, 3], 0.01);
+  // [기록 지우기] clears this mode's stats only
+  await page.click('#calibDone');
+  await page.waitForSelector('#judge:not([hidden])');
+  await page.click('#clearStats');
+  const cleared = await page.textContent('#sTotal');
+  await page.click('#stopBtn');
+  await page.click('#modeSeg [data-mode="serve"]');
+  // (the judging screen is not showing: the attribute says what it will show)
+  const serveStats = await page.evaluate(() => ({ serve: document.querySelector('#statTotal').textContent, strokeShown: !document.querySelector('#sTotal').closest('.stats-col').hasAttribute('hidden') }));
+  await page.click('#startCam');
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  const servePanel = { step: await page.textContent('#stepText'), serveMap: (await drawn(page, '#cornerMap')) && !(await drawn(page, '#cornerMapStroke')) };
+  const prevServe = await page.isVisible('#loadPrev');
+  if (prevServe) await page.click('#loadPrev');
+  const loadedServe = nearPts(await ptsNow(page), truth.corners, [0, 1, 2, 3], 0.01);
+  await page.click('#calibBack');
+  // the other camera end is another spot: no last corners there
+  await page.click('#modeSeg [data-mode="stroke"]');
+  await page.click('#endSeg [data-end="net"]');
+  await page.click('#startCam');
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  const prevNet = await page.isVisible('#loadPrev');
+  await page.click('#calibBack');
+  await page.click('#endSeg [data-end="back"]');
+  await ctx.close();
+  const keepOk = r1.mode === 'stroke' && r1.end === 'back' && r1.strokeGuide && r1.pipe === 'stroke' && strokeTotal === String(want.length)
+    && prevStroke && loadedStroke && cleared === '0' && serveStats.serve === '1' && !serveStats.strokeShown && servePanel.serveMap && servePanel.step !== STROKE_CORNERS[0].label
+    && prevServe && loadedServe && !prevNet;
+  console.log(`[스트로크: 다시 열기] 모드 ${r1.mode} · 카메라 쪽 ${r1.end} · 오늘 공 ${strokeTotal} · 스트로크 [기록 지우기] 뒤 ${cleared}, 서브 통계는 그대로 ${serveStats.serve} (모드 없는 예전 기록) · [지난 위치] 스트로크 ${prevStroke && loadedStroke ? '스트로크 점' : '없음'} · 서브 ${prevServe && loadedServe ? '서브 점' : '없음'} · 네트 쪽 ${prevNet ? '보임' : '숨김'}${keepOk ? '' : '  ✗'}`);
+  if (errors.length) console.log('page errors:', errors);
+  return choices && calibOk && callsOk && panelOk && !cut.length && keepOk && !errors.length;
+}
+
+// The back-court corners by touch, starting at the near baseline corner;
+// [이름 돌리기] round trip; orders the pipeline refuses (said on screen and
+// by voice, kept in the panel until the corners change) and put right with
+// [이름 돌리기]; the camera end that does not match the spot.
+async function runStrokeTouch(browser) {
+  const { ctx, page, errors } = await openPage(browser);
+  await page.click('#modeSeg [data-mode="stroke"]');
+  await page.click('#startCam');
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  const toScreen = await screenMap(page);
+  const T = strokeTruth.corners;
+  const offsets = [[3, -2], [-3, 2], [2, 3], [-2, -3]];
+  // (a phone held sideways: nothing about turning it)
+  const sideways = !(await page.textContent('#stepHint')).includes('세로');
+  const labels = [];
+  for (let i = 0; i < 4; i++) {
+    labels.push(await page.textContent('#stepText'));
+    const [x, y] = toScreen([T[i][0] + offsets[i][0], T[i][1] + offsets[i][1]]);
+    await page.mouse.click(x, y);
+  }
+  const order = nearPts(await ptsNow(page), T, [0, 1, 2, 3], 8);
+  const labelsOk = labels.every((l, i) => l === STROKE_CORNERS[i].label);
+  const buttons = (await page.isVisible('#rotateNames')) && (await page.isHidden('#flipNames'));
+  // [이름 돌리기]: once moves every number one corner on; four times is the start
+  await page.click('#rotateNames');
+  const once = nearPts(await ptsNow(page), T, [1, 2, 3, 0], 8);
+  for (let k = 0; k < 3; k++) await page.click('#rotateNames');
+  const round = nearPts(await ptsNow(page), T, [0, 1, 2, 3], 8);
+  await page.click('#calibDone');
+  await page.waitForSelector('#judge:not([hidden])');
+  const res = await page.evaluate(() => ({ pts: window.__servecall.pipe.calib.points, side: window.__servecall.pipe.calib.side, found: window.__servecall.state.snapResult?.found || [] }));
+  const errs = res.pts.map((p, i) => Math.hypot(p[0] - T[i][0], p[1] - T[i][1]));
+  const touchOk = sideways && order && labelsOk && buttons && once && round && res.found.length === 4 && errs.every((e) => e < 1.5) && res.side === 1;
+  console.log(`\n[스트로크: 터치로 모서리] 안내 순서 ${labelsOk ? '맞음' : '틀림'} · 찍은 순서 ${order ? '맞음' : '틀림'} · [이름 돌리기] 한 번 ${once ? '한 칸' : '이상'}, 네 번 ${round ? '제자리' : '이상'} · 라인 맞춤 ${res.found.join(',')} · 모서리 오차 ${errs.map((e) => e.toFixed(2)).join(' / ')}px${touchOk ? '' : '  ✗'}`);
+
+  // Started at the near service-line corner: no camera sees the court so.
+  await page.click('#recalib');
+  await page.waitForSelector('#calib:not([hidden])');
+  await page.click('#calibReset');
+  for (const i of [3, 0, 1, 2]) {
+    const [x, y] = toScreen(T[i]);
+    await page.mouse.click(x, y);
+  }
+  const spokenBefore = (await page.evaluate(() => window.__servecall.voice.spoken.length));
+  await page.click('#calibDone');
+  await page.waitForTimeout(300);
+  const refused = await page.evaluate(() => ({
+    calib: !document.querySelector('#calib').hidden,
+    hint: document.querySelector('#stepHint').textContent,
+    error: document.querySelector('#stepHint').classList.contains('error'),
+    toast: document.querySelector('#toast').textContent,
+    said: window.__servecall.voice.spoken.map((x) => x.text),
+  }));
+  const refusedOk = refused.calib && refused.error && refused.hint.includes('모서리') && refused.hint.includes('[이름 돌리기]로 번호를 바꾸고') && refused.toast.includes(refused.hint.slice(0, 20)) && refused.said.length > spokenBefore;
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'calib-stroke-refused.png') });
+  await page.click('#rotateNames');
+  const cleared = await page.evaluate(() => !document.querySelector('#stepHint').classList.contains('error'));
+  const fixed = nearPts(await ptsNow(page), T, [0, 1, 2, 3], 3);
+  await page.click('#calibDone');
+  const accepted = await page.waitForSelector('#judge:not([hidden])', { timeout: 3000 }).then(() => true).catch(() => false);
+  console.log(`[스트로크: 다른 모서리부터 찍었을 때] 받지 않음 ${refused.calib && refused.error ? '예' : '아니오'} ("${refused.hint.slice(0, 40)}...", 음성 "${refused.said[refused.said.length - 1]}") · [이름 돌리기] 한 번에 안내 지워짐 ${cleared ? '예' : '아니오'} · 순서 ${fixed ? '맞음' : '틀림'} · [완료] ${accepted ? '받음' : '안 받음'}${refusedOk && cleared && fixed && accepted ? '' : '  ✗'}`);
+
+  // Went round the other way: no numbering is taken. After all four have
+  // been refused, the panel and the voice say to tap again from ①.
+  await page.click('#recalib');
+  await page.waitForSelector('#calib:not([hidden])');
+  await page.click('#calibReset');
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), [T[0], T[3], T[2], T[1]]);
+  const tries = [];
+  for (let k = 0; k < 4; k++) {
+    if (k) await page.click('#rotateNames');
+    await page.click('#calibDone');
+    await page.waitForTimeout(250);
+    tries.push(await page.evaluate(() => ({
+      calib: !document.querySelector('#calib').hidden,
+      hint: document.querySelector('#stepHint').textContent,
+      said: window.__servecall.voice.spoken.at(-1)?.text || '',
+    })));
+  }
+  const restart = (t) => t.hint.includes('번호를 네 가지로 모두 돌려도') && t.hint.includes('[처음부터]');
+  const reversedOk = tries.every((t) => t.calib) && tries.slice(0, 3).every((t) => !restart(t)) && restart(tries[3])
+    && tries[3].said === '모서리를 처음부터 다시 찍어 주세요. 화면에 안내가 있어요';
+  await page.click('#calibReset');
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), T);
+  await page.click('#calibDone');
+  const retapped = await page.waitForSelector('#judge:not([hidden])', { timeout: 3000 }).then(() => true).catch(() => false);
+  console.log(`[스트로크: 반대 방향으로 돌며 찍었을 때] 번호 네 가지 모두 받지 않음 ${tries.every((t) => t.calib) ? '예' : '아니오'} · 네 번째에 처음부터 다시 찍으라는 안내 ${restart(tries[3]) ? '예' : '아니오'} (음성 "${tries[3].said}") · 다시 찍은 뒤 ${retapped ? '받음' : '안 받음'}${reversedOk && retapped ? '' : '  ✗'}`);
+
+  // The camera end chosen does not match the spot: refused, and the end
+  // named as the thing to check once the baseline corners are right (not
+  // simply to switch: taps turned half round would then be taken).
+  await page.click('#stopBtn');
+  await page.click('#endSeg [data-end="net"]');
+  await page.click('#startCam');
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  const endInfo = await page.textContent('#camInfo');
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), T);
+  await page.click('#calibDone');
+  await page.waitForTimeout(300);
+  const endHint = await page.textContent('#stepHint');
+  const endSaid = await page.evaluate(() => window.__servecall.voice.spoken.at(-1)?.text || '');
+  const endOk = (await page.isVisible('#calib')) && endHint.includes("(지금 '네트 쪽')") && endHint.includes('①②를 베이스라인에 바르게 찍었는데도')
+    && endSaid === '모서리 순서나 위치를 확인해 주세요. 화면에 안내가 있어요' && endInfo.includes('카메라: 네트 쪽');
+  await page.click('#calibBack');
+  await page.click('#endSeg [data-end="back"]');
+  await page.click('#startCam');
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), T);
+  await page.click('#calibDone');
+  const endBack = await page.waitForSelector('#judge:not([hidden])', { timeout: 3000 }).then(() => true).catch(() => false);
+  console.log(`[스트로크: 카메라 쪽을 잘못 골랐을 때] 네트 쪽: ${endOk ? '받지 않고 고른 쪽을 알려 줌' : '이상'} · 뒤쪽: ${endBack ? '받음' : '안 받음'}${endOk && endBack ? '' : '  ✗'}`);
+
+  // The near sideline's corners tapped on the doubles line: moved in to the
+  // singles line, and said so.
+  const sc = strokeTruth.camera;
+  const cam = makeCamera({ pos: sc.pos, target: sc.target, W: strokeTruth.W, H: strokeTruth.H, hfov: sc.hfov || 66 });
+  const P = (u, v) => cam.project([u, NET_Y + v, 0]).slice(0, 2);
+  await page.click('#recalib');
+  await page.waitForSelector('#calib:not([hidden])');
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), [P(DOUBLES_HALF, BASELINE), T[1], T[2], P(DOUBLES_HALF, SERVICE_LINE)]);
+  await page.click('#calibDone');
+  await page.waitForSelector('#judge:not([hidden])');
+  const dbl = await page.evaluate(() => ({ toast: document.querySelector('#toast').textContent, pts: window.__servecall.pipe.calib.points }));
+  const dblErr = dbl.pts.map((p, i) => Math.hypot(p[0] - T[i][0], p[1] - T[i][1]));
+  const dblMsg = '가까운 사이드라인 쪽 모서리가 복식 라인에 찍혀 있어 단식 라인으로 옮겼습니다';
+  const dblOk = dbl.toast.includes(dblMsg) && dblErr.every((e) => e < 1.5);
+  // The rarer reports, from made-up snapping results.
+  const msgs = await page.evaluate(() => {
+    const m = window.__servecall.messages.strokeSnap;
+    const all = ['base', 'sideNear', 'sideFar', 'service'];
+    const r = (o) => ({ found: all, snapped: [true, true, true, true], moved: [0, 0, 0, 0], movedSide: false, movedSides: [], onDoubles: [], ...o });
+    return {
+      all: m(r({})),
+      none: m(r({ found: [], snapped: [false, false, false, false] })),
+      onDoubles: m(r({ found: ['base', 'sideNear', 'service'], snapped: [true, false, false, true], onDoubles: ['sideFar'] })),
+      loose: m(r({ snapped: [true, true, false, true] })),
+    };
+  });
+  const msgOk = msgs.all === '라인 4개를 찾아 모서리를 보정했습니다.' && msgs.none.startsWith('라인을 찾지 못해')
+    && msgs.onDoubles.includes('먼 사이드라인을 찾지 못해') && msgs.onDoubles.includes('먼 사이드라인 쪽 점이 복식 라인에 찍힌 것 같은데') && !msgs.onDoubles.includes('두 라인을 찾았지만')
+    && msgs.loose.includes('③ 모서리는 두 라인을 찾았지만') && !msgs.loose.includes('①');
+  await ctx.close();
+  console.log(`[스트로크: 라인 맞춤 안내] 복식 라인 터치: "${dbl.toast.split('\n').find((l) => l.includes('복식')) || '안내 없음'}" · 모서리 오차 ${dblErr.map((e) => e.toFixed(2)).join(' / ')}px · 그 밖의 안내 ${msgOk ? '맞음' : '틀림'}${dblOk && msgOk ? '' : '  ✗'}`);
+  if (!msgOk) console.log(msgs);
+  if (errors.length) console.log('page errors:', errors);
+  return touchOk && refusedOk && cleared && fixed && accepted && reversedOk && retapped && endOk && endBack && dblOk && msgOk && !errors.length;
+}
+
+// The stroke video as a file, at normal speed.
+async function runStrokeFile(browser) {
+  const webm = join(outDir, 'strokes.webm');
+  if (!existsSync(webm)) { console.log('\n[스트로크: 영상 파일] WebM 없음, 건너뜀'); return true; }
+  const { ctx, page, errors } = await openPage(browser);
+  await page.click('#modeSeg [data-mode="stroke"]');
+  await page.setInputFiles('#fileInput', webm);
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), strokeTruth.corners);
+  await page.evaluate(() => new Promise((r) => { const v = document.querySelector('#video'); v.currentTime = 0; v.addEventListener('seeked', r, { once: true }); }));
+  await page.evaluate(() => { document.querySelector('#rateSel').value = '1'; });
+  await page.evaluate(() => window.__servecall.finish());
+  await page.waitForSelector('#judge:not([hidden])');
+  await page.evaluate(() => new Promise((r) => document.querySelector('#video').addEventListener('ended', r, { once: true })));
+  const events = await page.evaluate(() => window.__servecall.state.events);
+  const spoken = await page.evaluate(() => window.__servecall.voice.spoken);
+  await ctx.close();
+  if (errors.length) console.log('page errors:', errors);
+  return compareStrokes('스트로크: 영상 파일 (1배속)', events, spoken) && !errors.length;
+}
+
+// A phone too slow for the full processing size, all through the stroke
+// video: the size is lowered (without a new calibration) but not below what
+// the farthest balls need - every ball still called.
+async function runStrokeSlow(browser) {
+  const webm = join(outDir, 'strokes.webm');
+  if (!existsSync(webm)) { console.log('\n[스트로크: 느린 폰] WebM 없음, 건너뜀'); return true; }
+  const { ctx, page, errors } = await openPage(browser);
+  await page.click('#modeSeg [data-mode="stroke"]');
+  await page.setInputFiles('#fileInput', webm);
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), strokeTruth.corners);
+  await page.evaluate(() => new Promise((r) => { const v = document.querySelector('#video'); v.currentTime = 0; v.addEventListener('seeked', r, { once: true }); }));
+  await page.evaluate(() => { document.querySelector('#rateSel').value = '1'; });
+  await page.evaluate(() => window.__servecall.finish());
+  await page.waitForSelector('#judge:not([hidden])');
+  // every frame takes too long, as far as the app can tell
+  const sizes = await page.evaluate(() => new Promise((resolve) => {
+    const a = window.__servecall, p = a.pipe, got = [];
+    const set = p.setMaxPixels.bind(p), calib = p.setCalibration.bind(p);
+    p.setMaxPixels = (n) => { got.push(n); set(n); };
+    p.setCalibration = (...x) => { got.push('setCalibration'); return calib(...x); };
+    const slow = setInterval(() => { a.state.procMs = 1e6; }, 50);
+    document.querySelector('#video').addEventListener('ended', () => { clearInterval(slow); resolve(got); }, { once: true });
+  }));
+  const events = await page.evaluate(() => window.__servecall.state.events);
+  const spoken = await page.evaluate(() => window.__servecall.voice.spoken);
+  const left = await page.evaluate(() => window.__servecall.pipe.s.maxPixels);
+  await ctx.close();
+  const sizesOk = sizes.length === 2 && sizes[0] === 390000 && sizes[1] === 292500 && left === 292500;
+  console.log(`\n[스트로크: 느린 폰] 분석 크기 ${[520000, ...sizes].join(' → ')}${sizesOk ? '' : '  ✗'}`);
+  if (errors.length) console.log('page errors:', errors);
+  return compareStrokes('스트로크: 느린 폰, 영상 파일 (1배속)', events, spoken) && sizesOk && !errors.length;
+}
+
+// A camera that cannot see past the baseline: warned on screen and by voice,
+// and the judging goes on.
+async function runStrokeCoverage(browser) {
+  const cov = strokeTruth.coverage;
+  if (!cov.webm || !existsSync(join(outDir, cov.webm))) { console.log('\n[스트로크: 화면 범위] WebM 없음, 건너뜀'); return true; }
+  const { ctx, page, errors } = await openPage(browser);
+  await page.click('#modeSeg [data-mode="stroke"]');
+  await page.setInputFiles('#fileInput', join(outDir, cov.webm));
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), cov.corners);
+  await page.evaluate(() => window.__servecall.finish());
+  const judging = await page.waitForSelector('#judge:not([hidden])', { timeout: 3000 }).then(() => true).catch(() => false);
+  await page.waitForTimeout(300);
+  const got = await page.evaluate(() => ({
+    toast: document.querySelector('#toast').textContent,
+    info: document.querySelector('#calibInfo').textContent,
+    said: window.__servecall.voice.spoken.map((x) => x.text),
+    cov: window.__servecall.pipe.calib?.coverage,
+  }));
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'judge-stroke-coverage.png') });
+  await ctx.close();
+  const behind = `베이스라인 뒤 ${cov.behind.toFixed(1)}m까지만 보입니다`;
+  const ok = judging && !!got.cov && !got.cov.ok && got.toast.includes(behind) && got.info.includes(`${cov.behind.toFixed(1)}m까지 보임`) && got.said.some((t) => t.includes('길게 나간 공을 놓칠 수 있어요')) && !errors.length;
+  console.log(`\n[스트로크: 베이스라인 뒤가 안 보이는 카메라] 판정 시작 ${judging ? '예' : '아니오'} · 화면 "${got.toast.split('\n').find((l) => l.includes('베이스라인 뒤')) || got.toast}" · 음성 "${got.said.find((t) => t.includes('베이스라인')) || '없음'}"${ok ? '' : '  ✗'}`);
+  if (errors.length) console.log('page errors:', errors);
+  return ok;
+}
+
+// The stroke spot through a phone held upright (the back court does not fit
+// an upright picture): the corner screen says to turn the phone, and so does
+// the refusal, ahead of the reason the pipeline gives (a field of view of
+// about 40 degrees), with nothing about renumbering.
+async function runStrokePortrait(browser) {
+  const pt = strokeTruth.portrait;
+  if (!pt?.webm || !existsSync(join(outDir, pt.webm))) { console.log('\n[스트로크: 세로 화면] WebM 없음, 건너뜀 (make-video를 다시 실행하세요)'); return true; }
+  const { ctx, page, errors } = await openPage(browser);
+  await page.click('#modeSeg [data-mode="stroke"]');
+  await page.setInputFiles('#fileInput', join(outDir, pt.webm));
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  const first = await page.evaluate(() => ({ hint: document.querySelector('#stepHint').textContent, toast: document.querySelector('#toast').textContent }));
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), pt.corners);
+  await page.evaluate(() => window.__servecall.finish());
+  await page.waitForTimeout(300);
+  const got = await page.evaluate(() => ({
+    calib: !document.querySelector('#calib').hidden,
+    hint: document.querySelector('#stepHint').textContent,
+    toast: document.querySelector('#toast').textContent,
+    said: window.__servecall.voice.spoken.at(-1)?.text || '',
+  }));
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'calib-stroke-portrait.png') });
+  await ctx.close();
+  const upright = '세로로 찍은 영상입니다';
+  const ok = first.hint.startsWith(upright) && first.toast.includes(upright) && got.calib && got.hint.startsWith(upright) && got.hint.includes('화각')
+    && !got.hint.includes('[이름 돌리기]') && got.toast.split(upright).length === 2 && got.said === '폰을 가로로 돌려 주세요. 화면에 안내가 있어요' && !errors.length;
+  console.log(`\n[스트로크: 세로 화면] 모서리 화면 "${first.hint.slice(0, 34)}..." · [완료] ${got.calib ? '받지 않음' : '받음'} ("${got.hint.slice(0, 34)}...") · 음성 "${got.said}"${ok ? '' : '  ✗'}`);
   if (errors.length) console.log('page errors:', errors);
   return ok;
 }
@@ -291,16 +949,40 @@ const browser = await chromium.launch({
     '--autoplay-policy=no-user-gesture-required',
   ],
 });
-let ok = false;
+// Stroke mode: a second browser, its fake camera showing the stroke video.
+const strokeBrowser = await chromium.launch({
+  args: [
+    '--use-fake-ui-for-media-stream',
+    '--use-fake-device-for-media-stream',
+    `--use-file-for-fake-video-capture=${join(outDir, 'strokes.y4m')}`,
+    '--autoplay-policy=no-user-gesture-required',
+  ],
+});
+const RUNS = [
+  ['shell', () => checkShell()],
+  ['serve-camera', () => runCamera(browser)],
+  ['serve-touch', () => runTouchCalibration(browser)],
+  ['serve-order', () => runWrongOrder(browser)],
+  ['serve-file', () => runFile(browser)],
+  ['stroke-camera', () => runStrokeCamera(strokeBrowser)],
+  ['stroke-touch', () => runStrokeTouch(strokeBrowser)],
+  ['stroke-file', () => runStrokeFile(browser)],
+  ['stroke-slow', () => runStrokeSlow(browser)],
+  ['stroke-coverage', () => runStrokeCoverage(browser)],
+  ['stroke-portrait', () => runStrokePortrait(browser)],
+  ['offline', () => runOffline(browser, server)],
+  ['offline-update', () => runUpdate(browser)],
+  ['offline-boot', () => runBootError(browser)],
+];
+let ok = true;
 try {
-  const a = await runCamera(browser);
-  const t = await runTouchCalibration(browser);
-  const w = await runWrongOrder(browser);
-  const b = await runFile(browser);
-  const o = await runOffline(browser, server);
-  ok = a && t && w && b && o;
+  for (const [name, run] of RUNS) if (!only || name.includes(only)) ok = (await run()) && ok;
+} catch (err) {
+  ok = false;
+  console.error(err);
 } finally {
   await browser.close();
+  await strokeBrowser.close();
   server.close();
 }
 console.log(ok ? '\nE2E PASSED' : '\nE2E FAILED');
