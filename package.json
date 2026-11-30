@@ -6,6 +6,7 @@
   "description": "Serve in/out caller for solo tennis practice (browser, phone camera)",
   "scripts": {
     "test": "node test/unit.js && node test/events.js && node test/snap-check.js && node test/scenarios.js && node test/accuracy.js --quick",
+    "test:stroke": "node test/stroke-unit.js",
     "accuracy": "node test/accuracy.js",
     "video": "node test/make-video.js",
     "e2e": "node test/e2e.js",

@@ -57,8 +57,13 @@ export function contactMark(u, v, v1, v2, tauC = CONTACT_TIME, n = 24) {
   return out;
 }
 
-// Mark for a bounce whose velocities are unknown: a typical serve travelling
-// straight away from the net.
-export function nominalMark(u, v) {
-  return contactMark(u, v, [0, 28, -6.5], [0, 18, 4.9]);
+// Velocities (u, v, zUp, m/s) just before and after the bounce of a typical
+// serve travelling straight away from the net.
+export const NOMINAL_SERVE = Object.freeze({ v1: Object.freeze([0, 28, -6.5]), v2: Object.freeze([0, 18, 4.9]) });
+
+// Mark for a bounce whose velocities are unknown: a typical ball of the
+// practice mode (`nominal`, a serve unless given) travelling straight away
+// from the net.
+export function nominalMark(u, v, nominal = NOMINAL_SERVE) {
+  return contactMark(u, v, nominal.v1, nominal.v2);
 }
