@@ -805,6 +805,13 @@ export class Pipeline {
     this.lastEventT = Math.max(this.lastEventT, tEvent);
   }
 
+  // Takes a lost ball off the list. (Two readings of one frame can name the
+  // same lost ball; the second must not take another ball off instead.)
+  _dropLoss(L) {
+    const i = this.losses.indexOf(L);
+    if (i >= 0) this.losses.splice(i, 1);
+  }
+
   // A lost ball (list entry with its track) that track tr can be: tr was
   // first seen after the loss, soon enough (within `within` seconds), close
   // to where the lost ball would be by then. The nearest one wins.
@@ -934,7 +941,7 @@ export class Pipeline {
       called.push(x);
       events.push(x.e);
       this._report(x.e.t, x.tr, [x.e.x, x.e.y]);
-      if (x.lost) this.losses.splice(this.losses.indexOf(x.lost), 1);
+      if (x.lost) this._dropLoss(x.lost);
     }
     // Balls that were followed but cannot be judged ("놓쳤어요"), once each.
     const flag = (tEvent, why, tr, also = null) => {
@@ -944,7 +951,7 @@ export class Pipeline {
     };
     for (const u of unjudged) {
       if (this._claimed(u.tr)) continue;
-      if (u.lost) this.losses.splice(this.losses.indexOf(u.lost), 1);
+      if (u.lost) this._dropLoss(u.lost);
       flag(u.t, 'bounce', u.tr);
     }
     // A ball whose track ended without a bounce: remember it for a moment
@@ -964,9 +971,9 @@ export class Pipeline {
     // (Dropped once that ball has been reported, or taken up again by a new
     // track, which then speaks for it.)
     for (const L of [...this.losses]) {
-      if (this._claimed(L.tr) || L.tr.child) { this.losses.splice(this.losses.indexOf(L), 1); continue; }
+      if (this._claimed(L.tr) || L.tr.child) { this._dropLoss(L); continue; }
       if (t >= L.due && (t >= L.t + U.wait || !this.tracker.busy(L.t + 0.5))) {
-        this.losses.splice(this.losses.indexOf(L), 1);
+        this._dropLoss(L);
         flag(L.t, L.why || 'lost', L.tr, L.also);
       }
     }
