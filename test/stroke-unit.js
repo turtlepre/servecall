@@ -19,7 +19,9 @@ import {
 import { CORNERS, GUIDE_LINES, NEAR_BAND, BOX_W, BOX_L, CONTACT_RADIUS, judgeMark, phrase, label, rectSignedDistance } from '../src/court.js';
 import { contactMark, nominalMark, NOMINAL_SERVE } from '../src/bounce.js';
 import { applyH, homography } from '../src/geometry.js';
-import { makeCamera, aimServe, ballAt, rng, boxToWorld, NET_Y, BALL_R } from './sim.js';
+import { arcBack, arcBackSpin } from '../src/refine.js';
+import { Detector } from '../src/detector.js';
+import { makeCamera, aimServe, aimStroke, ballAt, rng, boxToWorld, NET_Y, BALL_R } from './sim.js';
 import { makeServes } from './accuracy.js';
 
 let failed = 0, passed = 0;
@@ -129,7 +131,7 @@ const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
     const rect = (r) => r.uMin < r.uMax && r.vMin < r.vMax;
     check(`${key}: zones`, rect(m.zone) && rect(m.viewZone) && rect(m.roi) && rect(m.plausible) && m.roi.height > 0);
     check(`${key}: functions`, ['judge', 'phrase', 'label', 'resolveCorners'].every((f) => typeof m[f] === 'function'));
-    const U = ['minSamples', 'speedFactor', 'pastNet', 'advance', 'bornCeiling', 'pastCeiling', 'delay', 'wait', 'overdue', 'sameBall', 'hopping', 'rejoin', 'arcSpan', 'arcMin', 'second', 'flatAge'];
+    const U = ['minSamples', 'speedFactor', 'pastNet', 'advance', 'bornCeiling', 'pastCeiling', 'delay', 'wait', 'overdue', 'sameBall', 'hopping', 'rejoin', 'arcSpan', 'arcMin', 'arcFrom', 'second', 'flatAge'];
     check(`${key}: timers`, U.every((k) => Number.isFinite(m.unsure[k])), JSON.stringify(m.unsure));
     check(`${key}: frozen`, Object.isFrozen(m) && Object.isFrozen(m.unsure) && Object.isFrozen(m.corners) && Object.isFrozen(m.corners[0].uv) && Object.isFrozen(m.zone));
   }
@@ -139,7 +141,8 @@ const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
   check('serve guide lines are court.js GUIDE_LINES', same(s.guideLines, GUIDE_LINES) && s.depthMarks.length === 0);
   check('serve edge names', same(s.edgeNames, ['네트', '사이드라인', '서비스라인', '센터라인']));
   check('serve zone is the box', same(s.zone, { uMin: 0, uMax: BOX_W, vMin: 0, vMax: BOX_L }) && s.nearBand === NEAR_BAND);
-  check('serve timers unchanged', same(s.unsure, { minSamples: 5, speedFactor: 1.0, pastNet: 0.5, advance: 1.0, bornCeiling: 4.5, pastCeiling: 4.5, delay: 0.25, wait: 1.0, overdue: 0.8, sameBall: 1.5, hopping: 6.0, rejoin: 0.35, arcSpan: 0.45, arcMin: 0.12, second: 2.0, flatAge: 1.4 }));
+  // (arcFrom: the first-bounce proof's line, which was pastNet for serves)
+  check('serve timers unchanged', same(s.unsure, { minSamples: 5, speedFactor: 1.0, pastNet: 0.5, advance: 1.0, bornCeiling: 4.5, pastCeiling: 4.5, delay: 0.25, wait: 1.0, overdue: 0.8, sameBall: 1.5, hopping: 6.0, rejoin: 0.35, arcSpan: 0.45, arcMin: 0.12, arcFrom: 0.5, second: 2.0, flatAge: 1.4 }) && s.unsure.arcFrom === s.unsure.pastNet);
   check('serve engine values unchanged', same(s.roi, { uMin: -2.5, uMax: BOX_W + 2.5, vMin: -3.5, vMax: BOX_L + 5.6, height: 2.4 })
     && same(s.plausible, { uMin: -5, uMax: BOX_W + 5, vMin: -0.3, vMax: BOX_L + 6 })
     && s.tracker.refractory === 1.2 && s.detector.maxCands === 12 && same(s.bounce, { v1: [0, 28, -6.5], v2: [0, 18, 4.9] }));
@@ -153,7 +156,7 @@ const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
     if (!same(a, b) || s.phrase(a) !== phrase(b) || !same(s.label(a), label(b))) agree = false;
   }
   check('serve judge, phrase and label are court.js', agree);
-  // stroke: the starting values of the spec
+  // stroke: the values of the spec, as tuned in simulation
   const t = MODES.stroke;
   check('stroke corners', same(t.corners.map((c) => [c.key, c.label, c.uv]), [
     ['baseNear', '베이스라인 · 가까운 사이드라인', [4.115, 11.885]],
@@ -166,8 +169,11 @@ const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
   check('stroke depth marks 1, 2 and 3 m past the baseline', t.depthMarks.length > 0 && same([...new Set(t.depthMarks.map((m) => +(m[0][1] - BASELINE).toFixed(3)))].sort(), [1, 2, 3]));
   check('stroke engine values', same(t.roi, { uMin: -6.1, uMax: 6.1, vMin: -2.5, vMax: 15.9, height: 4.0 })
     && same(t.plausible, { uMin: -6.5, uMax: 6.5, vMin: -0.3, vMax: 16.0 })
-    && t.tracker.refractory === 0.7 && t.detector.maxCands === 20);
-  check('stroke timers', same(t.unsure, { minSamples: 5, speedFactor: 1.0, pastNet: 0.5, advance: 1.0, bornCeiling: 9.0, pastCeiling: 4.5, delay: 0.25, wait: 1.0, overdue: 1.9, sameBall: 0.7, hopping: 3.0, rejoin: 0.35, arcSpan: 0.6, arcMin: 0.12, second: 0.9, flatAge: 1.4 }));
+    && same(t.tracker, { refractory: 0.7, keep: 0.9 }) && same(t.detector, { maxCands: 20, shakeRadius: 2, pace: 30 })
+    && same(t.flags, { perBall: true, arcSpin: true, sizeInFrame: true }) && same(MODES.serve.flags, {}));
+  // (tuned in simulation, stage E2: flatAge 1.4 -> 2.5 s, as a stroke is followed from the racket;
+  // arcFrom -2 m: a groundstroke's arc must begin 2 m before the net, see modes.js)
+  check('stroke timers', same(t.unsure, { minSamples: 5, speedFactor: 1.0, pastNet: 0.5, advance: 1.0, bornCeiling: 9.0, pastCeiling: 4.5, delay: 0.25, wait: 1.0, overdue: 1.9, sameBall: 0.7, hopping: 3.0, rejoin: 0.35, arcSpan: 0.6, arcMin: 0.12, arcFrom: -2.0, second: 0.9, flatAge: 2.5 }));
 }
 
 // --- stroke judgement
@@ -670,17 +676,20 @@ for (const [spot, mirror, fps] of [['FENCE30', 1, 30], ['FENCE30', -1, 60], ['FE
       pipe.pendingLost = { t: tg - 5, due: tg + 100 }; // stand-ins: must survive untouched
       pipe.lostHigh = { t: tg - 6 };
       pipe.lastEventT = tg - 7;
-      before = { id: tr && tr.id, count: tr && tr.count, roi: { ...pipe.calib.roi }, maxArea: pipe.detector.maxArea, pending: pipe.pendingLost, lostHigh: pipe.lostHigh, last: pipe.lastEventT, calib: pipe.calib };
+      const balls = { losses: pipe.losses, highs: pipe.highs, holds: pipe.holds, recent: pipe.recent, live: pipe.live };
+      before = { id: tr && tr.id, count: tr && tr.count, roi: { ...pipe.calib.roi }, maxArea: pipe.detector.maxArea, pending: pipe.pendingLost, lostHigh: pipe.lostHigh, last: pipe.lastEventT, calib: pipe.calib, balls };
       pipe.setMaxPixels(300000);
       const tr2 = pipe.tracker.tracks.find((x) => x.id === before.id);
-      after = { count: tr2 && tr2.count, roi: pipe.calib.roi, maxArea: pipe.detector.maxArea, pending: pipe.pendingLost, lostHigh: pipe.lostHigh, last: pipe.lastEventT, calib: pipe.calib };
+      after = { count: tr2 && tr2.count, roi: pipe.calib.roi, maxArea: pipe.detector.maxArea, pending: pipe.pendingLost, lostHigh: pipe.lostHigh, last: pipe.lastEventT, calib: pipe.calib,
+        balls: { losses: pipe.losses, highs: pipe.highs, holds: pipe.holds, recent: pipe.recent, live: pipe.live } };
       pipe.pendingLost = null;
       pipe.lostHigh = null;
       pipe.lastEventT = -Infinity;
     },
   });
   const b = before, a = after;
-  check('setMaxPixels keeps the track and the report state', b && b.id && a.count === b.count && a.pending === b.pending && a.lostHigh === b.lostHigh && a.last === b.last && a.calib === b.calib,
+  check('setMaxPixels keeps the track and the report state', b && b.id && a.count === b.count && a.pending === b.pending && a.lostHigh === b.lostHigh && a.last === b.last && a.calib === b.calib
+    && Object.keys(b.balls).every((k) => a.balls[k] === b.balls[k]),
     JSON.stringify({ b: b && { id: b.id, count: b.count }, a: a && { count: a.count } }));
   check('setMaxPixels rescales the region only', a && a.roi.scale < b.roi.scale && a.roi.x === b.roi.x && a.roi.y === b.roi.y && a.roi.w === b.roi.w && a.roi.h === b.roi.h && a.roi.outW * a.roi.outH <= 300000 * 1.01 && a.maxArea < b.maxArea,
     JSON.stringify({ b: b && b.roi, a: a && a.roi }));
@@ -750,10 +759,17 @@ for (const [spot, mirror, fps] of [['FENCE30', 1, 30], ['FENCE30', -1, 60], ['FE
   pipe.pendingLost = { t: 1, due: 2 };
   pipe.lostHigh = { t: 1 };
   pipe.lastEventT = 1;
+  // at 60 frames a second the detector compares frames two apart
+  const roi60 = pipe.calib.roi;
+  for (let i = 0; i < 8; i++) pipe.process(2 + i / 60, new Uint8ClampedArray(roi60.outW * roi60.outH * 4), roi60.outW, roi60.outH, { trusted: true });
+  check('stroke mode at 60 fps compares frames 1/30 s apart', pipe.detector.stride === 2 && pipe.tracker.o.keep === 0.9, `stride ${pipe.detector.stride}`);
+  Object.assign(pipe, { losses: [{ t: 1 }], highs: [{ t: 1 }], holds: [{ until: 9 }], recent: [{}], live: new Set([{}]) }); // stand-ins
   const m = pipe.setMode('serve');
   check('setMode clears the calibration and every ball', m === MODES.serve && pipe.mode === MODES.serve && pipe.calib === null && pipe.tracker.tracks.length === 0
-    && pipe.pendingLost === null && pipe.lostHigh === null && pipe.lastEventT === -Infinity);
+    && pipe.pendingLost === null && pipe.lostHigh === null && pipe.lastEventT === -Infinity
+    && pipe.losses.length === 0 && pipe.highs.length === 0 && pipe.holds.length === 0 && pipe.recent.length === 0 && pipe.live.size === 0);
   check('setMode applies the detector and tracker values', pipe.detector.maxCands === 12 && pipe.tracker.o.refractory === 1.2);
+  check('... and puts back what stroke mode changed', pipe.detector.stride === 1 && pipe.detector.shakeRadius === 2 && pipe.tracker.o.keep === 0.6);
   check('nothing is processed without a calibration', pipe.process(2, null, 10, 10, { trusted: true }).events.length === 0);
   pipe.setMode('stroke');
   check('back to stroke', pipe.mode.key === 'stroke' && pipe.detector.maxCands === 20 && pipe.tracker.o.refractory === 0.7);
@@ -785,6 +801,132 @@ for (const [spot, mirror, fps] of [['FENCE30', 1, 30], ['FENCE30', -1, 60], ['FE
     slot = end;
   }
   check('serve calls carry mode "serve" and today\'s call fields', events.length === 4 && events.every((e) => e.type === 'bounce' && e.mode === 'serve' && same(Object.keys(e.call).sort(), ['dir', 'gap', 'in', 'near', 'u', 'v'])), `${events.length} events`);
+}
+
+// --- the first-bounce proof with the spin fitted (refine.js arcBackSpin):
+// balls landing near the camera's sideline fly almost straight at a low
+// corner camera, and arcBack, allowing any spin, cannot prove they came over
+// the net; with the spin fitted the arc is pinned down. Their second bounces
+// are never proved.
+{
+  const cam = camera('FENCE16');
+  const pipe = new Pipeline({ mode: 'stroke' });
+  pipe.setCalibration(tapsFor(cam, 1), W, H);
+  const C = pipe.calib.cam, rn = rng(5);
+  let oldProved = 0, proved = 0, second = 0, bracket = 0;
+  const cases = [[5.3, 6.5, 25, 17], [4.4, 5.7, 29, 13], [5.5, 6.3, 23, 11], [4.3, 7.2, 27, 23]];
+  for (const [X, v, speed, spin] of cases) {
+    const s = aimStroke({ start: [0.8, -0.6, 0.9], X, Y: NET_Y + v, speed, spin, e: 0.78, mu: 0.65 });
+    const c = s.contact, B = [c.X, c.Y - NET_Y, c.zVertex];
+    const pts = (t0, t1) => {
+      const out = [];
+      for (let t = t0; t < t1 - 1e-6; t += 1 / 30) { const q = cam.project(ballAt(s, t)); out.push({ t, x: q[0] + rn.gauss() * 0.3, y: q[1] + rn.gauss() * 0.3 }); }
+      return out;
+    };
+    const p1 = pts(c.t - 0.6, c.t);
+    const a = arcBack(C, B, c.t, p1), b = arcBackSpin(C, B, c.t, p1);
+    if (a && B[1] - a.near < 0.5) oldProved++;
+    if (b && B[1] - b.near < 0.5 && b.rms < 1) proved++;
+    const b2 = s.bounces[1], B2 = [b2.X, b2.Y - NET_Y, BALL_R];
+    const sp = arcBackSpin(C, B2, b2.t, pts(Math.max(c.t + 0.01, b2.t - 0.6), b2.t));
+    if (sp && B2[1] - sp.near < 0.5) second++;
+    if (sp && sp.near <= B2[1] - B[1] + 0.05 && sp.far >= B2[1] - B[1] - 0.05) bracket++;
+  }
+  check('arcBackSpin proves camera-side first bounces arcBack cannot', proved === cases.length && oldProved < cases.length, `spin fit ${proved}, arcBack ${oldProved} of ${cases.length}`);
+  check('arcBackSpin never proves a second bounce, and brackets its arc', second === 0 && bracket === cases.length, `proved ${second}, bracketed ${bracket}`);
+  check('stroke mode uses it; serve does not', MODES.stroke.flags.arcSpin === true && !MODES.serve.flags.arcSpin);
+}
+
+// --- ball-size limits from the part of the watched volume in the picture
+// (the volume's corners can lie beside the camera, outside the frame)
+{
+  for (const [spot, lo, hi] of [['FENCE30', 12, 21], ['NETSIDE30', 12, 30], ['SIDEBASE30', 12, 30]]) {
+    const pipe = new Pipeline({ mode: 'stroke' });
+    pipe.setCalibration(tapsFor(camera(spot), 1), W, H, { cameraEnd: endOf(spot) });
+    check(`ball size limits, ${spot}`, pipe.calib.dMax >= lo && pipe.calib.dMax <= hi && pipe.calib.dMin > 2 && pipe.calib.dMin < 4, `dMin ${pipe.calib.dMin.toFixed(1)} dMax ${pipe.calib.dMax.toFixed(1)}`);
+  }
+}
+
+// --- a new processing size keeps the detector's remembered frames: a moving
+// ball is found on the very first frame at the new size, and nothing that
+// stands still appears
+{
+  const frame = (w, h, cx, cy, r) => {
+    const px = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4, inBall = (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r;
+      const line = x % 37 < 2; // white lines, which a resampled memory blurs
+      px[i] = inBall ? 214 : line ? 236 : 48; px[i + 1] = inBall ? 228 : line ? 238 : 95; px[i + 2] = inBall ? 72 : line ? 240 : 140; px[i + 3] = 255;
+    }
+    return px;
+  };
+  const run = (rescale) => {
+    const d = new Detector();
+    d.configure({ maxArea: 400, maxSpan: 40 });
+    const W0 = 200, H0 = 120, W1 = 160, H1 = 96, k = W1 / W0;
+    for (let i = 0; i < 3; i++) d.process(frame(W0, H0, 40 + 12 * i, 60, 3), W0, H0);
+    if (rescale) d.rescale(W1, H1);
+    return d.process(frame(W1, H1, (40 + 36) * k, 60 * k, 3 * k), W1, H1);
+  };
+  const kept = run(true), lost = run(false);
+  check('Detector.rescale: the ball is found at once at the new size', kept.length === 1 && Math.abs(kept[0].x - 76 * 0.8) < 1 && lost.length === 0, JSON.stringify({ kept, lost: lost.length }));
+  const pipe = new Pipeline({ mode: 'stroke' });
+  pipe.setCalibration(tapsFor(camera('FENCE30'), 1), W, H);
+  const roi = pipe.calib.roi;
+  for (let i = 0; i < 3; i++) pipe.process(i / 30, new Uint8ClampedArray(roi.outW * roi.outH * 4), roi.outW, roi.outH, { trusted: true });
+  pipe.setMaxPixels(300000);
+  check('setMaxPixels resamples the detector memory', pipe.detector.frames === 3 && pipe.detector.w === pipe.calib.roi.outW && pipe.detector.h === pipe.calib.roi.outH);
+}
+
+// --- several balls in play: the next ball is in flight when one is reported
+// (serve rules would take it for the reported ball and stay silent when its
+// bounce cannot be judged)
+{
+  const set = makeStrokes(10, 21);
+  const hidden = (i) => i % 2 === 1;
+  const lands = set.map((s, i) => 0.5 + i * 1.0 + s.traj.contact.t);
+  const tallyHidden = (settings) => {
+    const res = runStrokes({ strokes: set, gap: 1.0, settings, hide: (i, tl, s) => hidden(i) && Math.abs(tl - s.traj.contact.t) < 0.05 });
+    const o = { unsure: 0, wrong: 0, called: 0 };
+    set.forEach((s, i) => {
+      const mine = res.events.filter((e) => Math.abs(e.t - lands[i]) < 0.2);
+      if (hidden(i)) { if (mine.some((e) => e.type === 'unsure')) o.unsure++; if (mine.some((e) => e.type === 'bounce')) o.wrong++; } else if (res.calls[i]) o.called++;
+    });
+    return o;
+  };
+  const o = tallyHidden({});
+  const one = tallyHidden({ mode: { ...MODES.stroke, flags: { ...MODES.stroke.flags, perBall: false } } });
+  check('a ball every second: each hidden bounce is announced, each visible one called', o.unsure === 5 && o.wrong === 0 && o.called === 5, `"not judged" ${o.unsure}/5, called anyway ${o.wrong}, visible called ${o.called}/5`);
+  check('... which the one-ball rules of serve practice miss', one.unsure + one.called < 10 && one.wrong === 0, JSON.stringify(one));
+}
+
+// --- a ball dropping just behind the net (a mishit) whose first bounce goes
+// unseen (it came down from above the picture, or frames were lost), and a
+// high hop after it: the hop's landing is not a first bounce and must never
+// be called; the ball is announced as not judged. Serve's proof line (0.5 m
+// past the net) called a third of these hops; unsure.arcFrom (2 m before
+// the net) calls none. (A first bounce that was seen is not affected: a
+// groundstroke's arc meets the ground about 14 m before the net.)
+{
+  const r = rng(31), balls = [];
+  for (let g = 0; balls.length < 24 && g < 2000; g++) {
+    const s = aimStroke({
+      start: [r.range(-2, 3), r.range(-1, 0), r.range(0.8, 1.1)], X: r.range(-3.5, 3.8), Y: NET_Y + r.range(0.45, 1.0),
+      elevation: r.range(60, 72), spin: r.range(-6, 6), e: r.range(0.78, 0.86), mu: 0.65, tauC: 0.0045, tMax: 5,
+    });
+    if (s && s.bounces[1] && s.bounces[1].Y - NET_Y >= 3 && s.bounces[1].Y - NET_Y <= 11.5) balls.push({ traj: s });
+  }
+  const unseen = (i, tl, s) => tl < s.traj.contact.t + 0.1;
+  const old = { ...MODES.stroke, unsure: { ...MODES.stroke.unsure, arcFrom: MODES.stroke.unsure.pastNet } };
+  for (const [spot, fps] of [['FENCE25', 60], ['FENCE16', 30]]) {
+    const count = (mode) => {
+      const ev = runStrokes({ spot, fps, strokes: balls, gap: 4, settings: { mode }, hide: unseen }).events;
+      return { calls: ev.filter((e) => e.type === 'bounce').length, unsure: ev.filter((e) => e.type === 'unsure').length };
+    };
+    const now = count(MODES.stroke), before = count(old);
+    check(`hop after an unseen bounce just behind the net never called, ${spot} ${fps} fps`, balls.length === 24 && now.calls === 0 && now.unsure === balls.length && before.calls > 0,
+      `calls ${now.calls}, "not judged" ${now.unsure} of ${balls.length}; with the line 0.5 m past the net: calls ${before.calls}`);
+  }
 }
 
 console.log(`${passed} passed, ${failed} failed`);

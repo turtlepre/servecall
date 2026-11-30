@@ -6,12 +6,12 @@
 // tell one ball from the next, the judgement itself) comes from the mode
 // profile (modes.js). Court coordinates are the active mode's.
 
-import { homography, invert3, applyH, cameraFromHomography, isConvexQuad } from './geometry.js';
+import { homography, invert3, applyH, cameraFromHomography, isConvexQuad, solve } from './geometry.js';
 import { BALL_R } from './court.js';
 import { bounceParams, contactMark, nominalMark, VERTEX_HEIGHT_DEFAULT } from './bounce.js';
 import { Detector } from './detector.js';
 import { Tracker, TRACKER_DEFAULTS } from './tracker.js';
-import { refineBounceBest, arcBack } from './refine.js';
+import { refineBounceBest, arcBack, arcBackSpin } from './refine.js';
 import { FrameClock } from './timing.js';
 import { getMode } from './modes.js';
 
@@ -95,6 +95,25 @@ function mergeNear(cands) {
   return out;
 }
 
+// px: an arc fitted with its spin (arcBackSpin) is used only when it fits
+// the samples this closely, or as closely as their own jitter allows (see
+// jitterOf); worse means the window holds something else (a racket, another
+// bounce, a ball picked up wrongly).
+const SPIN_FIT_RMS = 2.0;
+
+// Pixel jitter of a run of samples, per axis: the spread of their third
+// differences, which a flight's steady bending in the picture cancels
+// (median based, so a kink in the run does not count).
+function jitterOf(pts) {
+  const d = [];
+  for (let i = 3; i < pts.length; i++) {
+    for (const k of ['x', 'y']) d.push(Math.abs(pts[i][k] - 3 * pts[i - 1][k] + 3 * pts[i - 2][k] - pts[i - 3][k]));
+  }
+  if (d.length < 4) return 0;
+  d.sort((a, b) => a - b);
+  return 1.4826 * d[d.length >> 1] / Math.sqrt(20);
+}
+
 export const DEFAULT_SETTINGS = {
   threshold: 30, // detector sensitivity (lower = more sensitive)
   maxPixels: 520000, // region larger than this is downscaled before processing
@@ -116,10 +135,12 @@ export class Pipeline {
     this._applyMode();
   }
 
-  // Detector and tracker settings that belong to the practice mode.
+  // Detector and tracker settings that belong to the practice mode. (What
+  // one mode sets and the other leaves alone goes back to its default, so
+  // that serve practice after groundstrokes is serve practice as ever.)
   _applyMode() {
-    this.detector.configure(this.mode.detector);
-    this.tracker.configure(this.mode.tracker);
+    this.detector.configure({ shakeRadius: 2, stride: 1, ...this.mode.detector });
+    this.tracker.configure({ keep: TRACKER_DEFAULTS.keep, ...this.mode.tracker });
   }
 
   // Switches the practice mode. The corners mean other lines in the other
@@ -148,6 +169,17 @@ export class Pipeline {
     this.lostHigh = null;
     this.lastEventT = -Infinity;
     this.lastT = undefined;
+    this._forgetBalls();
+  }
+
+  // Per-ball bookkeeping (mode.flags.perBall, see _perBall): balls lost a
+  // moment ago, balls lost while still high, and the spots of recent calls.
+  _forgetBalls() {
+    this.losses = [];
+    this.highs = [];
+    this.holds = [];
+    this.recent = []; // tracks that ended within the last second
+    this.live = new Set(); // the tracks of the previous frame
   }
 
   // Is a ball seen at this image point certainly on the receiver's side of
@@ -271,12 +303,15 @@ export class Pipeline {
     const f = cam.f;
     // Expected ball diameter (px) over the watched volume.
     let dMin = Infinity, dMax = 0;
-    for (const p of roi.corners3d) {
-      const q = cam.project(p[0], p[1], p[2]);
-      if (!q) continue;
-      const d = f * 2 * BALL_R / q[2];
-      dMin = Math.min(dMin, d);
-      dMax = Math.max(dMax, d);
+    if (mode.flags.sizeInFrame) [dMin, dMax] = this._ballSizes(cam, frameW, frameH);
+    else {
+      for (const p of roi.corners3d) {
+        const q = cam.project(p[0], p[1], p[2]);
+        if (!q) continue;
+        const d = f * 2 * BALL_R / q[2];
+        dMin = Math.min(dMin, d);
+        dMax = Math.max(dMax, d);
+      }
     }
     if (!Number.isFinite(dMin)) { dMin = 2; dMax = 12; }
     // Sign of the inverse mapping's denominator for points on the court;
@@ -290,6 +325,7 @@ export class Pipeline {
     this.pendingLost = null;
     this.lostHigh = null;
     this.lastEventT = -Infinity;
+    this._forgetBalls();
     this._sizeLimits();
     this.detector.reset();
     // Image-speed thresholds scale with the focal length (px per radian).
@@ -313,6 +349,32 @@ export class Pipeline {
     return this.calib;
   }
 
+  // Smallest and largest ball (diameter, px) the picture can show within the
+  // watched volume (mode.roi): its points on a half-metre grid that are in
+  // the frame and at least 3 m in front of the camera. (The corners of the
+  // volume alone can lie beside the camera, outside the picture, where a
+  // ball would look enormous: from a back-fence corner the volume reaches to
+  // within 4 m of the camera.)
+  _ballSizes(cam, W, Hh) {
+    const m = this.mode.roi;
+    let dMin = Infinity, dMax = 0;
+    const nu = Math.ceil((m.uMax - m.uMin) / 0.5), nv = Math.ceil((m.vMax - m.vMin) / 0.5), nz = Math.ceil(m.height / 0.5);
+    for (let i = 0; i <= nu; i++) {
+      const u = m.uMin + (m.uMax - m.uMin) * i / nu;
+      for (let j = 0; j <= nv; j++) {
+        const v = m.vMin + (m.vMax - m.vMin) * j / nv;
+        for (let k = 0; k <= nz; k++) {
+          const q = cam.project(u, v, m.height * k / nz);
+          if (!q || q[2] < 3 || q[0] < 0 || q[0] > W || q[1] < 0 || q[1] > Hh) continue;
+          const d = cam.f * 2 * BALL_R / q[2];
+          if (d < dMin) dMin = d;
+          if (d > dMax) dMax = d;
+        }
+      }
+    }
+    return [dMin, dMax];
+  }
+
   // The detector's ball-size limits, in processed pixels: from the largest
   // ball the watched volume can show and the processing scale.
   _sizeLimits() {
@@ -331,14 +393,14 @@ export class Pipeline {
   // a ball lost a moment ago, the last report), because during groundstroke
   // practice there is always a ball in play. Only the region's scale and the
   // ball-size limits change; the region itself and the court stay where they
-  // are. (The detector restarts its frame history at the new size, which
-  // costs it two frames.)
+  // are, and the detector's remembered frames are resampled to the new size.
   setMaxPixels(n) {
     this.s.maxPixels = n;
     const c = this.calib;
     if (!c) return;
     c.roi = this._roi(c.H, c.cam, c.frameW, c.frameH);
     this._sizeLimits();
+    this.detector.rescale(c.roi.outW, c.roi.outH);
   }
 
   // The watched volume (mode.roi, court metres and height) as a region of
@@ -393,6 +455,63 @@ export class Pipeline {
     return applyH(this.calib.H, u, v);
   }
 
+  // Where a bounce was: the court point under the kink, refined by the 3D
+  // flight fit when that fits the samples well. Returns
+  // { flat, court, method, fit3d, mark, zVertex }.
+  _locate(b) {
+    const c = this.calib;
+    const flat = this.imageToCourt(b.x, b.y);
+    let court = flat, method = '2d', fit3d = null, mark = null, zVertex = VERTEX_HEIGHT_DEFAULT;
+    if (this.s.refine3d !== false) {
+      const accept = (f) => f && f.rms <= Math.max(1.5, 2 * b.rms) && Math.hypot(f.u - flat.u, f.v - flat.v) < 1.0;
+      let fit = refineBounceBest(c.cam, b.pre, b.post, { t: b.t, u: flat.u, v: flat.v }, zVertex);
+      if (accept(fit)) {
+        // The vertex height depends on how hard the ball came down; refit
+        // once with the height implied by the fitted velocities.
+        const z2 = bounceParams(fit.v1, fit.v2).zVertex;
+        if (Math.abs(z2 - zVertex) > 0.0015) {
+          const again = refineBounceBest(c.cam, b.pre, b.post, { t: fit.t, u: fit.u, v: fit.v }, z2);
+          if (accept(again)) { fit = again; zVertex = z2; }
+        }
+        // Use the 3D fit to find where the ball was in the image at the
+        // vertex; the court position then comes from the exact corner
+        // mapping, which the idealised camera model deviates from slightly.
+        const q = c.cam.project(fit.u, fit.v, zVertex);
+        if (q) {
+          fit3d = fit;
+          court = this.imageToCourt(q[0], q[1], zVertex);
+          mark = contactMark(court.u, court.v, fit.v1, fit.v2);
+          method = '3d';
+        }
+      }
+    }
+    return { flat, court, method, fit3d, mark, zVertex };
+  }
+
+  // Where did the arc that ends at this bounce leave the ground? A ball that
+  // came over the net was above the ground there, so its arc, followed back,
+  // reaches the ground beyond the net. An arc that may have started on this
+  // side can be the ball's second bounce, or some other ball. An arc that
+  // runs towards the net belongs to no serve at all.
+  // (The ball must have been watched for a while before the bounce: over a
+  // few frames its speed along the line of sight cannot be told, and a slow
+  // hop can pass for a fast flight.) ok: the bounce lies in the plausible
+  // region (else there is no arc to follow). Returns { tb, seen, arc }.
+  // (mode.flags.arcSpin, groundstrokes: the flight is fitted with its spin,
+  // refine.js arcBackSpin, and that answer is used when it fits the samples.)
+  _arcOf(tr, ok, flat, fit3d, zVertex, tKink) {
+    const U = this.mode.unsure;
+    const tb = fit3d ? fit3d.t : tKink;
+    const seen = ok ? tr.pts.filter((p) => p.t < tb - 1e-6 && p.t > tb - U.arcSpan) : [];
+    const B = fit3d ? [fit3d.u, fit3d.v, zVertex] : [flat.u, flat.v, zVertex];
+    let arc = seen.length && tb - seen[0].t >= U.arcMin ? arcBack(this.calib.cam, B, tb, seen) : null;
+    if (arc && this.mode.flags.arcSpin) {
+      const spun = arcBackSpin(this.calib.cam, B, tb, seen);
+      if (spun && spun.rms <= Math.max(SPIN_FIT_RMS, 1.6 * Math.SQRT2 * jitterOf(seen))) arc = spun;
+    }
+    return { tb, seen, arc };
+  }
+
   // rgba: pixels of the region (roi.outW x roi.outH), tRaw: seconds.
   // opts.trusted: the timestamp is accurate as given (video files, steady
   // camera clocks) and must not be moved onto a regular grid.
@@ -402,6 +521,13 @@ export class Pipeline {
     const mode = this.mode, U = mode.unsure, PL = mode.plausible;
     const t = opts.trusted || this.s.dejitter === false ? tRaw : this.clock.map(tRaw);
     this.stats.frames++;
+    // (mode.detector.pace: compare frames about 1/pace s apart, by the frame
+    // period measured so far)
+    const pace = mode.detector.pace;
+    if (pace) {
+      const k = Math.max(1, Math.min(4, Math.round(1 / (pace * this.tracker.period))));
+      if (k !== this.detector.stride) this.detector.configure({ stride: k });
+    }
     const raw = this.detector.process(rgba, w, h);
     if (this.detector.lastSkipped) this.stats.skipped++;
     // A frame whose time cannot be told apart from the one before it: the
@@ -415,6 +541,7 @@ export class Pipeline {
       this.pendingLost = null;
       this.lostHigh = null;
       this.lastEventT = -Infinity;
+      this._forgetBalls();
     }
     this.lastT = t;
     const sx = c.roi.w / w, sy = c.roi.h / h;
@@ -426,6 +553,7 @@ export class Pipeline {
     for (const tr of this.tracker.tracks) {
       if (!tr.done && !tr.serveLike && tr.count >= U.minSamples && this._serveLike(tr)) { tr.serveLike = true; tr.serveT = t; }
     }
+    if (mode.flags.perBall) return { events: this._perBall(t, bounces), cands };
     // A ball was lost while still high (see below). If a ball now appears
     // low over this side of the net, it did come down here: a serve that
     // will not be judged unless its bounce still turns up.
@@ -443,48 +571,15 @@ export class Pipeline {
     let unjudged = null; // time of a serve that was seen but cannot be judged
     for (const b of bounces) {
       const tr = b.track;
-      const flat = this.imageToCourt(b.x, b.y);
-      let court = flat, method = '2d', fit3d = null, mark = null, zVertex = VERTEX_HEIGHT_DEFAULT;
-      if (this.s.refine3d !== false) {
-        const accept = (f) => f && f.rms <= Math.max(1.5, 2 * b.rms) && Math.hypot(f.u - flat.u, f.v - flat.v) < 1.0;
-        let fit = refineBounceBest(c.cam, b.pre, b.post, { t: b.t, u: flat.u, v: flat.v }, zVertex);
-        if (accept(fit)) {
-          // The vertex height depends on how hard the ball came down; refit
-          // once with the height implied by the fitted velocities.
-          const z2 = bounceParams(fit.v1, fit.v2).zVertex;
-          if (Math.abs(z2 - zVertex) > 0.0015) {
-            const again = refineBounceBest(c.cam, b.pre, b.post, { t: fit.t, u: fit.u, v: fit.v }, z2);
-            if (accept(again)) { fit = again; zVertex = z2; }
-          }
-          // Use the 3D fit to find where the ball was in the image at the
-          // vertex; the court position then comes from the exact corner
-          // mapping, which the idealised camera model deviates from slightly.
-          const q = c.cam.project(fit.u, fit.v, zVertex);
-          if (q) {
-            fit3d = fit;
-            court = this.imageToCourt(q[0], q[1], zVertex);
-            mark = contactMark(court.u, court.v, fit.v1, fit.v2);
-            method = '3d';
-          }
-        }
-      }
+      const loc = this._locate(b);
+      const { flat, court, method, fit3d, zVertex } = loc;
+      let { mark } = loc;
       const ok = court.u >= PL.uMin && court.u <= PL.uMax && court.v >= PL.vMin && court.v <= PL.vMax;
       // Has this ball bounced on this side before, on this same track?
       const landedBefore = !!tr.landed;
       if (ok) tr.landed = true;
-      // Where did this arc leave the ground? A ball that came over the net
-      // was above the ground there, so its arc, followed back, reaches the
-      // ground beyond the net. An arc that may have started on this side
-      // can be the ball's second bounce, or some other ball. An arc that
-      // runs towards the net belongs to no serve at all.
-      // (The ball must have been watched for a while before the bounce:
-      // over a few frames its speed along the line of sight cannot be told,
-      // and a slow hop can pass for a fast flight.)
-      const tb = fit3d ? fit3d.t : b.t;
-      const seen = ok ? tr.pts.filter((p) => p.t < tb - 1e-6 && p.t > tb - U.arcSpan) : [];
-      const arc = seen.length && tb - seen[0].t >= U.arcMin
-        ? arcBack(c.cam, fit3d ? [fit3d.u, fit3d.v, zVertex] : [flat.u, flat.v, zVertex], tb, seen) : null;
-      const fromFar = !!arc && court.v - arc.near < U.pastNet;
+      const { tb, arc } = this._arcOf(tr, ok, flat, fit3d, zVertex, b.t);
+      const fromFar = !!arc && court.v - arc.near < U.arcFrom;
       if (arc && arc.far <= 0) tr.foreign = true;
       // A serve was lost a moment ago and this track appeared afterwards:
       // the same ball, picked up again.
@@ -581,5 +676,333 @@ export class Pipeline {
       this.lastEventT = Math.max(this.lastEventT, last.t);
     }
     return { events, cands };
+  }
+
+  // ---- Several balls in play (mode.flags.perBall: groundstroke practice) ----
+  //
+  // A ball every two or three seconds, and a lob still in the air when the
+  // next ball is hit: the next ball is often in flight when one is reported.
+  // So nothing here is decided by time alone. A report claims the tracks that
+  // follow its ball (tr.claim); further bounces of a claimed track are not
+  // called; balls lost a moment ago and balls lost while still high are kept
+  // in lists, each with its own track. (Serve practice has one ball in play
+  // at a time and keeps the rules above.)
+
+  // Does this track follow a ball that has been reported? (A track that
+  // takes up a reported ball after its own track lost it is claimed when it
+  // starts, see _continues.)
+  _claimed(tr) {
+    return !!tr.claim;
+  }
+
+  // Where track tr's ball would be at time t (image px) if it flew on as
+  // over its last fifth of a second (a parabola: gravity bends the picture
+  // of a flight too; only samples after the track's bounce, if it had one),
+  // and how far off that guess may be.
+  _predict(tr, t) {
+    const P = tr.pts, last = P[P.length - 1], dt = t - last.t;
+    let vx = tr.vx, vy = tr.vy, ax = 0, ay = 0;
+    const since = tr.landT === undefined ? -Infinity : tr.landT;
+    const S = P.filter((p) => p.t >= last.t - 0.2 && p.t > since);
+    if (S.length >= 2 && S.length < 4) {
+      const a = S[S.length - 2], b = S[S.length - 1];
+      vx = (b.x - a.x) / (b.t - a.t); vy = (b.y - a.y) / (b.t - a.t);
+    }
+    if (S.length >= 4) {
+      const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], bx = [0, 0, 0], by = [0, 0, 0];
+      for (const p of S) {
+        const tau = p.t - last.t, row = [1, tau, 0.5 * tau * tau];
+        for (let i = 0; i < 3; i++) {
+          for (let j = 0; j < 3; j++) A[i][j] += row[i] * row[j];
+          bx[i] += row[i] * p.x; by[i] += row[i] * p.y;
+        }
+      }
+      const cx = solve(A.map((r) => r.slice()), bx), cy = solve(A.map((r) => r.slice()), by);
+      if (cx && cy) { vx = cx[1]; vy = cy[1]; ax = cx[2]; ay = cy[2]; }
+    }
+    return {
+      x: last.x + vx * dt + 0.5 * ax * dt * dt,
+      y: last.y + vy * dt + 0.5 * ay * dt * dt,
+      vx: vx + ax * dt,
+      vy: vy + ay * dt,
+      err: Math.min(200, 3 * this.tracker.o.gateMin + 0.3 * Math.hypot(vx, vy) * dt + 0.25 * Math.hypot(ax, ay) * dt * dt),
+    };
+  }
+
+  // Does track tr, over its first samples, move as the ball of track C would
+  // by then? (A ball that only happens to appear where C's ball was heading
+  // moves another way.) null while tr has fewer than three samples.
+  _movesAs(tr, C) {
+    const P = tr.pts;
+    if (P.length < 3) return null;
+    const a = P[0], b = P[Math.min(P.length, 4) - 1];
+    if (!(b.t > a.t)) return null;
+    const vx = (b.x - a.x) / (b.t - a.t), vy = (b.y - a.y) / (b.t - a.t);
+    const p = this._predict(C, (a.t + b.t) / 2);
+    const sp = Math.hypot(p.vx, p.vy), s = Math.hypot(vx, vy);
+    const cos = sp > 1 && s > 1 ? (vx * p.vx + vy * p.vy) / (sp * s) : 1;
+    return Math.hypot(vx - p.vx, vy - p.vy) <= 0.5 * sp + 200 && cos >= 0.5;
+  }
+
+  // A track that starts where the ball of a track that lost it a moment
+  // before (out of the frame, out of sight for a few frames, or a jump the
+  // track could not follow) would be now: the same ball, taken up again.
+  // Of the candidate tracks `list`, returns the one it continues, or null.
+  _continues(tr, list) {
+    const f = tr.first || tr.pts[0];
+    let best = null, bestD = Infinity;
+    for (const C of list) {
+      if (C === tr || C.count < 3) continue;
+      const end = C.pts[C.pts.length - 1].t;
+      if (!(tr.born > end) || tr.born - end > 0.8) continue;
+      const p = this._predict(C, tr.born);
+      const d = Math.hypot(f.x - p.x, f.y - p.y);
+      if (d <= p.err && d < bestD) { best = C; bestD = d; }
+    }
+    return best;
+  }
+
+  // tr continues the ball of C: it stays the ball it was (reported or not,
+  // first seen where it was first seen, of the court next door or not).
+  _inherit(tr, C) {
+    tr.parent = C;
+    C.child = tr;
+    tr.bornPast = this._bornPast(C);
+    if (C.claim) tr.claim = C.claim;
+    if (C.foreign) tr.foreign = true;
+    if (C.landed) tr.landed = true;
+    if (C.serveLike && !tr.serveLike) { tr.serveLike = true; tr.serveT = C.serveT; }
+  }
+
+  // Do tracks a and b follow one ball (a stray blob beside the ball, or the
+  // ball split in two)? At the moments both saw something, it was within a
+  // few pixels.
+  _together(a, b) {
+    const lim = Math.max(8, 2 * this.tracker.o.gateMin);
+    let n = 0, close = 0;
+    for (const p of a.pts) {
+      const q = b.pts.find((x) => Math.abs(x.t - p.t) < 1e-6);
+      if (!q) continue;
+      n++;
+      if (Math.hypot(p.x - q.x, p.y - q.y) <= lim) close++;
+    }
+    return n >= 2 && close >= 0.75 * n;
+  }
+
+  // Reports ball `tr` (a call or a "not judged" at time tEvent): it and every
+  // track following the same ball are claimed (one beside it, or one that
+  // took the ball up from it before the report was made). at: the image
+  // point of a call; another bounce close to it within the refractory time
+  // is that same ball read again.
+  _report(tEvent, tr, at = null) {
+    const ball = { t: tEvent };
+    if (tr) {
+      tr.claim = ball;
+      for (const o of this.tracker.tracks) if (o !== tr && !o.claim && this._together(o, tr)) o.claim = ball;
+      for (let c = tr.child; c; c = c.child) if (!c.claim) c.claim = ball;
+    }
+    if (at) this.holds.push({ until: tEvent + this.tracker.o.refractory, x: at[0], y: at[1], ball });
+    this.lastEventT = Math.max(this.lastEventT, tEvent);
+  }
+
+  // When this track's ball began to be followed: its own birth, or that of
+  // the track it continues (see _inherit).
+  _followedSince(tr) {
+    let r = tr;
+    for (let k = 0; r.parent && k < 100; k++) r = r.parent;
+    return r.born;
+  }
+
+  // Takes a lost ball off the list. (Two readings of one frame can name the
+  // same lost ball; the second must not take another ball off instead.)
+  _dropLoss(L) {
+    const i = this.losses.indexOf(L);
+    if (i >= 0) this.losses.splice(i, 1);
+  }
+
+  // A lost ball (list entry with its track) that track tr can be: tr was
+  // first seen after the loss, soon enough (within `within` seconds), close
+  // to where the lost ball would be by then. The nearest one wins.
+  _lostAs(list, tr, within) {
+    const f = tr.first || tr.pts[0];
+    let best = null, bestD = Infinity;
+    for (const L of list) {
+      const dt = tr.born - L.t;
+      if (dt < -0.02 || dt > within) continue;
+      const p = this._predict(L.tr, tr.born);
+      const d = Math.hypot(f.x - p.x, f.y - p.y);
+      if (d <= p.err && d < bestD && this._movesAs(tr, L.tr) !== false) { best = L; bestD = d; }
+    }
+    return best;
+  }
+
+  // Is this court point (outside the plausible region) beside the court,
+  // where the court next door is?
+  _beside(court) {
+    const PL = this.mode.plausible;
+    return court.u < PL.uMin - 1 || court.u > PL.uMax + 1;
+  }
+
+  // Could a bounce found here (outside the plausible region) be one of this
+  // court's balls? Not one before the net (the hitter's own side), nor one
+  // well beside the court (the court next door). One further long, or a
+  // metre wider, was ours and is announced as not judged.
+  _ownLane(court) {
+    return court.v >= this.mode.plausible.vMin && !this._beside(court);
+  }
+
+  // process() with several balls in play, from the tracker's bounces of this
+  // frame (time t) on. Returns the events.
+  _perBall(t, bounces) {
+    const mode = this.mode, U = mode.unsure, PL = mode.plausible;
+    const events = [];
+    this.holds = this.holds.filter((h) => t < h.until);
+    // A ball taken up again by a new track (a lob's high hop coming back
+    // into the frame, a ball out of sight for a few frames) stays the ball
+    // it was: reported or not, first seen where it was first seen (a
+    // machine's feed caught again over the hitter's side is still a feed),
+    // of the court next door or not.
+    // (A new track can also start a frame or two before the old one gives
+    // up the ball: tracks that end now are matched with the young ones.
+    // Every track that ended counts, also one that gave a bounce, which the
+    // tracker does not hand on.)
+    const live = new Set(this.tracker.tracks), gone = [];
+    for (const C of this.live) if (!live.has(C)) gone.push(C);
+    this.live = live;
+    this.recent = this.recent.filter((C) => t - C.pts[C.pts.length - 1].t <= 1.0);
+    this.recent.push(...gone);
+    // (Decided once the new track has moved a little: it must also move as
+    // that ball would, not only appear where it was heading.)
+    for (const tr of this.tracker.tracks) {
+      if (tr.parent || t - tr.born > 0.8) continue;
+      if (!tr.cand) tr.cand = this._continues(tr, tr.born === t ? this.recent : gone);
+      if (!tr.cand) continue;
+      const same = this._movesAs(tr, tr.cand);
+      if (same) this._inherit(tr, tr.cand);
+      else if (same === false) tr.cand = null;
+    }
+    // A ball lost while still high, and now a ball appears low over this
+    // side of the net where that one could have come down: it did come down
+    // here, and will not be judged unless its bounce still turns up.
+    // (Not when its own ball has been taken up again by a new track.)
+    this.highs = this.highs.filter((h) => t - h.t <= U.rejoin && !this._claimed(h.tr) && !h.tr.child);
+    for (const tr of this.tracker.tracks) {
+      if (!this.highs.length) break;
+      // (low over this court: a ball coming down on the court next door is not ours)
+      if (tr.born !== t || !this._pastNet(tr.first.x, tr.first.y)) continue;
+      const h = this._lostAs(this.highs, tr, U.rejoin);
+      if (!h) continue;
+      this.highs.splice(this.highs.indexOf(h), 1);
+      this.losses.push({ t: h.t, due: t + U.delay, why: 'rejoin', tr: h.tr, also: tr });
+    }
+    const calls = [], unjudged = [];
+    for (const b of bounces) {
+      const tr = b.track;
+      // The ball just reported, read again (by its own track or another one
+      // following it, at the same spot): no new ball.
+      // (a track reading it again follows that ball: it is claimed too)
+      const held = this.holds.find((h) => b.t < h.until && Math.hypot(b.x - h.x, b.y - h.y) < 3 * this.tracker.o.gateMin);
+      if ((tr.claim && b.t - tr.claim.t < this.tracker.o.refractory) || held) { if (held && !tr.claim) tr.claim = held.ball; tr.landT = b.t; continue; }
+      const loc = this._locate(b);
+      const { flat, court, method, fit3d, zVertex } = loc;
+      let { mark } = loc;
+      const ok = court.u >= PL.uMin && court.u <= PL.uMax && court.v >= PL.vMin && court.v <= PL.vMax;
+      const lane = ok || this._ownLane(court);
+      const landedBefore = !!tr.landed;
+      if (lane) { tr.landed = true; tr.landT = b.t; }
+      // (a bounce further long than the plausible region is still followed
+      // back: a reported ball's high second hop must not count as a ball
+      // whose first bounce was missed)
+      const { tb, arc } = this._arcOf(tr, lane, flat, fit3d, zVertex, b.t);
+      // (called only when even the shortest arc began before unsure.arcFrom:
+      // a hop from a bounce just behind the net that went unseen must not
+      // pass for a ball that came over it)
+      const fromFar = !!arc && court.v - arc.near < U.arcFrom;
+      if (arc && arc.far <= 0) tr.foreign = true;
+      // a ball lost a moment ago, picked up again by this track
+      const lost = this._lostAs(this.losses, tr, U.sameBall);
+      const own = !!lost || (!tr.foreign && !this._bornPast(tr));
+      const possible = !!arc && court.v - arc.far < U.pastNet && arc.fwd > 1;
+      const onward = !arc || arc.near > 0;
+      // (a bounce whose arc clearly began on this side, soon after a report:
+      // a reported ball hopping on, picked up by some other track. Not when
+      // this track was following its ball before that arc can have begun:
+      // that ball came over the net, its first bounce went unseen, and it has
+      // not been reported. The arc lasted at most far / fwd: drag slows a
+      // ball along the court all through a hop, so it lands at its slowest.)
+      const arcT = arc && arc.fwd > 0.5 ? 1.1 * arc.far / arc.fwd : Infinity;
+      const hopping = !!arc && court.v - arc.far > U.pastNet && tb - this.lastEventT < U.hopping && !(this._followedSince(tr) < tb - arcT);
+      const claimed = this._claimed(tr);
+      const wasBall = !claimed && own && !hopping && (possible || ((!!tr.serveLike || !!lost) && onward));
+      const unjudge = () => unjudged.push({ t: b.t, tr, lost });
+      const reject = (keepOpen) => { if (wasBall) unjudge(); else if (keepOpen) tr.done = false; };
+      // (a bounce beside the court is a ball of the court next door, one
+      // before the net a ball on the hitter's side, a machine's feed:
+      // whatever these do later, they are no balls of this court)
+      if (!ok) { if (lane) reject(true); else { tr.foreign = true; tr.done = false; } continue; }
+      if (landedBefore || !fromFar) { reject(false); continue; }
+      const after = b.post[b.post.length - 1].t - b.post[0].t;
+      if ((!fit3d && (b.post.length < 3 || after < 0.045 || b.t - b.born > U.flatAge)) || b.loose) { if (!claimed) unjudge(); continue; }
+      if (!mark) mark = nominalMark(court.u, court.v, mode.bounce);
+      const call = mode.judge(mark, court);
+      if (method === '2d') call.near = Math.abs(call.gap) < 2 * mode.nearBand;
+      const { track, ...rest } = b;
+      calls.push({ e: { type: 'bounce', ...rest, mode: mode.key, court, flat, method, fit3d, mark, zVertex, call }, tr, lost });
+    }
+    // Two tracks can follow one ball (a stray blob beside it): calls on
+    // spots close together in one frame are one ball, called once, from the
+    // better-supported reading.
+    const rank = (x) => (x.e.method === '3d' ? 0 : 1000) + (x.e.fit3d ? x.e.fit3d.rms : x.e.rms) - x.e.samples;
+    calls.sort((p, q) => rank(p) - rank(q));
+    const called = [];
+    for (const x of calls) {
+      const same = called.find((y) => Math.hypot(y.e.court.u - x.e.court.u, y.e.court.v - x.e.court.v) < 1.0);
+      if (same) { x.tr.claim = x.tr.claim || same.tr.claim; continue; }
+      called.push(x);
+      events.push(x.e);
+      this._report(x.e.t, x.tr, [x.e.x, x.e.y]);
+      if (x.lost) this._dropLoss(x.lost);
+    }
+    // Balls that were followed but cannot be judged ("놓쳤어요"), once each.
+    const flag = (tEvent, why, tr, also = null) => {
+      events.push({ type: 'unsure', t: tEvent, why, mode: mode.key });
+      this._report(tEvent, tr);
+      if (also) also.claim = tr.claim;
+    };
+    for (const u of unjudged) {
+      if (this._claimed(u.tr)) continue;
+      if (u.lost) this._dropLoss(u.lost);
+      flag(u.t, 'bounce', u.tr);
+    }
+    // A ball whose track ended without a bounce: remember it for a moment
+    // (it may be picked up again in time for its bounce to be found); or a
+    // ball lost while still high: stopped by the net, or over the court and
+    // out of sight.
+    // (Not a track whose ball has bounced on this court already: that bounce
+    // was dealt with.)
+    for (const tr of this.tracker.ended) {
+      if (this._claimed(tr) || tr.foreign || tr.landed) continue;
+      const tEnd = tr.pts[tr.pts.length - 1].t;
+      if (tr.serveLike || this._serveLike(tr)) this.losses.push({ t: tEnd, due: t + U.delay, tr });
+      else if (this._approach(tr)) this.highs.push({ t: tEnd, tr });
+    }
+    // ... announced after a short wait. Only a track from around the moment
+    // of the loss can be that ball; the next ball must not hold it back.
+    // (Dropped once that ball has been reported, or taken up again by a new
+    // track, which then speaks for it.)
+    for (const L of [...this.losses]) {
+      if (this._claimed(L.tr) || L.tr.child) { this._dropLoss(L); continue; }
+      if (t >= L.due && (t >= L.t + U.wait || !this.tracker.busy(L.t + 0.5))) {
+        this._dropLoss(L);
+        flag(L.t, L.why || 'lost', L.tr, L.also);
+      }
+    }
+    // A ball still followed long after it came down over the court: its
+    // bounce was not recognised.
+    for (const tr of this.tracker.tracks) {
+      if (tr.done || !tr.serveLike || tr.foreign || tr.landed || this._claimed(tr)) continue;
+      if (t - tr.serveT > Math.max(U.overdue, 20 * this.tracker.period)) { tr.done = true; flag(tr.serveT, 'overdue', tr); }
+    }
+    return events;
   }
 }

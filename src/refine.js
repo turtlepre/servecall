@@ -191,6 +191,183 @@ export function arcBack(cam, B, tau, pts) {
   return { back, near, far, v, fwd, n: obs.length };
 }
 
+// ---- arcBack for groundstrokes ------------------------------------------------
+//
+// The same question as arcBack, answered by fitting the flight properly.
+// Spin bends a groundstroke as much as drag does (heavy topspin), and a ball
+// flying almost straight at the camera shows its speed along the line of
+// sight only through that bending; arcBack, which allows any spin up to
+// LIFT_MAX and takes drag as constant over its window, then gives a range too
+// wide to prove anything (a ball landing near the sideline on the camera's
+// side). Here the spin is fitted along with the arriving velocity, drag and
+// spin both growing with the speed as the ball is followed back, and the
+// range comes from how closely the samples pin those four numbers down.
+
+// Acceleration of a ball with velocity w: gravity, drag, and spin as c times
+// the drag, at right angles to the velocity in its vertical plane (c > 0
+// lifts: backspin; c < 0 presses down: topspin). Spin's force grows with the
+// square of the speed, as drag's does.
+function spinAcc(w, c) {
+  const s = Math.hypot(w[0], w[1], w[2]), h = Math.hypot(w[0], w[1]) || 1e-9;
+  const k = c * DRAG_K * s;
+  return [-DRAG_K * s * w[0] - k * w[2] * w[0] / h, -DRAG_K * s * w[1] - k * w[2] * w[1] / h, -G - DRAG_K * s * w[2] + k * h];
+}
+
+// Positions of a ball at B with velocity v and spin c, at the times dts
+// before (all < 0, nearest first).
+function flyBack(B, v, c, dts) {
+  const out = new Array(dts.length);
+  let p = B, w = v, t = 0, k = 0;
+  while (k < dts.length) {
+    const step = Math.max(dts[k] - t, -0.004);
+    const a = spinAcc(w, c);
+    const wm = [w[0] + a[0] * step / 2, w[1] + a[1] * step / 2, w[2] + a[2] * step / 2];
+    const am = spinAcc(wm, c);
+    p = [p[0] + wm[0] * step, p[1] + wm[1] * step, p[2] + wm[2] * step];
+    w = [w[0] + am[0] * step, w[1] + am[1] * step, w[2] + am[2] * step];
+    t += step;
+    if (Math.abs(t - dts[k]) < 1e-12) out[k++] = p;
+  }
+  return out;
+}
+
+// hopLength with spin: distance along the court back to where the flight
+// left the ground.
+function hopLengthSpin(B, v, c) {
+  const h = 0.004;
+  let p = B, w = v;
+  for (let i = 0; i < 3000; i++) {
+    const a = spinAcc(w, c);
+    const wm = [w[0] - a[0] * h / 2, w[1] - a[1] * h / 2, w[2] - a[2] * h / 2];
+    const am = spinAcc(wm, c);
+    const q = [p[0] - wm[0] * h, p[1] - wm[1] * h, p[2] - wm[2] * h];
+    w = [w[0] - am[0] * h, w[1] - am[1] * h, w[2] - am[2] * h];
+    if (!(Math.hypot(w[0], w[1], w[2]) < 150)) return 1000;
+    if (i > 0 && q[2] <= B[2]) {
+      const k = (p[2] - B[2]) / Math.max(1e-9, p[2] - q[2]);
+      return B[1] - (p[1] + (q[1] - p[1]) * k);
+    }
+    p = q;
+  }
+  return B[1] - p[1];
+}
+
+const SPIN_LO = -1.2, SPIN_HI = 0.6; // spin range, as a fraction of the drag (heavy topspin to slice)
+const SPIN_SCALE = 0.6; // a weak prior: spin of 0.6 times the drag costs as much as a pixel of misfit
+
+// Same arguments and result as arcBack ({ back, near, far, v, fwd, n }),
+// plus c (the fitted spin) and rms (px, per sample). floor: the least pixel
+// noise assumed per axis; k: how many standard deviations the range spans.
+// Returns null when the flight cannot be fitted.
+export function arcBackSpin(cam, B, tau, pts, { floor = 0.5, k = 2.5 } = {}) {
+  if (!cam.ray) return null;
+  const S = pts.filter((p) => p.t < tau - 1e-6).sort((a, b) => b.t - a.t);
+  if (S.length < 5) return null;
+  const start = arcBack(cam, B, tau, S);
+  if (!start || !Number.isFinite(start.v[0])) return null;
+  const dts = S.map((p) => p.t - tau);
+  const m = 2 * S.length + 1;
+  const resid = (th, out) => {
+    const P = flyBack(B, [th[0], th[1], th[2]], th[3], dts);
+    for (let i = 0; i < S.length; i++) {
+      const q = cam.project(P[i][0], P[i][1], P[i][2]);
+      if (!q) return false;
+      out[2 * i] = q[0] - S[i].x;
+      out[2 * i + 1] = q[1] - S[i].y;
+    }
+    out[m - 1] = th[3] / SPIN_SCALE;
+    return true;
+  };
+  let th = [...start.v, 0];
+  const r = new Float64Array(m), r2 = new Float64Array(m);
+  if (!resid(th, r)) return null;
+  let cost = r.reduce((a, x) => a + x * x, 0), lambda = 1e-3;
+  const J = [0, 1, 2, 3].map(() => new Float64Array(m));
+  const normal = () => {
+    const A = [0, 1, 2, 3].map(() => [0, 0, 0, 0]);
+    for (let a = 0; a < 4; a++) for (let b = 0; b <= a; b++) {
+      let t = 0;
+      for (let i = 0; i < m; i++) t += J[a][i] * J[b][i];
+      A[a][b] = A[b][a] = t;
+    }
+    return A;
+  };
+  for (let it = 0; it < 30; it++) {
+    for (let j = 0; j < 4; j++) {
+      const t2 = th.slice();
+      t2[j] += 1e-3;
+      if (!resid(t2, r2)) return null;
+      for (let i = 0; i < m; i++) J[j][i] = (r2[i] - r[i]) / 1e-3;
+    }
+    const A = normal();
+    const g = [0, 1, 2, 3].map((a) => { let t = 0; for (let i = 0; i < m; i++) t -= J[a][i] * r[i]; return t; });
+    let improved = false, done = false;
+    for (let tries = 0; tries < 8; tries++) {
+      const d = solve(A.map((row, i) => row.map((x, j) => (i === j ? x * (1 + lambda) + 1e-9 : x))), g);
+      if (!d) { lambda *= 10; continue; }
+      const t2 = th.map((x, i) => x + d[i]);
+      t2[3] = Math.min(SPIN_HI, Math.max(SPIN_LO, t2[3]));
+      if (resid(t2, r2)) {
+        const c2 = r2.reduce((a, x) => a + x * x, 0);
+        if (c2 < cost) {
+          if ((cost - c2) / cost < 1e-8) done = true;
+          th = t2; r.set(r2); cost = c2;
+          lambda = Math.max(1e-7, lambda / 5);
+          improved = true;
+          break;
+        }
+      }
+      lambda *= 10;
+    }
+    if (!improved || done) break;
+  }
+  let sse = 0;
+  for (let i = 0; i < m - 1; i++) sse += r[i] * r[i];
+  const n = S.length, rms = Math.sqrt(sse / n);
+  // Covariance of the four numbers, with at least `floor` px of noise per axis.
+  const A = normal();
+  const s2 = Math.max(rms / Math.SQRT2, floor) ** 2 * (2 * n) / Math.max(1, 2 * n - 4);
+  const cov = [];
+  for (let i = 0; i < 4; i++) {
+    const col = solve(A.map((row) => row.slice()), [0, 1, 2, 3].map((j) => (j === i ? 1 : 0)));
+    if (!col) return null;
+    cov.push(col.map((x) => x * s2));
+  }
+  // Its principal axes (Jacobi rotations), and the flight at the ends of each.
+  const M = cov.map((row) => row.slice()), V = [0, 1, 2, 3].map((i) => [0, 1, 2, 3].map((j) => (i === j ? 1 : 0)));
+  for (let sweep = 0; sweep < 20; sweep++) {
+    let off = 0;
+    for (let p = 0; p < 3; p++) for (let q = p + 1; q < 4; q++) off += M[p][q] * M[p][q];
+    if (off < 1e-30) break;
+    for (let p = 0; p < 3; p++) for (let q = p + 1; q < 4; q++) {
+      if (Math.abs(M[p][q]) < 1e-18) continue;
+      const theta = (M[q][q] - M[p][p]) / (2 * M[p][q]);
+      const t = Math.sign(theta || 1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1));
+      const cs = 1 / Math.sqrt(t * t + 1), sn = t * cs;
+      for (let j = 0; j < 4; j++) { const a = M[j][p], b = M[j][q]; M[j][p] = cs * a - sn * b; M[j][q] = sn * a + cs * b; }
+      for (let j = 0; j < 4; j++) { const a = M[p][j], b = M[q][j]; M[p][j] = cs * a - sn * b; M[q][j] = sn * a + cs * b; }
+      for (let j = 0; j < 4; j++) { const a = V[j][p], b = V[j][q]; V[j][p] = cs * a - sn * b; V[j][q] = sn * a + cs * b; }
+    }
+  }
+  const v = th.slice(0, 3), c = th[3];
+  if (!(v[2] < 0)) return null;
+  const back = hopLengthSpin(B, v, c);
+  let near = back, far = back, fwd = v[1];
+  for (let i = 0; i < 4; i++) {
+    const len = k * Math.sqrt(Math.max(0, M[i][i]));
+    for (const sgn of [-1, 1]) {
+      const w = [0, 1, 2].map((j) => v[j] + sgn * len * V[j][i]);
+      const cw = Math.min(SPIN_HI, Math.max(SPIN_LO, c + sgn * len * V[3][i]));
+      if (!(w[2] < 0)) return { back, near: -Infinity, far: Infinity, v, fwd: -Infinity, n, c, rms };
+      if (w[1] < fwd) fwd = w[1];
+      const d = hopLengthSpin(B, w, cw);
+      if (d < near) near = d;
+      if (d > far) far = d;
+    }
+  }
+  return { back, near, far, v, fwd, n, c, rms };
+}
+
 // th = [u, v, tau, v1(3), v2(3), spin1(3), spin2(3)]; zB: height of the vertex.
 function residuals(cam, th, pre, post, out, zB) {
   const B = [th[0], th[1], zB];

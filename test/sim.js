@@ -481,6 +481,34 @@ export class FrameRenderer {
     return out;
   }
 
+  // Like render(), for several balls at once (each its own list of exposure
+  // sub-sample positions, drawn separately so each keeps its full cover).
+  // A renderer used this way must keep using it (render() would not clear
+  // all the balls drawn).
+  renderBalls(roi, balls, shift = null) {
+    const W = this.cam.W, work = this.work;
+    const restore = ([x0, y0, x1, y1]) => {
+      for (let y = y0; y <= y1; y++) {
+        const a = (y * W + x0) * 3, b = (y * W + x1 + 1) * 3;
+        work.set(this.base.subarray(a, b), a);
+      }
+    };
+    if (this.dirty) { restore(this.dirty); this.dirty = null; }
+    for (const d of this.dirtyList || []) restore(d);
+    this.dirtyList = [];
+    for (const pos of balls) {
+      if (!pos || !pos.length) continue;
+      this._drawBall(pos);
+      if (this.dirty) { this.dirtyList.push(this.dirty); this.dirty = null; }
+    }
+    // the noise and the copy out, as render() does without a ball
+    const list = this.dirtyList;
+    this.dirtyList = [];
+    const out = this.render(roi, null, shift);
+    this.dirtyList = list;
+    return out;
+  }
+
   _drawBall(positions) {
     const { cam } = this;
     const W = cam.W, H = cam.H, work = this.work;
@@ -580,4 +608,279 @@ export function markGap(contact) {
     gap = Math.min(gap, boxSignedDistance(u, v) - m.a);
   }
   return gap;
+}
+
+// ---- Stroke mode -------------------------------------------------------------
+// Groundstroke practice: the hitter plays from their own baseline (Y about 0)
+// and every ball is judged at its first bounce on the far half court.
+// Stroke coordinates (metres): u = world X (positive to the hitter's right as
+// they face the net), v = Y - NET_Y (0 at the net, growing towards the far
+// baseline). Painted lines count to their outer edges: singles sidelines at
+// u = +-4.115, doubles at +-5.485, the far baseline at v = 11.885, the
+// service line's back edge at v = 6.40.
+
+export const STROKE_COURT = Object.freeze({ singles: 4.115, doubles: 5.485, baseline: 11.885, service: 6.40 });
+
+export function strokeToWorld(u, v) {
+  return [u, NET_Y + v];
+}
+export function worldToStroke(X, Y) {
+  return [X, Y - NET_Y];
+}
+
+// A whole stroke, for tests of what gets announced and of how exactly: the
+// first bounce has fly()'s contact model (virtual vertex, contact mark),
+// later bounces are instantaneous as in flyOn(), and the ball rolls out at
+// the end. A ball that meets the net below the tape drops on the side it came
+// from; a rolling one stops there. Fences (FENCE, 3.5 m high) stand on all
+// four sides and return eFence of the speed; a ball higher than a fence
+// flies over it and is gone.
+//   net / fences: false to fly free (for aiming); stopAtFirst: end at the
+//   first bounce; dt: integration step (samples are kept every 1 ms, and
+//   finely through the contact).
+// Returns { T, P, contact, bounces: [{ t, X, Y }] (contact.t for the first),
+// netZ: { z, x, t } where it first crossed the plane of the net (or null),
+// netClear: metres above the tape there, hitNet, gone }.
+export function flyStroke(start, vel, {
+  spin = 0, e = 0.75, mu = 0.65, tauC = 0.0045, tMax = 5, eFence = 0.3, roll = 0.6,
+  net = true, fences = true, stopAtFirst = false, dt = 0.0005,
+} = {}) {
+  let p = [...start], v = [...vel], t = 0, rolling = false, hitNet = false, gone = false;
+  const T = [0], P = [[...p]], bounces = [];
+  let contact = null, netZ = null, step = 0;
+  const keep = Math.max(1, Math.round(0.001 / dt));
+  while (t < tMax) {
+    let pn, vn;
+    if (rolling) {
+      const sp = Math.hypot(v[0], v[1]);
+      if (sp < 0.05) break;
+      const k = Math.max(0, sp - roll * dt) / sp;
+      vn = [v[0] * k, v[1] * k, 0];
+      pn = [p[0] + vn[0] * dt, p[1] + vn[1] * dt, BALL_R];
+    } else {
+      const sa = contact ? spin * 0.5 : spin;
+      const a1 = accel(v, sa);
+      const vm = add(v, scl(a1, dt / 2));
+      const a2 = accel(vm, sa);
+      pn = add(p, scl(vm, dt));
+      vn = add(v, scl(a2, dt));
+    }
+    let event = false;
+    // the plane of the net
+    if ((p[1] - NET_Y) * (pn[1] - NET_Y) < 0 || (pn[1] === NET_Y && p[1] !== NET_Y)) {
+      const k = (NET_Y - p[1]) / (pn[1] - p[1]);
+      const zc = p[2] + (pn[2] - p[2]) * k, xc = p[0] + (pn[0] - p[0]) * k;
+      if (netZ === null) netZ = { z: zc, x: xc, t: t + dt * k };
+      if (net && Math.abs(xc) <= 6.4 && zc < netHeight(xc) + BALL_R) {
+        // into the mesh: nearly all the speed is lost, and the ball drops on its own side
+        const back = v[1] > 0 ? -1 : 1;
+        hitNet = true;
+        rolling = false;
+        p = [xc, NET_Y + back * 0.04, Math.max(BALL_R, zc)];
+        v = [v[0] * 0.1, back * 0.3, Math.min(0, v[2]) * 0.2];
+        t += dt * k;
+        T.push(t); P.push([...p]);
+        continue;
+      }
+    }
+    if (!rolling && v[2] < 0 && pn[2] <= BALL_R) {
+      const k = (p[2] - BALL_R) / (p[2] - pn[2]);
+      const tc = t + dt * k;
+      const pc = add(p, scl(sub(pn, p), k));
+      const vc = add(v, scl(sub(vn, v), k));
+      if (!contact) {
+        if (tauC > 0) {
+          const c = contactPhase(pc, vc, e, mu, tauC);
+          for (let i = 0; i < c.T.length; i++) { T.push(tc + c.T[i]); P.push(c.P[i]); }
+          contact = {
+            t: tc + c.tau1, X: pc[0] + vc[0] * c.tau1, Y: pc[1] + vc[1] * c.tau1,
+            t0: tc, t1: tc + tauC, X0: pc[0], Y0: pc[1], X1: c.end[0], Y1: c.end[1],
+            vIn: vc, vOut: c.vOut, mark: c.mark, zVertex: BALL_R + vc[2] * c.tau1, tauC,
+          };
+          p = c.end; v = c.vOut; t = tc + tauC;
+        } else {
+          const vOut = [vc[0] * mu, vc[1] * mu, -vc[2] * e];
+          contact = { t: tc, X: pc[0], Y: pc[1], t0: tc, t1: tc, X0: pc[0], Y0: pc[1], X1: pc[0], Y1: pc[1], vIn: vc, vOut, mark: [{ X: pc[0], Y: pc[1], a: 0 }], zVertex: BALL_R, tauC: 0 };
+          p = [pc[0], pc[1], BALL_R]; v = vOut; t = tc;
+          T.push(t); P.push([...p]);
+        }
+        bounces.push({ t: contact.t, X: contact.X, Y: contact.Y });
+        if (stopAtFirst) break;
+        if (v[2] < 0.35) { rolling = true; v[2] = 0; }
+        continue;
+      }
+      bounces.push({ t: tc, X: pc[0], Y: pc[1] });
+      p = [pc[0], pc[1], BALL_R];
+      v = [vc[0] * 0.85, vc[1] * 0.85, -vc[2] * e];
+      t = tc;
+      if (v[2] < 0.35) { rolling = true; v[2] = 0; }
+      T.push(t); P.push([...p]);
+      continue;
+    }
+    if (fences) {
+      const hit = (pn[1] >= FENCE.y1 && vn[1] > 0) || (pn[1] <= FENCE.y0 && vn[1] < 0) || (Math.abs(pn[0]) >= FENCE.x && pn[0] * vn[0] > 0);
+      if (hit) {
+        if (pn[2] > FENCE.h) { gone = true; T.push(t + dt); P.push(pn); break; }
+        if (pn[1] >= FENCE.y1 || pn[1] <= FENCE.y0) vn = [vn[0] * 0.7, -eFence * vn[1], vn[2] * 0.7];
+        else vn = [-eFence * vn[0], vn[1] * 0.7, vn[2] * 0.7];
+        pn = [Math.max(-FENCE.x, Math.min(FENCE.x, pn[0])), Math.max(FENCE.y0, Math.min(FENCE.y1, pn[1])), pn[2]];
+        event = true;
+      }
+    }
+    p = pn; v = vn; t += dt;
+    if (++step % keep === 0 || event) { T.push(t); P.push([...p]); }
+    if (p[2] < 0) break;
+  }
+  if (T[T.length - 1] < t) { T.push(t); P.push([...p]); }
+  const netClear = netZ ? netZ.z - (netHeight(netZ.x) + BALL_R) : null;
+  return { T, P, contact, bounces, netZ, netClear, hitNet, gone };
+}
+
+// Aims a groundstroke from `start` (the ball at racket contact) so that its
+// first bounce (the virtual vertex, as for aimServe) lands at the world point
+// (X, Y). Spin bends the ball within its vertical plane (sim accel), so only
+// the elevation needs finding. The landing distance first grows with the
+// elevation, then falls again: drives, topspin and slice take the rising
+// branch (branch 'rise': the lowest elevation that reaches), lobs the falling
+// one (branch 'fall'), at most elMax degrees. Or, given `elevation`
+// (degrees), the speed is found instead (a lob launched at a chosen angle;
+// the distance grows with the speed). The flight is then flown in full
+// (flyStroke, with the net and the fences). Returns flyStroke's result plus
+// { launch, elevation (degrees), speed }, or null when nothing on that branch
+// lands there or the ball does not clear the net by minClear.
+export function aimStroke({
+  start, X, Y, speed, spin = 0, e = 0.75, mu = 0.65, tauC = 0.0045, tMax = 5, elevation = null,
+  branch = 'rise', elMin = -12, elMax = branch === 'fall' ? 45 : 40, minClear = 0.05, eFence = 0.3,
+}) {
+  const dx = X - start[0], dy = Y - start[1];
+  const az = Math.atan2(dy, dx), dist = Math.hypot(dx, dy);
+  const rad = Math.PI / 180;
+  const launchAt = (el, sp) => [sp * Math.cos(el * rad) * Math.cos(az), sp * Math.cos(el * rad) * Math.sin(az), sp * Math.sin(el * rad)];
+  const reach = (vel) => {
+    const r = flyStroke(start, vel, { spin, e, mu, tauC: 0, tMax: 8, net: false, fences: false, stopAtFirst: true, dt: 0.002 });
+    return r.contact ? Math.hypot(r.contact.X - start[0], r.contact.Y - start[1]) : 0;
+  };
+  const finish = (vel, el, sp) => {
+    const r = flyStroke(start, vel, { spin, e, mu, tauC, tMax, eFence });
+    if (!r.contact || r.hitNet || r.netClear === null || r.netClear < minClear) return null;
+    return Object.assign(r, { launch: vel, elevation: el, speed: sp });
+  };
+  if (elevation !== null) {
+    let lo = 2, hi = 70;
+    if (reach(launchAt(elevation, lo)) > dist || reach(launchAt(elevation, hi)) < dist) return null;
+    for (let i = 0; i < 32; i++) {
+      const m = (lo + hi) / 2;
+      if (reach(launchAt(elevation, m)) < dist) lo = m; else hi = m;
+    }
+    const sp = (lo + hi) / 2;
+    return finish(launchAt(elevation, sp), elevation, sp);
+  }
+  const launch = (el) => launchAt(el, speed);
+  const landDist = (el) => reach(launch(el));
+  // the elevation of the longest flight (golden section; the curve has one peak)
+  let a = 5, b = 70;
+  const g = (Math.sqrt(5) - 1) / 2;
+  let c = b - g * (b - a), d = a + g * (b - a), fc = landDist(c), fd = landDist(d);
+  for (let i = 0; i < 18; i++) {
+    if (fc > fd) { b = d; d = c; fd = fc; c = b - g * (b - a); fc = landDist(c); } else { a = c; c = d; fc = fd; d = a + g * (b - a); fd = landDist(d); }
+  }
+  const peak = (a + b) / 2, far = landDist(peak);
+  let lo, hi;
+  if (branch === 'fall') {
+    lo = peak; hi = elMax;
+    if (hi <= lo || landDist(hi) > dist || far < dist) return null;
+  } else {
+    lo = elMin; hi = Math.min(peak, elMax);
+    if (landDist(lo) > dist || landDist(hi) < dist) return null;
+  }
+  for (let i = 0; i < 32; i++) {
+    const m = (lo + hi) / 2;
+    if ((landDist(m) < dist) === (branch !== 'fall')) lo = m; else hi = m;
+  }
+  const el = (lo + hi) / 2;
+  return finish(launch(el), el, speed);
+}
+
+// Truth for a stroke's first bounce, by the rules of stroke mode: the ball is
+// in when any disc of its contact mark touches the far singles court.
+//   u, v:  the virtual vertex (what the app's landing point estimates)
+//   gap:   metres between the mark and the court (<= 0: in; for an in-ball,
+//          minus the distance of its innermost point from the nearest line)
+//   depth: in-balls: from the deepest point of the mark to the outer edge of
+//          the baseline (else null); short: an in-ball landing (u, v) before
+//          the service line's back edge
+//   dir:   'long' | 'wide' | 'net' for outs (the larger miss), else null
+//   side:  'left' | 'right' (hitter's view), as the app reports it
+export function strokeTruth(contact) {
+  const C = STROKE_COURT;
+  const rect = (u, v) => {
+    const du = Math.max(-C.singles - u, u - C.singles), dv = Math.max(-v, v - C.baseline);
+    if (du <= 0 && dv <= 0) return Math.max(du, dv);
+    return Math.hypot(Math.max(du, 0), Math.max(dv, 0));
+  };
+  let gap = Infinity, at = null, reach = -Infinity;
+  for (const m of contact.mark) {
+    const [u, v] = worldToStroke(m.X, m.Y);
+    const g = rect(u, v) - m.a;
+    if (g < gap) { gap = g; at = [u, v]; }
+    reach = Math.max(reach, v + m.a);
+  }
+  const [u, v] = worldToStroke(contact.X, contact.Y);
+  const isIn = gap <= 0;
+  let dir = null;
+  if (!isIn) {
+    const miss = { long: at[1] - C.baseline, wide: Math.max(at[0] - C.singles, -C.singles - at[0]), net: -at[1] };
+    dir = Object.keys(miss).reduce((x, y) => (miss[y] > miss[x] ? y : x));
+  }
+  const su = dir === 'wide' ? at[0] : u;
+  return { u, v, gap, in: isIn, depth: isIn ? Math.max(0, C.baseline - reach) : null, short: isIn && v < C.service, dir, side: su > 0 ? 'right' : su < 0 ? 'left' : null };
+}
+
+// Gap between a stroke's contact mark and the far singles court: <= 0 = in.
+export function strokeMarkGap(contact) {
+  return strokeTruth(contact).gap;
+}
+
+// Shifts a trajectory in time by dt seconds (samples, contact and bounces).
+export function shiftTraj(traj, dt) {
+  const out = { ...traj, T: traj.T.map((t) => t + dt), bounces: (traj.bounces || []).map((b) => ({ ...b, t: b.t + dt })) };
+  if (traj.contact) {
+    out.contact = { ...traj.contact, t: traj.contact.t + dt, t0: traj.contact.t0 + dt, t1: traj.contact.t1 + dt };
+    if (traj.contact.second) out.contact.second = { ...traj.contact.second, t: traj.contact.second.t + dt };
+  }
+  if (traj.netZ) out.netZ = { ...traj.netZ, t: traj.netZ.t + dt };
+  return out;
+}
+
+// The self-feed before a stroke: the hitter drops the ball where it will be
+// struck, from the height that brings it back up to the stroke's start after
+// one bounce (e = 0.75), and hits it at the top. Returns the stroke with that
+// prepended: times shift by the feed's duration (traj.hitT: when struck).
+export function withSelfFeed(stroke, { e = 0.75 } = {}) {
+  const [x, y, z] = stroke.P[0];
+  const h0 = z / (e * e);
+  const t1 = Math.sqrt(2 * (h0 - BALL_R) / 9.81), up = e * 9.81 * t1, t2 = up / 9.81;
+  const T = [], P = [];
+  for (let t = 0; t < t1; t += 0.002) { T.push(t); P.push([x, y, h0 - 4.905 * t * t]); }
+  for (let t = 0; t < t2; t += 0.002) { T.push(t1 + t); P.push([x, y, BALL_R + up * t - 4.905 * t * t]); }
+  const s = shiftTraj(stroke, t1 + t2);
+  return { ...s, T: [...T, ...s.T], P: [...P, ...s.P], hitT: t1 + t2, feedBounce: { t: t1, X: x, Y: y } };
+}
+
+// A trajectory cut where it reaches the net (a ball stopped dead by it), or
+// stopped there and dropping straight down.
+export function cutAtNet(traj, { drop = false } = {}) {
+  const k = traj.P.findIndex((p) => p[1] >= NET_Y - 0.05);
+  if (k < 1) return null;
+  const T = traj.T.slice(0, k), P = traj.P.slice(0, k);
+  if (drop) {
+    const p0 = P[k - 1], t0 = T[k - 1];
+    for (let t = 0.002; t < 1; t += 0.002) {
+      const z = p0[2] - 4.905 * t * t;
+      if (z < BALL_R) break;
+      T.push(t0 + t);
+      P.push([p0[0], p0[1] - 0.05 - 0.3 * t, z]);
+    }
+  }
+  return { T, P, contact: null, bounces: [], netZ: traj.netZ, hitNet: true };
 }

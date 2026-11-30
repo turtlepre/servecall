@@ -77,6 +77,7 @@ const serve = {
     rejoin: 0.35, // s within which a ball lost while still high may reappear low over the court
     arcSpan: 0.45, // s of flight before a bounce used to follow its arc back
     arcMin: 0.12, // ... and at least this much of it must have been seen
+    arcFrom: 0.5, // m past the net (negative: before it) where even the shortest arc the samples allow must meet the ground for a call
     second: 2.0, // s after a report within which no other ball can have come over the net
     flatAge: 1.4, // s: a bounce without a flight fit is called only on a track younger than this
   },
@@ -119,20 +120,53 @@ const stroke = {
     delay: 0.25,
     wait: 1.0,
     overdue: 1.9, // slow topspin balls and lobs take up to 1.5 s from the net to the bounce
-    sameBall: 0.7, // a ball machine feeds every 2 s or faster
+    // With several balls in play (flags.perBall) what belongs to a reported
+    // ball is told by its tracks, not by time: sameBall is only how long a
+    // ball lost before its bounce may still be picked up again; hopping only
+    // spares a track that took a ball up during the arc in question (one that
+    // followed its ball since before the arc began had its first bounce go
+    // unseen, see pipeline.js); second is not used.
+    sameBall: 0.7,
     hopping: 3.0,
     rejoin: 0.35,
     arcSpan: 0.6,
     arcMin: 0.12,
+    // A ball that came over the net, followed back, meets the ground behind
+    // the hitter: in simulation even the shortest arc the samples allow does
+    // so 6 m or more before the net (all but 6 readings of steep mishits in
+    // 3,000 first bounces). A ball hopping on from a bounce that went unseen
+    // meets it near where it bounced, past the net: for mishits that bounced
+    // just behind the net, serve's line 0.5 m past the net called a quarter
+    // of such hops, and the estimate came to 1.5 m before the net from a low
+    // camera at 30 fps. So a groundstroke is called only when its arc began
+    // at least 2 m before the net; one between that and 0.5 m past it is
+    // announced as not judged.
+    arcFrom: -2.0,
     second: 0.9,
-    flatAge: 1.4,
+    // A stroke is followed from the racket, a second or more before it lands
+    // (a lob 2.5 s), so a track's age at the bounce says less than for a serve.
+    flatAge: 2.5,
   },
-  tracker: { refractory: 0.7 }, // two balls can bounce less than 1.2 s apart
-  detector: { maxCands: 20 }, // the far court fills with rolling balls
+  // two balls can bounce less than 1.2 s apart; a bounce is decided a few
+  // frames after it happened, and the 0.6 s of flight before it must still
+  // be held then (unsure.arcSpan)
+  tracker: { refractory: 0.7, keep: 0.9 },
+  // the far court fills with rolling balls; shakeRadius: processed px of
+  // tripod tremble tolerated (detector.js); pace: frames are compared about
+  // 1/pace s apart however fast they come (detector.js stride; a ball
+  // heading at a corner camera moves only a pixel or two per frame at
+  // 60 frames a second), 0 = always the previous two frames
+  detector: { maxCands: 20, shakeRadius: 2, pace: 30 },
   bounce: { v1: [0, 20, -7], v2: [0, 14, 5] }, // a typical groundstroke
   cover: { wideV: [SERVICE_LINE, BASELINE], minFrac: 0.98, minBehind: 2.5 },
   checkCamera: strokeCameraProblem,
-  flags: {},
+  // perBall: several balls are in play at once; reports are kept per ball
+  // (pipeline.js _perBall), not by the one-ball timers.
+  // arcSpin: the first-bounce proof fits the flight with its spin
+  // (refine.js arcBackSpin); topspin bends a groundstroke as much as drag.
+  // sizeInFrame: the detector's ball-size limits come from the part of the
+  // watched volume that is in the picture (pipeline.js _ballSizes).
+  flags: { perBall: true, arcSpin: true, sizeInFrame: true },
 };
 
 export const MODE_KEYS = Object.freeze(['serve', 'stroke']);
