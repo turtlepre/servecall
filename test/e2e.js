@@ -838,11 +838,20 @@ async function runStrokeTouch(browser) {
       none: m(r({ found: [], snapped: [false, false, false, false] })),
       onDoubles: m(r({ found: ['base', 'sideNear', 'service'], snapped: [true, false, false, true], onDoubles: ['sideFar'] })),
       loose: m(r({ snapped: [true, true, false, true] })),
+      // the coverage advice depends on the camera end: from the net end,
+      // moving back does not help, a spot too far past the net is named
+      ...(() => {
+        const c = (end, C) => window.__servecall.messages.coverage({ coverage: { frac: 0.95, behind: 4, wideL: 2, wideR: 2, ok: false }, side: 1, cameraEnd: end, cam: { C } }).text;
+        return { covBack: c('back', [9, 17, 3]), covNetFar: c('net', [9, 6.4, 3]), covNet: c('net', [9, 3, 3]) };
+      })(),
     };
   });
   const msgOk = msgs.all === '라인 4개를 찾아 모서리를 보정했습니다.' && msgs.none.startsWith('라인을 찾지 못해')
     && msgs.onDoubles.includes('먼 사이드라인을 찾지 못해') && msgs.onDoubles.includes('먼 사이드라인 쪽 점이 복식 라인에 찍힌 것 같은데') && !msgs.onDoubles.includes('두 라인을 찾았지만')
-    && msgs.loose.includes('③ 모서리는 두 라인을 찾았지만') && !msgs.loose.includes('①');
+    && msgs.loose.includes('③ 모서리는 두 라인을 찾았지만') && !msgs.loose.includes('①')
+    && msgs.covBack.includes('5%가 화면 밖') && msgs.covBack.includes('더 뒤로')
+    && msgs.covNetFar.includes('네트를 약 6.4m 지난 곳') && msgs.covNetFar.includes('2.5~3m 지난 곳으로 옮기세요') && !msgs.covNetFar.includes('더 뒤로')
+    && msgs.covNet.includes('반대편 베이스라인 쪽을 대각선으로') && !msgs.covNet.includes('옮기세요') && !msgs.covNet.includes('더 뒤로');
   await ctx.close();
   console.log(`[스트로크: 라인 맞춤 안내] 복식 라인 터치: "${dbl.toast.split('\n').find((l) => l.includes('복식')) || '안내 없음'}" · 모서리 오차 ${dblErr.map((e) => e.toFixed(2)).join(' / ')}px · 그 밖의 안내 ${msgOk ? '맞음' : '틀림'}${dblOk && msgOk ? '' : '  ✗'}`);
   if (!msgOk) console.log(msgs);

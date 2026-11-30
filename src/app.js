@@ -786,7 +786,16 @@ function coverageWarning(c) {
     parts.push(`공이 떨어질 곳의 ${Math.max(1, Math.round((1 - cov.frac) * 100))}%가 화면 밖입니다.`);
     say = '코트가 화면에 다 들어오지 않아요';
   }
-  parts.push('카메라를 더 뒤로, 더 높이 옮기거나 방향을 고치고, 줌은 최소로 두세요. 이대로 계속해도 됩니다.');
+  if (c.cameraEnd === 'net') {
+    // From the net end, moving back does not help: the farther past the net
+    // the camera stands, the fewer aims show the whole zone (1x lens, 2.5-3 m
+    // high, 3.5 m outside the doubles line: of 442 aims 110-120 pass at
+    // 2.5 m past the net, 70-80 at 4 m, 30-45 at 5 m, 0-10 at the service
+    // line).
+    const past = c.cam && c.cam.C ? c.cam.C[1] : NaN;
+    if (past > 3.5) parts.push(`카메라가 네트를 약 ${past.toFixed(1)}m 지난 곳에 있는 것으로 계산됩니다. 네트를 2.5~3m 지난 곳으로 옮기세요.`);
+    parts.push('반대편 베이스라인 쪽을 대각선으로 향하게 방향을 고치고, 줌은 최소로 두세요. 이대로 계속해도 됩니다.');
+  } else parts.push('카메라를 더 뒤로, 더 높이 옮기거나 방향을 고치고, 줌은 최소로 두세요. 이대로 계속해도 됩니다.');
   return { text: parts.join(' '), say };
 }
 
