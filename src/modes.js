@@ -77,6 +77,7 @@ const serve = {
     rejoin: 0.35, // s within which a ball lost while still high may reappear low over the court
     arcSpan: 0.45, // s of flight before a bounce used to follow its arc back
     arcMin: 0.12, // ... and at least this much of it must have been seen
+    arcFrom: 0.5, // m past the net (negative: before it) where even the shortest arc the samples allow must meet the ground for a call
     second: 2.0, // s after a report within which no other ball can have come over the net
     flatAge: 1.4, // s: a bounce without a flight fit is called only on a track younger than this
   },
@@ -128,6 +129,17 @@ const stroke = {
     rejoin: 0.35,
     arcSpan: 0.6,
     arcMin: 0.12,
+    // A ball that came over the net, followed back, meets the ground behind
+    // the hitter: in simulation even the shortest arc the samples allow does
+    // so 6 m or more before the net (3 steep mishits dropping just behind the
+    // net in 3,000 balls excepted). A ball hopping on from a bounce that went
+    // unseen meets it where it bounced, past the net: from a mishit that
+    // bounced just behind the net, serve's line 0.5 m past the net called a
+    // third of such hops, and the estimate reached 1.5 m before the net
+    // from a low camera at 30 fps. So a groundstroke is called only when its
+    // arc began at least 2 m before the net; one between that and 0.5 m past
+    // it is announced as not judged.
+    arcFrom: -2.0,
     second: 0.9,
     // A stroke is followed from the racket, a second or more before it lands
     // (a lob 2.5 s), so a track's age at the bounce says less than for a serve.

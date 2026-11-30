@@ -579,7 +579,7 @@ export class Pipeline {
       const landedBefore = !!tr.landed;
       if (ok) tr.landed = true;
       const { tb, arc } = this._arcOf(tr, ok, flat, fit3d, zVertex, b.t);
-      const fromFar = !!arc && court.v - arc.near < U.pastNet;
+      const fromFar = !!arc && court.v - arc.near < U.arcFrom;
       if (arc && arc.far <= 0) tr.foreign = true;
       // A serve was lost a moment ago and this track appeared afterwards:
       // the same ball, picked up again.
@@ -904,7 +904,10 @@ export class Pipeline {
       // back: a reported ball's high second hop must not count as a ball
       // whose first bounce was missed)
       const { tb, arc } = this._arcOf(tr, lane, flat, fit3d, zVertex, b.t);
-      const fromFar = !!arc && court.v - arc.near < U.pastNet;
+      // (called only when even the shortest arc began before unsure.arcFrom:
+      // a hop from a bounce just behind the net that went unseen must not
+      // pass for a ball that came over it)
+      const fromFar = !!arc && court.v - arc.near < U.arcFrom;
       if (arc && arc.far <= 0) tr.foreign = true;
       // a ball lost a moment ago, picked up again by this track
       const lost = this._lostAs(this.losses, tr, U.sameBall);

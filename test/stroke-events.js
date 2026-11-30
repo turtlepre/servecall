@@ -213,6 +213,22 @@ function main() {
     }
   }
 
+  // --- mishits on their own (off the frame: any direction, up to 60 degrees
+  // high, 25-95 km/h), a ball every 3 s. One drops just behind the net with
+  // its first bounce unseen and hops 4.5 m on: that hop must not be called
+  // as its first bounce (it was, at FENCE25 60 fps, before stroke mode's
+  // stricter first-bounce proof, modes.js unsure.arcFrom). (A mishit's
+  // flight here ends after 4.5 s, in the air if need be, and its "놓쳤어요"
+  // can then be counted against the next ball: "call and 놓쳤어요" is not
+  // checked.)
+  {
+    const list = makeStrokes(60, 908, { mix: { mishit: 1 }, tMax: 4.5 });
+    for (const [cfg, fps] of quick ? [['FENCE25', 60]] : [['FENCE30', 30], ['FENCE30', 60], ['FENCE25', 30], ['FENCE25', 60], ['FENCE16', 30]]) {
+      const o = runBalls(spaced(list, 3), { cfg, fps });
+      check(`mishits, ${cfg} ${fps} fps, one every 3 s`, o.falseCalls === 0 && o.wrongClear === 0 && o.silent <= Math.max(1, 0.05 * o.view) && o.ok >= 0.85 * o.view, show(o) + detail(o));
+    }
+  }
+
   // --- a ball machine behind the far baseline, on the camera's side: its
   // feeds are never called, the strokes that answer them are judged
   {

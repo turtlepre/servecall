@@ -131,7 +131,7 @@ const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
     const rect = (r) => r.uMin < r.uMax && r.vMin < r.vMax;
     check(`${key}: zones`, rect(m.zone) && rect(m.viewZone) && rect(m.roi) && rect(m.plausible) && m.roi.height > 0);
     check(`${key}: functions`, ['judge', 'phrase', 'label', 'resolveCorners'].every((f) => typeof m[f] === 'function'));
-    const U = ['minSamples', 'speedFactor', 'pastNet', 'advance', 'bornCeiling', 'pastCeiling', 'delay', 'wait', 'overdue', 'sameBall', 'hopping', 'rejoin', 'arcSpan', 'arcMin', 'second', 'flatAge'];
+    const U = ['minSamples', 'speedFactor', 'pastNet', 'advance', 'bornCeiling', 'pastCeiling', 'delay', 'wait', 'overdue', 'sameBall', 'hopping', 'rejoin', 'arcSpan', 'arcMin', 'arcFrom', 'second', 'flatAge'];
     check(`${key}: timers`, U.every((k) => Number.isFinite(m.unsure[k])), JSON.stringify(m.unsure));
     check(`${key}: frozen`, Object.isFrozen(m) && Object.isFrozen(m.unsure) && Object.isFrozen(m.corners) && Object.isFrozen(m.corners[0].uv) && Object.isFrozen(m.zone));
   }
@@ -141,7 +141,8 @@ const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
   check('serve guide lines are court.js GUIDE_LINES', same(s.guideLines, GUIDE_LINES) && s.depthMarks.length === 0);
   check('serve edge names', same(s.edgeNames, ['네트', '사이드라인', '서비스라인', '센터라인']));
   check('serve zone is the box', same(s.zone, { uMin: 0, uMax: BOX_W, vMin: 0, vMax: BOX_L }) && s.nearBand === NEAR_BAND);
-  check('serve timers unchanged', same(s.unsure, { minSamples: 5, speedFactor: 1.0, pastNet: 0.5, advance: 1.0, bornCeiling: 4.5, pastCeiling: 4.5, delay: 0.25, wait: 1.0, overdue: 0.8, sameBall: 1.5, hopping: 6.0, rejoin: 0.35, arcSpan: 0.45, arcMin: 0.12, second: 2.0, flatAge: 1.4 }));
+  // (arcFrom: the first-bounce proof's line, which was pastNet for serves)
+  check('serve timers unchanged', same(s.unsure, { minSamples: 5, speedFactor: 1.0, pastNet: 0.5, advance: 1.0, bornCeiling: 4.5, pastCeiling: 4.5, delay: 0.25, wait: 1.0, overdue: 0.8, sameBall: 1.5, hopping: 6.0, rejoin: 0.35, arcSpan: 0.45, arcMin: 0.12, arcFrom: 0.5, second: 2.0, flatAge: 1.4 }) && s.unsure.arcFrom === s.unsure.pastNet);
   check('serve engine values unchanged', same(s.roi, { uMin: -2.5, uMax: BOX_W + 2.5, vMin: -3.5, vMax: BOX_L + 5.6, height: 2.4 })
     && same(s.plausible, { uMin: -5, uMax: BOX_W + 5, vMin: -0.3, vMax: BOX_L + 6 })
     && s.tracker.refractory === 1.2 && s.detector.maxCands === 12 && same(s.bounce, { v1: [0, 28, -6.5], v2: [0, 18, 4.9] }));
@@ -170,8 +171,9 @@ const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
     && same(t.plausible, { uMin: -6.5, uMax: 6.5, vMin: -0.3, vMax: 16.0 })
     && same(t.tracker, { refractory: 0.7, keep: 0.9 }) && same(t.detector, { maxCands: 20, shakeRadius: 2, pace: 30 })
     && same(t.flags, { perBall: true, arcSpin: true, sizeInFrame: true }) && same(MODES.serve.flags, {}));
-  // (tuned in simulation, stage E2: flatAge 1.4 -> 2.5 s, as a stroke is followed from the racket)
-  check('stroke timers', same(t.unsure, { minSamples: 5, speedFactor: 1.0, pastNet: 0.5, advance: 1.0, bornCeiling: 9.0, pastCeiling: 4.5, delay: 0.25, wait: 1.0, overdue: 1.9, sameBall: 0.7, hopping: 3.0, rejoin: 0.35, arcSpan: 0.6, arcMin: 0.12, second: 0.9, flatAge: 2.5 }));
+  // (tuned in simulation, stage E2: flatAge 1.4 -> 2.5 s, as a stroke is followed from the racket;
+  // arcFrom -2 m: a groundstroke's arc must begin 2 m before the net, see modes.js)
+  check('stroke timers', same(t.unsure, { minSamples: 5, speedFactor: 1.0, pastNet: 0.5, advance: 1.0, bornCeiling: 9.0, pastCeiling: 4.5, delay: 0.25, wait: 1.0, overdue: 1.9, sameBall: 0.7, hopping: 3.0, rejoin: 0.35, arcSpan: 0.6, arcMin: 0.12, arcFrom: -2.0, second: 0.9, flatAge: 2.5 }));
 }
 
 // --- stroke judgement
@@ -896,6 +898,35 @@ for (const [spot, mirror, fps] of [['FENCE30', 1, 30], ['FENCE30', -1, 60], ['FE
   const one = tallyHidden({ mode: { ...MODES.stroke, flags: { ...MODES.stroke.flags, perBall: false } } });
   check('a ball every second: each hidden bounce is announced, each visible one called', o.unsure === 5 && o.wrong === 0 && o.called === 5, `"not judged" ${o.unsure}/5, called anyway ${o.wrong}, visible called ${o.called}/5`);
   check('... which the one-ball rules of serve practice miss', one.unsure + one.called < 10 && one.wrong === 0, JSON.stringify(one));
+}
+
+// --- a ball dropping just behind the net (a mishit) whose first bounce goes
+// unseen (it came down from above the picture, or frames were lost), and a
+// high hop after it: the hop's landing is not a first bounce and must never
+// be called; the ball is announced as not judged. Serve's proof line (0.5 m
+// past the net) called a third of these hops; unsure.arcFrom (2 m before
+// the net) calls none. (A first bounce that was seen is not affected: a
+// groundstroke's arc meets the ground about 14 m before the net.)
+{
+  const r = rng(31), balls = [];
+  for (let g = 0; balls.length < 24 && g < 2000; g++) {
+    const s = aimStroke({
+      start: [r.range(-2, 3), r.range(-1, 0), r.range(0.8, 1.1)], X: r.range(-3.5, 3.8), Y: NET_Y + r.range(0.45, 1.0),
+      elevation: r.range(60, 72), spin: r.range(-6, 6), e: r.range(0.78, 0.86), mu: 0.65, tauC: 0.0045, tMax: 5,
+    });
+    if (s && s.bounces[1] && s.bounces[1].Y - NET_Y >= 3 && s.bounces[1].Y - NET_Y <= 11.5) balls.push({ traj: s });
+  }
+  const unseen = (i, tl, s) => tl < s.traj.contact.t + 0.1;
+  const old = { ...MODES.stroke, unsure: { ...MODES.stroke.unsure, arcFrom: MODES.stroke.unsure.pastNet } };
+  for (const [spot, fps] of [['FENCE25', 60], ['FENCE16', 30]]) {
+    const count = (mode) => {
+      const ev = runStrokes({ spot, fps, strokes: balls, gap: 4, settings: { mode }, hide: unseen }).events;
+      return { calls: ev.filter((e) => e.type === 'bounce').length, unsure: ev.filter((e) => e.type === 'unsure').length };
+    };
+    const now = count(MODES.stroke), before = count(old);
+    check(`hop after an unseen bounce just behind the net never called, ${spot} ${fps} fps`, balls.length === 24 && now.calls === 0 && now.unsure === balls.length && before.calls > 0,
+      `calls ${now.calls}, "not judged" ${now.unsure} of ${balls.length}; with the line 0.5 m past the net: calls ${before.calls}`);
+  }
 }
 
 console.log(`${passed} passed, ${failed} failed`);
