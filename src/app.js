@@ -950,11 +950,13 @@ function checkShutter() {
 
 // The processing size (pixels) is lowered for a slow phone while it is
 // above this. A stroke ball lands 10-25 m from the camera, 3-5 px across in
-// the picture, and much smaller the farthest are no longer found: on the
-// stroke test clip every ball is called at 292 500 pixels (where this stops)
-// but not at 219 375 (where serve stops). (With the court filling the
-// picture, the ball's processed size hardly depends on the camera's
-// resolution: a larger picture is scaled down more.)
+// the picture, and the smaller it is processed the less exactly it is
+// found: from the recommended spot (test/stroke-accuracy.js FENCE30, 30 fps,
+// 59 balls in view) 58 are called, with a 90 % landing error of 2.6 cm, at
+// 292 500 pixels (where this stops), but 57 with 5.6 cm at 219 375 (where
+// serve stops). Every ball of the e2e stroke clip is called at 292 500.
+// (With the court filling the picture, the ball's processed size hardly
+// depends on the camera's resolution: a larger picture is scaled down more.)
 const MIN_PIXELS = { serve: 220000, stroke: 300000 };
 
 // Phones that cannot keep up get a smaller processing region.
