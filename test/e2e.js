@@ -617,6 +617,14 @@ async function runStrokeCamera(browser) {
     && panel.stored.length === want.length && panel.stored.every((c) => c.mode === 'stroke' && typeof c.depth !== 'undefined');
   console.log(`[스트로크: 판정 화면] 오늘 공 ${panel.total} · 인 ${panel.inText} · 평균 깊이 ${panel.depth} · 지도 점 ${panel.dots}개 · 마지막 "${panel.verdict.join(' ')}" · 저장된 기록 ${panel.stored.length}개 (mode ${[...new Set(panel.stored.map((c) => c.mode))].join(',')})`);
   console.log(`  깊이별: ${panel.rows.map((r) => `${r[0]} ${r[1]}`).join(' / ')}${panelOk ? '' : '  ✗'}`);
+  // A phone held sideways (780×360): every number whole, none cut off.
+  await page.setViewportSize({ width: 780, height: 360 });
+  await page.waitForTimeout(200);
+  const cut = await page.evaluate(() => [...document.querySelectorAll('#judge .stats-col:not([hidden]) dd')]
+    .filter((dd) => dd.getBoundingClientRect().right > dd.closest('.stats-col').getBoundingClientRect().right + 0.5)
+    .map((dd) => dd.textContent));
+  await page.setViewportSize({ width: 900, height: 420 });
+  console.log(`[스트로크: 가로 780×360 판정 화면] ${cut.length ? `잘린 숫자 ${cut.join(', ')}  ✗` : '숫자가 모두 보임'}`);
 
   // Each mode keeps its own corners and stats, across a reload. (A serve
   // call kept from before there were modes has no mode: it is a serve.)
@@ -665,7 +673,7 @@ async function runStrokeCamera(browser) {
     && prevServe && loadedServe && !prevNet;
   console.log(`[스트로크: 다시 열기] 모드 ${r1.mode} · 카메라 쪽 ${r1.end} · 오늘 공 ${strokeTotal} · 스트로크 [기록 지우기] 뒤 ${cleared}, 서브 통계는 그대로 ${serveStats.serve} (모드 없는 예전 기록) · [지난 위치] 스트로크 ${prevStroke && loadedStroke ? '스트로크 점' : '없음'} · 서브 ${prevServe && loadedServe ? '서브 점' : '없음'} · 네트 쪽 ${prevNet ? '보임' : '숨김'}${keepOk ? '' : '  ✗'}`);
   if (errors.length) console.log('page errors:', errors);
-  return choices && calibOk && callsOk && panelOk && keepOk && !errors.length;
+  return choices && calibOk && callsOk && panelOk && !cut.length && keepOk && !errors.length;
 }
 
 // The back-court corners by touch, starting at the near baseline corner;
