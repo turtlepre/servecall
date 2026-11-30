@@ -606,7 +606,8 @@ async function runStrokeCamera(browser) {
     serveStats: document.querySelector('#statTotal').getClientRects().length > 0,
     strokeStats: document.querySelector('#sTotal').getClientRects().length > 0 && document.querySelector('#depthHist').getClientRects().length > 0,
     verdict: [document.querySelector('#verdictMain').textContent, document.querySelector('#verdictSub').textContent],
-    stored: JSON.parse(localStorage.getItem('servecall.calls.v1') || '[]'),
+    // (calls are written every few seconds while judging: write them now)
+    stored: (window.__servecall.saveCalls(), JSON.parse(localStorage.getItem('servecall.calls.v1') || '[]')),
   }));
   if (shotsDir) await page.screenshot({ path: join(shotsDir, 'judge-stroke.png') });
   const ins = want.filter((s) => s.in).length;
@@ -767,8 +768,8 @@ async function runStrokeTouch(browser) {
   console.log(`[스트로크: 반대 방향으로 돌며 찍었을 때] 번호 네 가지 모두 받지 않음 ${tries.every((t) => t.calib) ? '예' : '아니오'} · 네 번째에 처음부터 다시 찍으라는 안내 ${restart(tries[3]) ? '예' : '아니오'} (음성 "${tries[3].said}") · 다시 찍은 뒤 ${retapped ? '받음' : '안 받음'}${reversedOk && retapped ? '' : '  ✗'}`);
 
   // The camera end chosen does not match the spot: refused, and the end
-  // named as the thing to check once the baseline corners are right (not
-  // simply to switch: taps turned half round would then be taken).
+  // named first as the thing to check, before the lines, and no renumbering
+  // suggested (with the wrong end, taps turned half round would be taken).
   await page.click('#stopBtn');
   await page.click('#endSeg [data-end="net"]');
   await page.click('#startCam');
@@ -779,8 +780,9 @@ async function runStrokeTouch(browser) {
   await page.waitForTimeout(300);
   const endHint = await page.textContent('#stepHint');
   const endSaid = await page.evaluate(() => window.__servecall.voice.spoken.at(-1)?.text || '');
-  const endOk = (await page.isVisible('#calib')) && endHint.includes("(지금 '네트 쪽')") && endHint.includes('①②를 베이스라인에 바르게 찍었는데도')
-    && endSaid === '모서리 순서나 위치를 확인해 주세요. 화면에 안내가 있어요' && endInfo.includes('카메라: 네트 쪽');
+  const endOk = (await page.isVisible('#calib')) && endHint.includes("지금 고른 쪽: '네트 쪽'") && endHint.indexOf('먼저 홈 화면의 "카메라를 둔 쪽"') >= 0
+    && endHint.indexOf('먼저 홈 화면의 "카메라를 둔 쪽"') < endHint.indexOf('①②를 베이스라인의 두 끝에') && !endHint.includes('[이름 돌리기]')
+    && endSaid === '카메라를 둔 쪽을 확인해 주세요. 화면에 안내가 있어요' && endInfo.includes('카메라: 네트 쪽');
   await page.click('#calibBack');
   await page.click('#endSeg [data-end="back"]');
   await page.click('#startCam');
@@ -804,6 +806,28 @@ async function runStrokeTouch(browser) {
   const dblErr = dbl.pts.map((p, i) => Math.hypot(p[0] - T[i][0], p[1] - T[i][1]));
   const dblMsg = '가까운 사이드라인 쪽 모서리가 복식 라인에 찍혀 있어 단식 라인으로 옮겼습니다';
   const dblOk = dbl.toast.includes(dblMsg) && dblErr.every((e) => e < 1.5);
+  // A "놓쳤어요" for a ball older than the one just called (several balls in
+  // play; a lost ball is reported up to two seconds late) neither cuts the
+  // call's words off nor takes its place on the screen: only its beep, and
+  // it is counted. One for a newer ball is shown and said.
+  const stale = await page.evaluate(async () => {
+    const a = window.__servecall, wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const said = () => a.voice.spoken.map((x) => x.text);
+    const missed = () => document.querySelector('#sDetail')?.textContent ?? ''; // ("판정 못 함 N")
+    const before = missed();
+    a.emit({ type: 'bounce', t: 1000, mode: 'stroke', method: '3d', court: { u: 1, v: 9 }, call: { in: true, dir: null, gap: -1.5, near: false, u: 1, v: 9, depth: 2.9, short: false, side: 'right' } });
+    await wait(50);
+    a.emit({ type: 'unsure', t: 999.4, why: 'lost', mode: 'stroke' });
+    await wait(700);
+    const old = { main: document.querySelector('#verdictMain').textContent, said: said().slice(-2), missed: missed() };
+    a.emit({ type: 'unsure', t: 1001, why: 'lost', mode: 'stroke' });
+    await wait(700);
+    return { before, old, newer: document.querySelector('#verdictMain').textContent, said: said().at(-1) };
+  });
+  // (the call's words come after its beep: before or after the quiet one)
+  const staleOk = stale.old.main === 'IN' && stale.old.said.includes('[beep] 놓쳤어요') && stale.old.said.includes('인. 2미터 90 안쪽') && stale.old.missed !== stale.before
+    && stale.newer === '?' && stale.said === '놓쳤어요';
+  console.log(`[스트로크: 앞 공의 놓쳤어요] 방금 판정 뒤 앞 공의 "놓쳤어요": 화면 ${stale.old.main}, 말 ${JSON.stringify(stale.old.said)}, 판정 못 함 ${stale.before} → ${stale.old.missed} · 뒤 공의 "놓쳤어요": 화면 ${stale.newer}, 말 "${stale.said}"${staleOk ? '' : '  ✗'}`);
   // The rarer reports, from made-up snapping results.
   const msgs = await page.evaluate(() => {
     const m = window.__servecall.messages.strokeSnap;
@@ -823,7 +847,7 @@ async function runStrokeTouch(browser) {
   console.log(`[스트로크: 라인 맞춤 안내] 복식 라인 터치: "${dbl.toast.split('\n').find((l) => l.includes('복식')) || '안내 없음'}" · 모서리 오차 ${dblErr.map((e) => e.toFixed(2)).join(' / ')}px · 그 밖의 안내 ${msgOk ? '맞음' : '틀림'}${dblOk && msgOk ? '' : '  ✗'}`);
   if (!msgOk) console.log(msgs);
   if (errors.length) console.log('page errors:', errors);
-  return touchOk && refusedOk && cleared && fixed && accepted && reversedOk && retapped && endOk && endBack && dblOk && msgOk && !errors.length;
+  return touchOk && refusedOk && cleared && fixed && accepted && reversedOk && retapped && endOk && endBack && dblOk && staleOk && msgOk && !errors.length;
 }
 
 // The stroke video as a file, at normal speed.
@@ -874,9 +898,17 @@ async function runStrokeSlow(browser) {
   const events = await page.evaluate(() => window.__servecall.state.events);
   const spoken = await page.evaluate(() => window.__servecall.voice.spoken);
   const left = await page.evaluate(() => window.__servecall.pipe.s.maxPixels);
+  // Each mode keeps its own processing size: serve practice in the same page
+  // starts at its own size, not at stroke's lowered one, and stroke gets its
+  // own back.
+  await page.click('#stopBtn');
+  await page.click('#modeSeg [data-mode="serve"]');
+  const inServe = await page.evaluate(() => window.__servecall.pipe.s.maxPixels);
+  await page.click('#modeSeg [data-mode="stroke"]');
+  const backInStroke = await page.evaluate(() => window.__servecall.pipe.s.maxPixels);
   await ctx.close();
-  const sizesOk = sizes.length === 2 && sizes[0] === 390000 && sizes[1] === 292500 && left === 292500;
-  console.log(`\n[스트로크: 느린 폰] 분석 크기 ${[520000, ...sizes].join(' → ')}${sizesOk ? '' : '  ✗'}`);
+  const sizesOk = sizes.length === 2 && sizes[0] === 390000 && sizes[1] === 292500 && left === 292500 && inServe === 520000 && backInStroke === 292500;
+  console.log(`\n[스트로크: 느린 폰] 분석 크기 ${[520000, ...sizes].join(' → ')} · 서브로 바꾸면 ${inServe}, 다시 스트로크 ${backInStroke}${sizesOk ? '' : '  ✗'}`);
   if (errors.length) console.log('page errors:', errors);
   return compareStrokes('스트로크: 느린 폰, 영상 파일 (1배속)', events, spoken) && sizesOk && !errors.length;
 }

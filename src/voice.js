@@ -180,10 +180,17 @@ export class Voice {
     }
   }
 
-  // The ball came over but could not be judged.
-  announceUnsure() {
+  // The ball came over but could not be judged. quiet: a ball older than
+  // the one just called (several balls in play): only the beep, which does
+  // not cut off the words of that call (none in voice-only mode).
+  announceUnsure({ quiet = false } = {}) {
     this.lastCallAt = Date.now();
     const text = '놓쳤어요';
+    if (quiet) {
+      this.spoken.push({ at: Date.now(), text: `[beep] ${text}` });
+      if (this.mode !== 'voice') this.beep('unsure');
+      return;
+    }
     if (this.mode === 'beep') {
       this.spoken.push({ at: Date.now(), text: `[beep] ${text}` });
       this.beep('unsure');

@@ -24,8 +24,10 @@ const KEYS = { settings: 'servecall.settings.v1', calib: 'servecall.calib.v1', c
 const CALIB_KEYS = { serve: KEYS.calib, stroke: 'servecall.calib.stroke.v1' };
 const SINCE_KEYS = { serve: 'servecall.since.v1', stroke: 'servecall.since.stroke.v1' };
 // Calls kept (both modes together, oldest dropped first). An hour of stroke
-// practice, a ball every 2-3 s, makes well over a thousand.
+// practice, a ball every 2-3 s, makes well over a thousand. The stats count
+// today's calls only, so none older than CALLS_DAYS is kept either.
 const MAX_CALLS = 5000;
+const CALLS_DAYS = 14;
 
 // mode: 'serve' | 'stroke'; cameraEnd (stroke): which end of the far back
 // court the camera stands at, 'back' (behind the baseline or at a side fence
@@ -55,8 +57,9 @@ const state = {
   snapResult: null,
   running: false,
   vfc: 0,
-  calls: (() => { const c = loadJSON(KEYS.calls, []); return Array.isArray(c) ? c.filter((x) => x && typeof x === 'object') : []; })(),
+  calls: (() => { const c = loadJSON(KEYS.calls, []); return Array.isArray(c) ? c.filter((x) => x && typeof x === 'object') : []; })(), // (pruneCalls below)
   last: null,
+  lastCall: null, // { t (the call's bounce time), at (performance.now()) } of the last call
   debug: false,
   procMs: 0,
   frames: 0,
@@ -80,6 +83,7 @@ const state = {
   refusals: null, // { set, orders }: the numberings of these points refused so far (stroke)
   zoomWarned: false,
 };
+pruneCalls();
 
 // ---------------------------------------------------------------- screens --
 
@@ -197,14 +201,28 @@ function applyModeUI() {
   $('#court')?.setAttribute('aria-label', key === 'stroke' ? '최근 공이 떨어진 위치' : '최근 서브가 떨어진 위치');
 }
 
+// The processing size adaptSpeed has come down to, per mode: each mode has
+// its own floor (MIN_PIXELS), and the one pipeline holds only the active
+// mode's size, so a slow serve session must not leave stroke practice below
+// its floor, nor the other way round.
+const procPixels = { serve: pipe.s.maxPixels, stroke: pipe.s.maxPixels };
+
+// Puts the pipeline in this mode, at this mode's processing size.
+function usePipeMode(key) {
+  if (pipe.mode.key === key) return;
+  procPixels[pipe.mode.key] = pipe.s.maxPixels;
+  pipe.setMode(key);
+  pipe.setMaxPixels(procPixels[key]);
+}
+
 // The mode is chosen on the home screen only: a calibration, the stats and
 // the map on the other screens all belong to one mode.
 function chooseMode(key) {
   if (!MODE_KEYS.includes(key) || state.screen !== 'home') return;
   settings.mode = key;
   saveSettings();
-  if (pipe.mode.key !== key) pipe.setMode(key);
-  state.last = null;
+  usePipeMode(key);
+  state.last = null; state.lastCall = null;
   applyModeUI();
   // (the judging screen shows this mode's stats from now on)
   renderStats();
@@ -344,7 +362,7 @@ function startCalibration({ keepPoints = false } = {}) {
   stopLoop();
   // The pipeline runs the mode chosen on the home screen; the corners mean
   // other lines in each mode, so this comes before any of them is placed.
-  if (pipe.mode.key !== settings.mode) pipe.setMode(settings.mode);
+  usePipeMode(settings.mode);
   if (!keepPoints) {
     const saved = savedCalib();
     state.pts = [null, null, null, null];
@@ -520,7 +538,7 @@ function bindCalibration() {
     }
   };
   $('#calibDone').onclick = finishCalibration;
-  $('#calibBack').onclick = () => { stopStream(); video.pause(); releaseWake(); state.last = null; show('home'); };
+  $('#calibBack').onclick = () => { stopStream(); video.pause(); releaseWake(); state.last = null; state.lastCall = null; show('home'); };
   $('#camSelect').onchange = async (e) => {
     try {
       await openCamera(e.target.value);
@@ -649,7 +667,17 @@ function finishCalibration() {
 // turned half round are taken, and the court with them (every call wrong).
 const REFUSED_SAY = {
   pastNet: '카메라가 네트 너머로 계산돼요. 화면 안내를 보세요',
+  fov: '줌을 1배로 해 주세요. 화면에 안내가 있어요',
+  end: '카메라를 둔 쪽을 확인해 주세요. 화면에 안내가 있어요',
 };
+// Refusals that are about the camera itself (a zoomed or narrow lens, a
+// height no camera has), not about the numbering: renumbering cannot help,
+// and the numbering that got this far says what to fix. The other codes
+// are what wrong numberings give too ('pastNet' as well: the numbering
+// turned half round puts a back-fence camera's twin beside the net), so
+// 'pastNet' only adds its advice to the hint to tap again.
+const CAMERA_CODES = new Set(['camera', 'fov', 'height']);
+const NEAR_NET_TEXT = '카메라를 네트 바로 옆에 두었다면 네트를 2.5~3m 지난 곳으로 옮기세요.';
 const TRY_TURNS = '라인 이름이 실제와 다르면 [이름 돌리기]로 번호를 바꾸고 [완료]를 다시 누르세요.';
 const allTurnsText = (end) => `번호를 네 가지로 모두 돌려도 받지 않습니다. 모서리를 반대 방향으로 돌며 찍은 것 같으니 [처음부터]를 누르고, ①(카메라에 가장 가까운 베이스라인 모서리)에서 베이스라인을 따라 ②로 찍으세요. 그래도 같으면 홈 화면의 "카메라를 둔 쪽"(지금 '${END_NAMES[end]}')이 카메라를 실제로 둔 쪽과 맞는지 확인하세요.`;
 // The tapped points as a set (renumbering does not change it).
@@ -657,26 +685,37 @@ const pointSet = (pts) => JSON.stringify(pts.map((p) => p.map((x) => Math.round(
 function refused(err) {
   const code = err?.code;
   const set = pointSet(state.pts);
-  if (state.refusals?.set !== set) state.refusals = { set, orders: new Set() };
+  if (state.refusals?.set !== set) state.refusals = { set, orders: new Set(), codes: new Set(), camera: null };
   state.refusals.orders.add(JSON.stringify(state.pts));
+  state.refusals.codes.add(code);
+  if (CAMERA_CODES.has(code)) state.refusals.camera = err;
   const allTurns = state.refusals.orders.size >= 4;
+  // (every numbering refused, one of them for the camera itself: that is
+  // the reason to show, not "you went round the other way")
+  const cameraErr = allTurns ? state.refusals.camera : null;
   const parts = [];
   // (held upright, no numbering fits: the phone has to be turned first)
   if (isPortrait()) parts.push(portraitText(), err?.message || '모서리 위치를 확인해 주세요.');
-  else if (allTurns) parts.push(allTurnsText(settings.cameraEnd));
-  else {
+  else if (cameraErr) parts.push(cameraErr.message);
+  else if (allTurns) {
+    parts.push(allTurnsText(settings.cameraEnd));
+    if (state.refusals.codes.has('pastNet')) parts.push(NEAR_NET_TEXT);
+  } else {
     parts.push(err?.message || '모서리 위치를 확인해 주세요.');
-    if (code === 'end') parts.push(`①②를 베이스라인에 바르게 찍었는데도 이 안내가 나오면 홈 화면의 "카메라를 둔 쪽"(지금 '${END_NAMES[settings.cameraEnd]}')이 카메라를 실제로 둔 쪽과 맞는지 확인하세요.`);
-    // ('farSide' already says to start again)
-    if (code !== 'farSide') parts.push(TRY_TURNS);
+    // ('end': the camera end is named first, and no renumbering suggested:
+    // with the wrong end chosen, the numbering turned half round is taken,
+    // and the court with it; 'farSide' already says to start again)
+    if (code === 'end') parts.push(`지금 고른 쪽: '${END_NAMES[settings.cameraEnd]}'.`);
+    else if (code !== 'farSide') parts.push(TRY_TURNS);
   }
   const text = parts.join(' ');
   state.calibError = { text, pts: JSON.stringify(state.pts) };
   dropToast(portraitText()); // (this one says it again, first)
   toast(text, 10000);
   voice.say(isPortrait() ? '폰을 가로로 돌려 주세요. 화면에 안내가 있어요'
-    : allTurns ? '모서리를 처음부터 다시 찍어 주세요. 화면에 안내가 있어요'
-      : REFUSED_SAY[code] || '모서리 순서나 위치를 확인해 주세요. 화면에 안내가 있어요');
+    : cameraErr ? REFUSED_SAY[cameraErr.code] || '카메라 위치와 줌을 확인해 주세요. 화면에 안내가 있어요'
+      : allTurns ? '모서리를 처음부터 다시 찍어 주세요. 화면에 안내가 있어요'
+        : REFUSED_SAY[code] || '모서리 순서나 위치를 확인해 주세요. 화면에 안내가 있어요');
   updateCalibUI();
 }
 
@@ -848,6 +887,7 @@ function startLoop() {
 
 function stopLoop() {
   state.running = false;
+  flushCalls(); // (written now that no frames are waiting)
   stopWatch();
   if (state.vfc) {
     try { video.cancelVideoFrameCallback?.(state.vfc); } catch { /* ignore */ }
@@ -975,21 +1015,37 @@ function adaptSpeed() {
   }
 }
 
-// The calls are kept in storage, written shortly after each one (a burst of
-// calls costs one write) and at once when the page is hidden.
+// The calls are kept in storage. Each write serialises all of them on the
+// thread that processes the frames (5000 stroke calls: 0.7 MB, 20 ms on a
+// slow phone, a dropped frame at 60 fps), so during practice they are
+// written at most every CALLS_SAVE_MS (a burst of calls costs one write),
+// and at once when judging stops or the page is hidden.
+const CALLS_SAVE_MS = 10000;
 let callsTimer = 0;
 function saveCalls() {
   clearTimeout(callsTimer);
   callsTimer = 0;
   saveJSON(KEYS.calls, state.calls);
 }
+function flushCalls() {
+  if (callsTimer) saveCalls();
+}
+// Drops the calls older than CALLS_DAYS, and the oldest beyond MAX_CALLS.
+// (They are kept in time order; one without a time counts as old.)
+function pruneCalls() {
+  const c = state.calls, from = Date.now() - CALLS_DAYS * 86400000;
+  let k = 0;
+  while (k < c.length && !(c[k].at >= from)) k++;
+  k = Math.max(k, c.length - MAX_CALLS);
+  if (k > 0) c.splice(0, k);
+}
 function addCall(rec) {
   state.calls.push(rec);
-  if (state.calls.length > MAX_CALLS) state.calls.splice(0, state.calls.length - MAX_CALLS);
-  if (!callsTimer) callsTimer = setTimeout(saveCalls, 400);
+  pruneCalls();
+  if (!callsTimer) callsTimer = setTimeout(saveCalls, CALLS_SAVE_MS);
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && callsTimer) saveCalls(); });
-window.addEventListener('pagehide', () => { if (callsTimer) saveCalls(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushCalls(); });
+window.addEventListener('pagehide', flushCalls);
 
 function onCall(ev) {
   const call = ev.call;
@@ -1002,19 +1058,32 @@ function onCall(ev) {
   // storage, so that the label says what the voice says)
   if (M.key === 'stroke') Object.assign(state.last, { gap: call.gap, depth: call.depth });
   state.events.push({ t: ev.t, u: ev.court.u, v: ev.court.v, in: call.in, method: ev.method, mode: M.key, call: { ...call } });
+  state.lastCall = { t: ev.t, at: performance.now() };
   voice.announce(call, M.phrase(call));
   renderVerdict(state.last);
   renderStats();
   renderCourt();
 }
 
+// A "not judged" for a ball that bounced or was lost before the ball just
+// called (stroke: several balls in play, and a lost ball is reported up to
+// a second or two late), arriving within this many ms of that call, must
+// not cut its words off nor take its place on the screen: the player would
+// hear and see "not judged" for the ball just hit.
+const STALE_UNSURE_MS = 2000;
+
 // The ball was followed over the net but its bounce could not be judged.
 function onUnsure(ev) {
   addCall({ at: Date.now(), mode: ev.mode || pipe.mode.key, unsure: true });
-  state.last = { unsure: true, shownAt: performance.now() };
   state.unsureEvents.push({ t: ev.t });
-  voice.announceUnsure();
-  renderVerdict(state.last);
+  const lc = state.lastCall;
+  const stale = !!lc && ev.t < lc.t && performance.now() - lc.at < STALE_UNSURE_MS;
+  // (an older ball's: counted, and only its beep while the call is said)
+  voice.announceUnsure({ quiet: stale });
+  if (!stale) {
+    state.last = { unsure: true, shownAt: performance.now() };
+    renderVerdict(state.last);
+  }
   renderStats();
 }
 
@@ -1699,7 +1768,7 @@ function bindJudge() {
     const key = pipe.mode.key; // (each mode's stats are cleared on their own)
     state.since[key] = Date.now(); // kept in memory too: storage can be unavailable
     saveJSON(SINCE_KEYS[key], state.since[key]);
-    state.last = null;
+    state.last = null; state.lastCall = null;
     renderStats();
     renderCourt();
     renderVerdict(null);
@@ -1717,7 +1786,7 @@ function bindJudge() {
     video.pause();
     releaseWake();
     voice.hush();
-    state.last = null; // the next session starts from "waiting", not from the last call
+    state.last = null; state.lastCall = null; // the next session starts from "waiting", not from the last call
     show('home');
   };
   $('#dimBtn').onclick = () => { $('#dim').hidden = false; };
@@ -1769,4 +1838,6 @@ window.__servecall = {
     updateCalibUI();
   },
   finish: () => finishCalibration(),
+  saveCalls: () => flushCalls(),
+  emit: (ev) => (ev.type === 'unsure' ? onUnsure(ev) : onCall(ev)), // (an event as the pipeline gives it)
 };
