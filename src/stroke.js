@@ -19,7 +19,15 @@ export const SINGLES_HALF = 4.115; // court centre to the outer edge of a single
 export const DOUBLES_HALF = 5.485; // ... of a doubles sideline
 export const BASELINE = 11.885; // net to the outer edge of the far baseline
 export const SERVICE_LINE = 6.40; // net to the back edge of the service line
-export const STROKE_NEAR_BAND = 0.10; // m: a call this close to a line is "close"
+// m: a call this close to a line is "close" ("인. 라인 근처"). Chosen from the
+// simulated landing error (test/stroke-accuracy.js: taps 1.5 px off and
+// snapped, 5 % of frames lost): 90 % of calls fall within 1.7-3.7 cm from
+// the recommended back-fence corner 2.5-3 m high and within 4.4 cm from a
+// 1.6 m tripod, and within 4-7 cm with 0.5 px of noise on every detection
+// (test/stroke-events.js). Real courts add lens distortion, wind and poorer
+// light, so the band is about three times the recommended spot's 90 %
+// error, as serve's 10 cm is.
+export const STROKE_NEAR_BAND = 0.10;
 
 export const STROKE_ZONE = Object.freeze({ uMin: -SINGLES_HALF, uMax: SINGLES_HALF, vMin: 0, vMax: BASELINE });
 // What the camera has to see: from 1.4 m before the service line to 3 m past
