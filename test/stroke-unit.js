@@ -19,6 +19,7 @@ import {
 import { CORNERS, GUIDE_LINES, NEAR_BAND, BOX_W, BOX_L, CONTACT_RADIUS, judgeMark, phrase, label, rectSignedDistance } from '../src/court.js';
 import { contactMark, nominalMark, NOMINAL_SERVE } from '../src/bounce.js';
 import { applyH, homography } from '../src/geometry.js';
+import { arcBack, arcBackSpin } from '../src/refine.js';
 import { makeCamera, aimServe, aimStroke, ballAt, rng, boxToWorld, NET_Y, BALL_R } from './sim.js';
 import { makeServes } from './accuracy.js';
 
@@ -166,8 +167,8 @@ const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
   check('stroke depth marks 1, 2 and 3 m past the baseline', t.depthMarks.length > 0 && same([...new Set(t.depthMarks.map((m) => +(m[0][1] - BASELINE).toFixed(3)))].sort(), [1, 2, 3]));
   check('stroke engine values', same(t.roi, { uMin: -6.1, uMax: 6.1, vMin: -2.5, vMax: 15.9, height: 4.0 })
     && same(t.plausible, { uMin: -6.5, uMax: 6.5, vMin: -0.3, vMax: 16.0 })
-    && same(t.tracker, { refractory: 0.7 }) && same(t.detector, { maxCands: 20 })
-    && same(t.flags, { perBall: true }) && same(MODES.serve.flags, {}));
+    && same(t.tracker, { refractory: 0.7, keep: 0.9 }) && same(t.detector, { maxCands: 20 })
+    && same(t.flags, { perBall: true, arcSpin: true }) && same(MODES.serve.flags, {}));
   // (tuned in simulation, stage E2: flatAge 1.4 -> 2.5 s, as a stroke is followed from the racket)
   check('stroke timers', same(t.unsure, { minSamples: 5, speedFactor: 1.0, pastNet: 0.5, advance: 1.0, bornCeiling: 9.0, pastCeiling: 4.5, delay: 0.25, wait: 1.0, overdue: 1.9, sameBall: 0.7, hopping: 3.0, rejoin: 0.35, arcSpan: 0.6, arcMin: 0.12, second: 0.9, flatAge: 2.5 }));
 }
@@ -792,6 +793,40 @@ for (const [spot, mirror, fps] of [['FENCE30', 1, 30], ['FENCE30', -1, 60], ['FE
     slot = end;
   }
   check('serve calls carry mode "serve" and today\'s call fields', events.length === 4 && events.every((e) => e.type === 'bounce' && e.mode === 'serve' && same(Object.keys(e.call).sort(), ['dir', 'gap', 'in', 'near', 'u', 'v'])), `${events.length} events`);
+}
+
+// --- the first-bounce proof with the spin fitted (refine.js arcBackSpin):
+// balls landing near the camera's sideline fly almost straight at a low
+// corner camera, and arcBack, allowing any spin, cannot prove they came over
+// the net; with the spin fitted the arc is pinned down. Their second bounces
+// are never proved.
+{
+  const cam = camera('FENCE16');
+  const pipe = new Pipeline({ mode: 'stroke' });
+  pipe.setCalibration(tapsFor(cam, 1), W, H);
+  const C = pipe.calib.cam, rn = rng(5);
+  let oldProved = 0, proved = 0, second = 0, bracket = 0;
+  const cases = [[5.3, 6.5, 25, 17], [4.4, 5.7, 29, 13], [5.5, 6.3, 23, 11], [4.3, 7.2, 27, 23]];
+  for (const [X, v, speed, spin] of cases) {
+    const s = aimStroke({ start: [0.8, -0.6, 0.9], X, Y: NET_Y + v, speed, spin, e: 0.78, mu: 0.65 });
+    const c = s.contact, B = [c.X, c.Y - NET_Y, c.zVertex];
+    const pts = (t0, t1) => {
+      const out = [];
+      for (let t = t0; t < t1 - 1e-6; t += 1 / 30) { const q = cam.project(ballAt(s, t)); out.push({ t, x: q[0] + rn.gauss() * 0.3, y: q[1] + rn.gauss() * 0.3 }); }
+      return out;
+    };
+    const p1 = pts(c.t - 0.6, c.t);
+    const a = arcBack(C, B, c.t, p1), b = arcBackSpin(C, B, c.t, p1);
+    if (a && B[1] - a.near < 0.5) oldProved++;
+    if (b && B[1] - b.near < 0.5 && b.rms < 1) proved++;
+    const b2 = s.bounces[1], B2 = [b2.X, b2.Y - NET_Y, BALL_R];
+    const sp = arcBackSpin(C, B2, b2.t, pts(Math.max(c.t + 0.01, b2.t - 0.6), b2.t));
+    if (sp && B2[1] - sp.near < 0.5) second++;
+    if (sp && sp.near <= B2[1] - B[1] + 0.05 && sp.far >= B2[1] - B[1] - 0.05) bracket++;
+  }
+  check('arcBackSpin proves camera-side first bounces arcBack cannot', proved === cases.length && oldProved < cases.length, `spin fit ${proved}, arcBack ${oldProved} of ${cases.length}`);
+  check('arcBackSpin never proves a second bounce, and brackets its arc', second === 0 && bracket === cases.length, `proved ${second}, bracketed ${bracket}`);
+  check('stroke mode uses it; serve does not', MODES.stroke.flags.arcSpin === true && !MODES.serve.flags.arcSpin);
 }
 
 // --- several balls in play: the next ball is in flight when one is reported

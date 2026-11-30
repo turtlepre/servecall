@@ -11,7 +11,7 @@ import { BALL_R } from './court.js';
 import { bounceParams, contactMark, nominalMark, VERTEX_HEIGHT_DEFAULT } from './bounce.js';
 import { Detector } from './detector.js';
 import { Tracker, TRACKER_DEFAULTS } from './tracker.js';
-import { refineBounceBest, arcBack } from './refine.js';
+import { refineBounceBest, arcBack, arcBackSpin } from './refine.js';
 import { FrameClock } from './timing.js';
 import { getMode } from './modes.js';
 
@@ -95,6 +95,11 @@ function mergeNear(cands) {
   return out;
 }
 
+// px: an arc fitted with its spin (arcBackSpin) is used only when it fits
+// the samples this closely; worse means the window holds something else (a
+// racket, another bounce, a ball picked up wrongly).
+const SPIN_FIT_RMS = 2.0;
+
 export const DEFAULT_SETTINGS = {
   threshold: 30, // detector sensitivity (lower = more sensitive)
   maxPixels: 520000, // region larger than this is downscaled before processing
@@ -116,10 +121,12 @@ export class Pipeline {
     this._applyMode();
   }
 
-  // Detector and tracker settings that belong to the practice mode.
+  // Detector and tracker settings that belong to the practice mode. (What
+  // one mode sets and the other leaves alone goes back to its default, so
+  // that serve practice after groundstrokes is serve practice as ever.)
   _applyMode() {
-    this.detector.configure(this.mode.detector);
-    this.tracker.configure(this.mode.tracker);
+    this.detector.configure({ shakeRadius: 2, stride: 1, ...this.mode.detector });
+    this.tracker.configure({ keep: TRACKER_DEFAULTS.keep, ...this.mode.tracker });
   }
 
   // Switches the practice mode. The corners mean other lines in the other
@@ -447,12 +454,18 @@ export class Pipeline {
   // few frames its speed along the line of sight cannot be told, and a slow
   // hop can pass for a fast flight.) ok: the bounce lies in the plausible
   // region (else there is no arc to follow). Returns { tb, seen, arc }.
+  // (mode.flags.arcSpin, groundstrokes: the flight is fitted with its spin,
+  // refine.js arcBackSpin, and that answer is used when it fits the samples.)
   _arcOf(tr, ok, flat, fit3d, zVertex, tKink) {
     const U = this.mode.unsure;
     const tb = fit3d ? fit3d.t : tKink;
     const seen = ok ? tr.pts.filter((p) => p.t < tb - 1e-6 && p.t > tb - U.arcSpan) : [];
-    const arc = seen.length && tb - seen[0].t >= U.arcMin
-      ? arcBack(this.calib.cam, fit3d ? [fit3d.u, fit3d.v, zVertex] : [flat.u, flat.v, zVertex], tb, seen) : null;
+    const B = fit3d ? [fit3d.u, fit3d.v, zVertex] : [flat.u, flat.v, zVertex];
+    let arc = seen.length && tb - seen[0].t >= U.arcMin ? arcBack(this.calib.cam, B, tb, seen) : null;
+    if (arc && this.mode.flags.arcSpin) {
+      const spun = arcBackSpin(this.calib.cam, B, tb, seen);
+      if (spun && spun.rms <= SPIN_FIT_RMS) arc = spun;
+    }
     return { tb, seen, arc };
   }
 

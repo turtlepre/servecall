@@ -133,14 +133,19 @@ const stroke = {
     // (a lob 2.5 s), so a track's age at the bounce says less than for a serve.
     flatAge: 2.5,
   },
-  tracker: { refractory: 0.7 }, // two balls can bounce less than 1.2 s apart
+  // two balls can bounce less than 1.2 s apart; a bounce is decided a few
+  // frames after it happened, and the 0.6 s of flight before it must still
+  // be held then (unsure.arcSpan)
+  tracker: { refractory: 0.7, keep: 0.9 },
   detector: { maxCands: 20 }, // the far court fills with rolling balls
   bounce: { v1: [0, 20, -7], v2: [0, 14, 5] }, // a typical groundstroke
   cover: { wideV: [SERVICE_LINE, BASELINE], minFrac: 0.98, minBehind: 2.5 },
   checkCamera: strokeCameraProblem,
   // perBall: several balls are in play at once; reports are kept per ball
   // (pipeline.js _perBall), not by the one-ball timers.
-  flags: { perBall: true },
+  // arcSpin: the first-bounce proof fits the flight with its spin
+  // (refine.js arcBackSpin); topspin bends a groundstroke as much as drag.
+  flags: { perBall: true, arcSpin: true },
 };
 
 export const MODE_KEYS = Object.freeze(['serve', 'stroke']);
