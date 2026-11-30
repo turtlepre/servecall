@@ -119,20 +119,28 @@ const stroke = {
     delay: 0.25,
     wait: 1.0,
     overdue: 1.9, // slow topspin balls and lobs take up to 1.5 s from the net to the bounce
-    sameBall: 0.7, // a ball machine feeds every 2 s or faster
+    // With several balls in play (flags.perBall) what belongs to a reported
+    // ball is told by its tracks, not by time: sameBall is only how long a
+    // ball lost before its bounce may still be picked up again, and second
+    // is not used.
+    sameBall: 0.7,
     hopping: 3.0,
     rejoin: 0.35,
     arcSpan: 0.6,
     arcMin: 0.12,
     second: 0.9,
-    flatAge: 1.4,
+    // A stroke is followed from the racket, a second or more before it lands
+    // (a lob 2.5 s), so a track's age at the bounce says less than for a serve.
+    flatAge: 2.5,
   },
   tracker: { refractory: 0.7 }, // two balls can bounce less than 1.2 s apart
   detector: { maxCands: 20 }, // the far court fills with rolling balls
   bounce: { v1: [0, 20, -7], v2: [0, 14, 5] }, // a typical groundstroke
   cover: { wideV: [SERVICE_LINE, BASELINE], minFrac: 0.98, minBehind: 2.5 },
   checkCamera: strokeCameraProblem,
-  flags: {},
+  // perBall: several balls are in play at once; reports are kept per ball
+  // (pipeline.js _perBall), not by the one-ball timers.
+  flags: { perBall: true },
 };
 
 export const MODE_KEYS = Object.freeze(['serve', 'stroke']);
