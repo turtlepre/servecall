@@ -6,7 +6,7 @@
 
 import { createRequire } from 'node:module';
 import { readFileSync, existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { startServer } from './serve.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -21,6 +21,45 @@ if (!existsSync(join(outDir, 'truth.json')) || !existsSync(join(outDir, 'serves.
 }
 const truth = JSON.parse(readFileSync(join(outDir, 'truth.json'), 'utf8'));
 const PORT = Number(process.env.PORT || 8124);
+
+// The offline copy (sw.js SHELL) must hold every file the app loads: the
+// page's own files and every module reachable from src/app.js. One missing
+// module and the app cannot start without a connection (as happened when
+// src/modes.js was added). Read from the sources, no browser needed.
+const appRoot = new URL('../', import.meta.url).pathname;
+const SHELL = (() => {
+  const m = readFileSync(join(appRoot, 'sw.js'), 'utf8').match(/const SHELL = \[([\s\S]*?)\];/);
+  return m ? [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]) : [];
+})();
+function checkShell() {
+  const page = readFileSync(join(appRoot, 'index.html'), 'utf8');
+  const wanted = new Set();
+  for (const [, ref] of page.matchAll(/\s(?:href|src)="([^"#?:]+)"/g)) wanted.add(posix.normalize(ref));
+  // static imports and re-exports (also spread over several lines), bare
+  // imports and dynamic imports with a fixed path
+  const IMPORTS = [
+    /\b(?:import|export)\b[^'";]*?\bfrom\s*['"](\.{1,2}\/[^'"]+)['"]/g,
+    /\bimport\s*['"](\.{1,2}\/[^'"]+)['"]/g,
+    /\bimport\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g,
+  ];
+  const todo = [...wanted].filter((f) => f.endsWith('.js'));
+  const seen = new Set();
+  const broken = [];
+  while (todo.length) {
+    const f = todo.pop();
+    if (seen.has(f)) continue;
+    seen.add(f);
+    wanted.add(f);
+    let src = '';
+    try { src = readFileSync(join(appRoot, f), 'utf8'); } catch { broken.push(f); continue; }
+    for (const re of IMPORTS) for (const [, spec] of src.matchAll(re)) todo.push(posix.normalize(posix.join(posix.dirname(f), spec)));
+  }
+  const missing = [...wanted].filter((f) => !SHELL.includes(f)).sort();
+  const absent = SHELL.filter((f) => f !== './' && !existsSync(join(appRoot, f)));
+  const ok = SHELL.length > 0 && !missing.length && !absent.length && !broken.length && SHELL.includes('./');
+  console.log(`\n[오프라인 사본 목록] sw.js SHELL ${SHELL.length}개 · 앱이 불러오는 파일 ${wanted.size}개 (모듈 ${seen.size}개)${missing.length ? ` · 목록에 없음: ${missing.join(', ')}` : ''}${absent.length ? ` · 없는 파일: ${absent.join(', ')}` : ''}${broken.length ? ` · 읽을 수 없는 모듈: ${broken.join(', ')}` : ''}${ok ? '' : '  ✗'}`);
+  return ok;
+}
 
 function compare(name, events, spoken) {
   const want = truth.serves;
@@ -252,12 +291,17 @@ async function runOffline(browser, server) {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`http://localhost:${PORT}/`);
   await page.evaluate(() => navigator.serviceWorker.ready);
-  // (the stored copy is one cache among a few: count the largest)
-  const files = await page.waitForFunction(async () => {
-    let n = 0;
-    for (const k of await caches.keys()) n = Math.max(n, (await (await caches.open(k)).keys()).length);
-    return n >= 17 ? n : 0;
-  }, null, { timeout: 15000 }).then((h) => h.jsonValue()).catch(() => 0);
+  // (the stored copy is one cache among a few: the one holding every file)
+  const files = await page.waitForFunction(async (shell) => {
+    const want = shell.map((f) => new URL(f, location.href).href);
+    for (const k of await caches.keys()) {
+      const c = await caches.open(k);
+      let n = 0;
+      for (const u of want) if (await c.match(u)) n++;
+      if (n === want.length) return n;
+    }
+    return 0;
+  }, SHELL, { timeout: 15000 }).then((h) => h.jsonValue()).catch(() => 0);
   await page.reload(); // now served through the worker
   const started = async (limit) => {
     const t0 = Date.now();
@@ -276,8 +320,8 @@ async function runOffline(browser, server) {
   const hangingMs = await started(20000);
   server.delayMs = 0;
   await ctx.close();
-  const ok = files >= 17 && offlineMs < 3000 && hangingMs < 4500 && !errors.length;
-  console.log(`\n[인터넷 없이 열기] 저장된 파일 ${files}개 · 오프라인에서 ${offlineMs}ms · 응답 없는 연결에서 ${hangingMs}ms 만에 시작${ok ? '' : '  ✗'}`);
+  const ok = files === SHELL.length && offlineMs < 3000 && hangingMs < 4500 && !errors.length;
+  console.log(`\n[인터넷 없이 열기] 저장된 파일 ${files}/${SHELL.length}개 · 오프라인에서 ${offlineMs}ms · 응답 없는 연결에서 ${hangingMs}ms 만에 시작${ok ? '' : '  ✗'}`);
   if (errors.length) console.log('page errors:', errors);
   return ok;
 }
@@ -293,12 +337,13 @@ const browser = await chromium.launch({
 });
 let ok = false;
 try {
+  const sh = checkShell();
   const a = await runCamera(browser);
   const t = await runTouchCalibration(browser);
   const w = await runWrongOrder(browser);
   const b = await runFile(browser);
   const o = await runOffline(browser, server);
-  ok = a && t && w && b && o;
+  ok = sh && a && t && w && b && o;
 } finally {
   await browser.close();
   server.close();

@@ -8,19 +8,26 @@
 // and a page opened from the store gets all its files from that one copy.
 // So a weak signal during an update cannot leave a mix of two versions.
 
+// Every file the app loads: a module missing here cannot be loaded without a
+// connection, and the whole app then fails to start (test/e2e.js checks the
+// list against the imports of src/app.js).
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest', 'icon.svg',
   'src/app.js', 'src/pipeline.js', 'src/detector.js', 'src/tracker.js', 'src/refine.js',
   'src/bounce.js', 'src/timing.js', 'src/snap.js', 'src/geometry.js', 'src/court.js',
-  'src/voice.js', 'src/store.js',
+  'src/modes.js', 'src/stroke.js', 'src/voice.js', 'src/store.js',
 ];
+// The version of the app this worker stores. Part of the name of each stored
+// copy (so the stores show which version they hold); a new worker always
+// downloads a complete new copy whatever this says.
+const VERSION = '3.0';
 const WAIT = 2500; // ms to wait for the network when a stored copy exists
 
 const ROOT = new URL('./', self.location).href;
 // Names of this copy of the app (one host can serve several).
 const NS = `servecall ${new URL(ROOT).pathname}`;
 const META = `${NS} meta`;
-const SET = `${NS} set `; // + a number: one complete copy
+const SET = `${NS} set `; // + version and a number: one complete copy
 const POINTER = `${ROOT}__store__`; // in META: which copy is in use, and the one before
 const OLD = /^servecall-v\d+$/; // stores of earlier versions of this worker
 
@@ -75,7 +82,7 @@ async function download() {
       const body = await res.blob();
       return [keyOf(url), new Response(body, { headers: { 'content-type': res.headers.get('content-type') || body.type } })];
     }));
-    const name = SET + Date.now();
+    const name = `${SET}${VERSION} ${Date.now()}`;
     const cache = await caches.open(name);
     try {
       await Promise.all(got.map(([k, r]) => cache.put(k, r)));
