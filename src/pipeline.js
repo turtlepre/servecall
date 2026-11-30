@@ -723,8 +723,25 @@ export class Pipeline {
     return {
       x: last.x + vx * dt + 0.5 * ax * dt * dt,
       y: last.y + vy * dt + 0.5 * ay * dt * dt,
+      vx: vx + ax * dt,
+      vy: vy + ay * dt,
       err: Math.min(200, 3 * this.tracker.o.gateMin + 0.3 * Math.hypot(vx, vy) * dt + 0.25 * Math.hypot(ax, ay) * dt * dt),
     };
+  }
+
+  // Does track tr, over its first samples, move as the ball of track C would
+  // by then? (A ball that only happens to appear where C's ball was heading
+  // moves another way.) null while tr has fewer than three samples.
+  _movesAs(tr, C) {
+    const P = tr.pts;
+    if (P.length < 3) return null;
+    const a = P[0], b = P[Math.min(P.length, 4) - 1];
+    if (!(b.t > a.t)) return null;
+    const vx = (b.x - a.x) / (b.t - a.t), vy = (b.y - a.y) / (b.t - a.t);
+    const p = this._predict(C, (a.t + b.t) / 2);
+    const sp = Math.hypot(p.vx, p.vy), s = Math.hypot(vx, vy);
+    const cos = sp > 1 && s > 1 ? (vx * p.vx + vy * p.vy) / (sp * s) : 1;
+    return Math.hypot(vx - p.vx, vy - p.vy) <= 0.5 * sp + 200 && cos >= 0.5;
   }
 
   // A track that starts where the ball of a track that lost it a moment
@@ -799,7 +816,7 @@ export class Pipeline {
       if (dt < -0.02 || dt > within) continue;
       const p = this._predict(L.tr, tr.born);
       const d = Math.hypot(f.x - p.x, f.y - p.y);
-      if (d <= p.err && d < bestD) { best = L; bestD = d; }
+      if (d <= p.err && d < bestD && this._movesAs(tr, L.tr) !== false) { best = L; bestD = d; }
     }
     return best;
   }
@@ -839,10 +856,15 @@ export class Pipeline {
     this.live = live;
     this.recent = this.recent.filter((C) => t - C.pts[C.pts.length - 1].t <= 1.0);
     this.recent.push(...gone);
+    // (Decided once the new track has moved a little: it must also move as
+    // that ball would, not only appear where it was heading.)
     for (const tr of this.tracker.tracks) {
       if (tr.parent || t - tr.born > 0.8) continue;
-      const C = this._continues(tr, tr.born === t ? this.recent : gone);
-      if (C) this._inherit(tr, C);
+      if (!tr.cand) tr.cand = this._continues(tr, tr.born === t ? this.recent : gone);
+      if (!tr.cand) continue;
+      const same = this._movesAs(tr, tr.cand);
+      if (same) this._inherit(tr, tr.cand);
+      else if (same === false) tr.cand = null;
     }
     // A ball lost while still high, and now a ball appears low over this
     // side of the net where that one could have come down: it did come down
