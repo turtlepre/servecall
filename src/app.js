@@ -679,21 +679,22 @@ function coverageWarning(c) {
   // wideL / wideR are beyond the hitter's left and right sidelines; the
   // player knows them as the far and near sideline from the camera.
   const nearW = c.side < 0 ? cov.wideL : cov.wideR, farW = c.side < 0 ? cov.wideR : cov.wideL;
+  // (on screen in 합니다체, spoken in 해요체, as everywhere in the app)
   const parts = [];
   let say = '';
   if (cov.behind < 2.5) {
-    parts.push(cov.behind < 0.05 ? '베이스라인 뒤가 화면에 보이지 않아요. 길게 나간 공을 놓칠 수 있어요.' : `베이스라인 뒤 ${cov.behind.toFixed(1)}m까지만 보여요. 길게 나간 공을 놓칠 수 있어요.`);
+    parts.push(cov.behind < 0.05 ? '베이스라인 뒤가 화면에 보이지 않습니다. 길게 나간 공을 놓칠 수 있습니다.' : `베이스라인 뒤 ${cov.behind.toFixed(1)}m까지만 보입니다. 길게 나간 공을 놓칠 수 있습니다.`);
     say = '베이스라인 뒤가 화면에 다 들어오지 않아요. 길게 나간 공을 놓칠 수 있어요';
   }
   const sides = [];
   if (nearW < 0.95) sides.push(`가까운 사이드라인 바깥 ${nearW.toFixed(1)}m`);
   if (farW < 0.95) sides.push(`먼 사이드라인 바깥 ${farW.toFixed(1)}m`);
   if (sides.length) {
-    parts.push(`${sides.join(', ')}까지만 보여요. 옆으로 나간 공을 놓칠 수 있어요.`);
+    parts.push(`${sides.join(', ')}까지만 보입니다. 옆으로 나간 공을 놓칠 수 있습니다.`);
     say = say || '코트 옆이 화면에 다 들어오지 않아요. 옆으로 나간 공을 놓칠 수 있어요';
   }
   if (!parts.length) {
-    parts.push(`공이 떨어질 곳의 ${Math.max(1, Math.round((1 - cov.frac) * 100))}%가 화면 밖이에요.`);
+    parts.push(`공이 떨어질 곳의 ${Math.max(1, Math.round((1 - cov.frac) * 100))}%가 화면 밖입니다.`);
     say = '코트가 화면에 다 들어오지 않아요';
   }
   parts.push('카메라를 더 뒤로, 더 높이 옮기거나 방향을 고치고, 줌은 최소로 두세요. 이대로 계속해도 됩니다.');

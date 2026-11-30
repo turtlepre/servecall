@@ -867,7 +867,7 @@ async function runStrokeCoverage(browser) {
   }));
   if (shotsDir) await page.screenshot({ path: join(shotsDir, 'judge-stroke-coverage.png') });
   await ctx.close();
-  const behind = `베이스라인 뒤 ${cov.behind.toFixed(1)}m까지만 보여요`;
+  const behind = `베이스라인 뒤 ${cov.behind.toFixed(1)}m까지만 보입니다`;
   const ok = judging && !!got.cov && !got.cov.ok && got.toast.includes(behind) && got.info.includes(`${cov.behind.toFixed(1)}m까지 보임`) && got.said.some((t) => t.includes('길게 나간 공을 놓칠 수 있어요')) && !errors.length;
   console.log(`\n[스트로크: 베이스라인 뒤가 안 보이는 카메라] 판정 시작 ${judging ? '예' : '아니오'} · 화면 "${got.toast.split('\n').find((l) => l.includes('베이스라인 뒤')) || got.toast}" · 음성 "${got.said.find((t) => t.includes('베이스라인')) || '없음'}"${ok ? '' : '  ✗'}`);
   if (errors.length) console.log('page errors:', errors);
