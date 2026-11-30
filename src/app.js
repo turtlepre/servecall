@@ -664,8 +664,9 @@ function adaptSpeed() {
   if (!slow) { state.slowSince = 0; return; }
   if (!state.slowSince) { state.slowSince = now; return; }
   if (now - state.slowSince > 3000 && pipe.s.maxPixels > 220000) {
-    pipe.s.maxPixels = Math.round(pipe.s.maxPixels * 0.75);
-    pipe.setCalibration(pipe.calib.points, pipe.calib.frameW, pipe.calib.frameH);
+    // (not a new calibration: that would drop the ball in flight and the
+    // memory of the last call, and in stroke practice a ball is always in play)
+    pipe.setMaxPixels(Math.round(pipe.s.maxPixels * 0.75));
     state.slowSince = 0;
     toast('처리가 밀려서 분석 해상도를 낮췄습니다.');
   }
