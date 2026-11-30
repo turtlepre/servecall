@@ -252,6 +252,16 @@
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <video id="video" playsinline muted></video>
+<p id="bootError" class="alert boot-error" role="alert" hidden>앱 파일 일부를 불러오지 못해 앱을 시작하지 못했습니다. 인터넷이 되는 곳에서 앱을 다시 열고 5초쯤 기다린 뒤 쓰세요.</p>
+<script>
+  // A file of the app could not be loaded: opened without a connection from
+  // an incomplete stored copy, as the worker of an earlier version leaves
+  // when an update did not finish. Say so, rather than show buttons that do
+  // nothing. (A module that fails to load fails the script element.)
+  addEventListener('error', (e) => {
+    if (e.target instanceof HTMLScriptElement) document.getElementById('bootError').hidden = false;
+  }, true);
+</script>
 <script type="module" src="src/app.js"></script>
 </body>
 </html>

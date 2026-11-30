@@ -6,12 +6,16 @@
 // refused orders), the calls and their words on a synthetic groundstroke
 // video (fake camera and file), the warning for a camera that cannot see past
 // the baseline, each mode keeping its own corners and stats, and starting in
-// stroke mode without a connection.
+// stroke mode without a connection. And the update from the release players
+// have now (v2.0, read from git): after one online open the new version must
+// start without a connection.
 //   node test/make-video.js && node test/e2e.js [--shots dir]
 
+import http from 'node:http';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { readFileSync, existsSync, mkdirSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { join, posix, extname } from 'node:path';
 import { startServer } from './serve.js';
 import { phraseStroke, STROKE_CORNERS, DOUBLES_HALF, BASELINE, SERVICE_LINE } from '../src/stroke.js';
 import { makeCamera, NET_Y } from './sim.js';
@@ -37,10 +41,12 @@ const PORT = Number(process.env.PORT || 8124);
 // module and the app cannot start without a connection (as happened when
 // src/modes.js was added). Read from the sources, no browser needed.
 const appRoot = new URL('../', import.meta.url).pathname;
-const SHELL = (() => {
-  const m = readFileSync(join(appRoot, 'sw.js'), 'utf8').match(/const SHELL = \[([\s\S]*?)\];/);
+// The file list in a worker's source.
+const shellOf = (src) => {
+  const m = src.match(/const SHELL = \[([\s\S]*?)\];/);
   return m ? [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]) : [];
-})();
+};
+const SHELL = shellOf(readFileSync(join(appRoot, 'sw.js'), 'utf8'));
 function checkShell() {
   const page = readFileSync(join(appRoot, 'index.html'), 'utf8');
   const wanted = new Set();
@@ -338,6 +344,139 @@ async function runOffline(browser, server) {
   const ok = files === SHELL.length && offlineMs < 3000 && strokeMs < 3000 && strokeOn && hangingMs < 4500 && !errors.length;
   console.log(`\n[인터넷 없이 열기] 저장된 파일 ${files}/${SHELL.length}개 · 오프라인에서 ${offlineMs}ms (스트로크 모드 ${strokeOn ? `${strokeMs}ms` : '열리지 않음'}) · 응답 없는 연결에서 ${hangingMs}ms 만에 시작${ok ? '' : '  ✗'}`);
   if (errors.length) console.log('page errors:', errors);
+  return ok;
+}
+
+// The release players have now. All releases up to it have the same worker.
+const PREV = { name: 'v2.0', commit: 'bac6223' };
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json',
+};
+
+// The update as a player gets it: the release before in use (its worker
+// installed, its copy renewed), then this version put online, the app
+// opened once with a connection and left for 5 s as the README asks, then
+// opened at the court without one, in both modes. During that one open the
+// worker of the release before is still in charge, and 4 s into it renews
+// its own copy, with its own shorter file list: this version's copy must
+// come through that whole (at first it did not, and the app could not start).
+async function runUpdate(browser) {
+  const git = (...a) => execFileSync('git', ['-C', appRoot, ...a], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 });
+  let oldFiles;
+  try {
+    oldFiles = new Set(git('ls-tree', '-r', '--name-only', PREV.commit).toString().split('\n').filter(Boolean));
+  } catch {
+    console.log(`\n[${PREV.name}에서 업데이트] git 기록에 ${PREV.name}(${PREV.commit})이 없어 건너뜀`);
+    return true;
+  }
+  const oldBodies = new Map();
+  const readOld = (p) => {
+    if (!oldBodies.has(p)) oldBodies.set(p, oldFiles.has(p) ? git('show', `${PREV.commit}:${p}`) : null);
+    return oldBodies.get(p);
+  };
+  // One address serves the release before, then this one.
+  let release = 'old';
+  const asked = [];
+  const srv = http.createServer((req, res) => {
+    const path = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/+/, '') || 'index.html';
+    const file = join(appRoot, path);
+    let body = null;
+    if (file.startsWith(appRoot)) {
+      try { body = release === 'old' ? readOld(path) : readFileSync(file); } catch { body = null; }
+    }
+    if (release === 'new') asked.push(path);
+    if (!body) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { 'content-type': TYPES[extname(path)] || 'application/octet-stream', 'cache-control': 'no-store' });
+    res.end(body);
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const url = `http://localhost:${srv.address().port}/`;
+  const ctx = await browser.newContext({ viewport: { width: 900, height: 420 }, deviceScaleFactor: 1 });
+  const page = await ctx.newPage();
+  const errors = [];
+  // The stored copies: how many hold every file of this version, and how
+  // many are still named the way the release before named them.
+  const stores = () => page.evaluate(async (shell) => {
+    const want = shell.map((f) => new URL(f, location.href).href);
+    let whole = 0, old = 0;
+    for (const k of await caches.keys()) {
+      if (k.endsWith(' meta')) continue;
+      if (/^servecall \S+ set /.test(k)) old++;
+      const c = await caches.open(k);
+      let n = 0;
+      for (const u of want) if (await c.match(u)) n++;
+      if (n === want.length) whole++;
+    }
+    return { whole, old };
+  }, SHELL);
+  const startsIn = async (mode) => {
+    await page.evaluate((m) => localStorage.setItem('servecall.settings.v1', JSON.stringify({ mode: m })), mode);
+    const t0 = Date.now();
+    try {
+      await page.reload({ waitUntil: 'load' });
+      await page.waitForFunction((m) => window.__servecall?.pipe?.mode?.key === m && !!document.querySelector('#modeSeg') && document.querySelector('#bootError').hidden, mode, { timeout: 8000 });
+      return Date.now() - t0;
+    } catch {
+      return Infinity;
+    }
+  };
+  let ok = false;
+  try {
+    await page.goto(url);
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    const oldShell = shellOf(git('show', `${PREV.commit}:sw.js`).toString());
+    await page.waitForFunction(async (n) => {
+      for (const k of await caches.keys()) if (!k.endsWith(' meta') && (await (await caches.open(k)).keys()).length >= n) return true;
+      return false;
+    }, oldShell.length, { timeout: 15000 });
+    await page.reload();
+    await page.waitForTimeout(5000); // (its renewal, 4 s after an open)
+    const before = await stores();
+    release = 'new';
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.reload();
+    await page.waitForTimeout(5000);
+    const after = await stores();
+    await ctx.setOffline(true);
+    const serveMs = await startsIn('serve');
+    const strokeMs = await startsIn('stroke');
+    // The old worker's renewal took place during the open: its file list
+    // has court.js and lacks modes.js.
+    const count = (f) => asked.filter((p) => p === f).length;
+    const oldRenewals = count('src/court.js') - count('src/modes.js');
+    ok = before.old > 0 && oldRenewals > 0 && after.whole >= 1 && after.old === 0 && serveMs < 3000 && strokeMs < 3000 && !errors.length;
+    console.log(`\n[${PREV.name}에서 업데이트] 인터넷 되는 곳에서 한 번 열고 5초 뒤: 예전 워커의 사본 갱신 ${oldRenewals}번 · 이 버전 전체 사본 ${after.whole}개 · 예전 사본 ${before.old}개 → ${after.old}개`);
+    console.log(`  인터넷 없이: 서브 모드 ${serveMs < Infinity ? `${serveMs}ms` : '열리지 않음'} · 스트로크 모드 ${strokeMs < Infinity ? `${strokeMs}ms` : '열리지 않음'}${ok ? '' : '  ✗'}`);
+  } finally {
+    await ctx.close();
+    srv.close();
+  }
+  if (errors.length) console.log('page errors:', errors);
+  return ok;
+}
+
+// A file of the app that cannot be loaded (as from the incomplete copy that
+// an unfinished update leaves with the worker of the release before): the
+// screen says what to do, rather than showing buttons that do nothing; and
+// when the app loads, it says nothing.
+async function runBootError(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 900, height: 420 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
+  const page = await ctx.newPage();
+  await page.route('**/src/stroke.js', (r) => r.abort());
+  await page.goto(`http://localhost:${PORT}/`);
+  const shown = await page.waitForSelector('#bootError', { state: 'visible', timeout: 5000 }).then(() => true).catch(() => false);
+  const text = shown ? await page.textContent('#bootError') : '';
+  await page.unroute('**/src/stroke.js');
+  await page.reload();
+  const quiet = await page.waitForFunction(() => !!window.__servecall, null, { timeout: 5000 }).then(() => page.isHidden('#bootError')).catch(() => false);
+  await ctx.close();
+  const ok = shown && text.includes('인터넷이 되는 곳에서') && quiet;
+  console.log(`\n[앱 파일을 불러오지 못했을 때] 안내 ${shown ? `"${text}"` : '없음'} · 정상일 때 ${quiet ? '안내 없음' : '안내가 보임'}${ok ? '' : '  ✗'}`);
   return ok;
 }
 
@@ -722,6 +861,8 @@ const RUNS = [
   ['stroke-file', () => runStrokeFile(browser)],
   ['stroke-coverage', () => runStrokeCoverage(browser)],
   ['offline', () => runOffline(browser, server)],
+  ['offline-update', () => runUpdate(browser)],
+  ['offline-boot', () => runBootError(browser)],
 ];
 let ok = true;
 try {

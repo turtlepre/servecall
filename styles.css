@@ -386,6 +386,13 @@ body.file-mode .file-only { display: inline-flex; }
   border-radius: 10px; padding: 10px 12px;
   font-size: 15px; font-weight: 700; line-height: 1.35;
 }
+/* the app could not start (index.html): over everything, at the top */
+.boot-error {
+  position: fixed; z-index: 50; margin: 0;
+  top: max(16px, env(safe-area-inset-top));
+  left: max(16px, env(safe-area-inset-left));
+  right: max(16px, env(safe-area-inset-right));
+}
 
 /* ---- modal, dim, toast ---- */
 .modal {
