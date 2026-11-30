@@ -96,9 +96,23 @@ function mergeNear(cands) {
 }
 
 // px: an arc fitted with its spin (arcBackSpin) is used only when it fits
-// the samples this closely; worse means the window holds something else (a
-// racket, another bounce, a ball picked up wrongly).
+// the samples this closely, or as closely as their own jitter allows (see
+// jitterOf); worse means the window holds something else (a racket, another
+// bounce, a ball picked up wrongly).
 const SPIN_FIT_RMS = 2.0;
+
+// Pixel jitter of a run of samples, per axis: the spread of their third
+// differences, which a flight's steady bending in the picture cancels
+// (median based, so a kink in the run does not count).
+function jitterOf(pts) {
+  const d = [];
+  for (let i = 3; i < pts.length; i++) {
+    for (const k of ['x', 'y']) d.push(Math.abs(pts[i][k] - 3 * pts[i - 1][k] + 3 * pts[i - 2][k] - pts[i - 3][k]));
+  }
+  if (d.length < 4) return 0;
+  d.sort((a, b) => a - b);
+  return 1.4826 * d[d.length >> 1] / Math.sqrt(20);
+}
 
 export const DEFAULT_SETTINGS = {
   threshold: 30, // detector sensitivity (lower = more sensitive)
@@ -493,7 +507,7 @@ export class Pipeline {
     let arc = seen.length && tb - seen[0].t >= U.arcMin ? arcBack(this.calib.cam, B, tb, seen) : null;
     if (arc && this.mode.flags.arcSpin) {
       const spun = arcBackSpin(this.calib.cam, B, tb, seen);
-      if (spun && spun.rms <= SPIN_FIT_RMS) arc = spun;
+      if (spun && spun.rms <= Math.max(SPIN_FIT_RMS, 1.6 * Math.SQRT2 * jitterOf(seen))) arc = spun;
     }
     return { tb, seen, arc };
   }
@@ -683,11 +697,17 @@ export class Pipeline {
 
   // Where track tr's ball would be at time t (image px) if it flew on as
   // over its last fifth of a second (a parabola: gravity bends the picture
-  // of a flight too), and how far off that guess may be.
+  // of a flight too; only samples after the track's bounce, if it had one),
+  // and how far off that guess may be.
   _predict(tr, t) {
     const P = tr.pts, last = P[P.length - 1], dt = t - last.t;
     let vx = tr.vx, vy = tr.vy, ax = 0, ay = 0;
-    const S = P.filter((p) => p.t >= last.t - 0.2);
+    const since = tr.landT === undefined ? -Infinity : tr.landT;
+    const S = P.filter((p) => p.t >= last.t - 0.2 && p.t > since);
+    if (S.length >= 2 && S.length < 4) {
+      const a = S[S.length - 2], b = S[S.length - 1];
+      vx = (b.x - a.x) / (b.t - a.t); vy = (b.y - a.y) / (b.t - a.t);
+    }
     if (S.length >= 4) {
       const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], bx = [0, 0, 0], by = [0, 0, 0];
       for (const p of S) {
@@ -753,14 +773,16 @@ export class Pipeline {
   }
 
   // Reports ball `tr` (a call or a "not judged" at time tEvent): it and every
-  // track following the same ball are claimed. at: the image point of a
-  // call; another bounce close to it within the refractory time is that same
-  // ball read again.
+  // track following the same ball are claimed (one beside it, or one that
+  // took the ball up from it before the report was made). at: the image
+  // point of a call; another bounce close to it within the refractory time
+  // is that same ball read again.
   _report(tEvent, tr, at = null) {
     const ball = { t: tEvent };
     if (tr) {
       tr.claim = ball;
       for (const o of this.tracker.tracks) if (o !== tr && !o.claim && this._together(o, tr)) o.claim = ball;
+      for (let c = tr.child; c; c = c.child) if (!c.claim) c.claim = ball;
     }
     if (at) this.holds.push({ until: tEvent + this.tracker.o.refractory, x: at[0], y: at[1] });
     this.lastEventT = Math.max(this.lastEventT, tEvent);
@@ -840,14 +862,14 @@ export class Pipeline {
       const tr = b.track;
       // The ball just reported, read again (by its own track or another one
       // following it, at the same spot): no new ball.
-      if ((tr.claim && b.t - tr.claim.t < this.tracker.o.refractory) || this.holds.some((h) => b.t < h.until && Math.hypot(b.x - h.x, b.y - h.y) < 3 * this.tracker.o.gateMin)) continue;
+      if ((tr.claim && b.t - tr.claim.t < this.tracker.o.refractory) || this.holds.some((h) => b.t < h.until && Math.hypot(b.x - h.x, b.y - h.y) < 3 * this.tracker.o.gateMin)) { tr.landT = b.t; continue; }
       const loc = this._locate(b);
       const { flat, court, method, fit3d, zVertex } = loc;
       let { mark } = loc;
       const ok = court.u >= PL.uMin && court.u <= PL.uMax && court.v >= PL.vMin && court.v <= PL.vMax;
       const lane = ok || this._ownLane(court);
       const landedBefore = !!tr.landed;
-      if (lane) tr.landed = true;
+      if (lane) { tr.landed = true; tr.landT = b.t; }
       // (a bounce further long than the plausible region is still followed
       // back: a reported ball's high second hop must not count as a ball
       // whose first bounce was missed)
