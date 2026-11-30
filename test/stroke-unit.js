@@ -20,6 +20,7 @@ import { CORNERS, GUIDE_LINES, NEAR_BAND, BOX_W, BOX_L, CONTACT_RADIUS, judgeMar
 import { contactMark, nominalMark, NOMINAL_SERVE } from '../src/bounce.js';
 import { applyH, homography } from '../src/geometry.js';
 import { arcBack, arcBackSpin } from '../src/refine.js';
+import { Detector } from '../src/detector.js';
 import { makeCamera, aimServe, aimStroke, ballAt, rng, boxToWorld, NET_Y, BALL_R } from './sim.js';
 import { makeServes } from './accuracy.js';
 
@@ -167,8 +168,8 @@ const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
   check('stroke depth marks 1, 2 and 3 m past the baseline', t.depthMarks.length > 0 && same([...new Set(t.depthMarks.map((m) => +(m[0][1] - BASELINE).toFixed(3)))].sort(), [1, 2, 3]));
   check('stroke engine values', same(t.roi, { uMin: -6.1, uMax: 6.1, vMin: -2.5, vMax: 15.9, height: 4.0 })
     && same(t.plausible, { uMin: -6.5, uMax: 6.5, vMin: -0.3, vMax: 16.0 })
-    && same(t.tracker, { refractory: 0.7, keep: 0.9 }) && same(t.detector, { maxCands: 20 })
-    && same(t.flags, { perBall: true, arcSpin: true }) && same(MODES.serve.flags, {}));
+    && same(t.tracker, { refractory: 0.7, keep: 0.9 }) && same(t.detector, { maxCands: 20, shakeRadius: 2, pace: 30 })
+    && same(t.flags, { perBall: true, arcSpin: true, sizeInFrame: true }) && same(MODES.serve.flags, {}));
   // (tuned in simulation, stage E2: flatAge 1.4 -> 2.5 s, as a stroke is followed from the racket)
   check('stroke timers', same(t.unsure, { minSamples: 5, speedFactor: 1.0, pastNet: 0.5, advance: 1.0, bornCeiling: 9.0, pastCeiling: 4.5, delay: 0.25, wait: 1.0, overdue: 1.9, sameBall: 0.7, hopping: 3.0, rejoin: 0.35, arcSpan: 0.6, arcMin: 0.12, second: 0.9, flatAge: 2.5 }));
 }
@@ -756,12 +757,17 @@ for (const [spot, mirror, fps] of [['FENCE30', 1, 30], ['FENCE30', -1, 60], ['FE
   pipe.pendingLost = { t: 1, due: 2 };
   pipe.lostHigh = { t: 1 };
   pipe.lastEventT = 1;
+  // at 60 frames a second the detector compares frames two apart
+  const roi60 = pipe.calib.roi;
+  for (let i = 0; i < 8; i++) pipe.process(2 + i / 60, new Uint8ClampedArray(roi60.outW * roi60.outH * 4), roi60.outW, roi60.outH, { trusted: true });
+  check('stroke mode at 60 fps compares frames 1/30 s apart', pipe.detector.stride === 2 && pipe.tracker.o.keep === 0.9, `stride ${pipe.detector.stride}`);
   Object.assign(pipe, { losses: [{ t: 1 }], highs: [{ t: 1 }], holds: [{ until: 9 }], recent: [{}], live: new Set([{}]) }); // stand-ins
   const m = pipe.setMode('serve');
   check('setMode clears the calibration and every ball', m === MODES.serve && pipe.mode === MODES.serve && pipe.calib === null && pipe.tracker.tracks.length === 0
     && pipe.pendingLost === null && pipe.lostHigh === null && pipe.lastEventT === -Infinity
     && pipe.losses.length === 0 && pipe.highs.length === 0 && pipe.holds.length === 0 && pipe.recent.length === 0 && pipe.live.size === 0);
   check('setMode applies the detector and tracker values', pipe.detector.maxCands === 12 && pipe.tracker.o.refractory === 1.2);
+  check('... and puts back what stroke mode changed', pipe.detector.stride === 1 && pipe.detector.shakeRadius === 2 && pipe.tracker.o.keep === 0.6);
   check('nothing is processed without a calibration', pipe.process(2, null, 10, 10, { trusted: true }).events.length === 0);
   pipe.setMode('stroke');
   check('back to stroke', pipe.mode.key === 'stroke' && pipe.detector.maxCands === 20 && pipe.tracker.o.refractory === 0.7);
@@ -827,6 +833,47 @@ for (const [spot, mirror, fps] of [['FENCE30', 1, 30], ['FENCE30', -1, 60], ['FE
   check('arcBackSpin proves camera-side first bounces arcBack cannot', proved === cases.length && oldProved < cases.length, `spin fit ${proved}, arcBack ${oldProved} of ${cases.length}`);
   check('arcBackSpin never proves a second bounce, and brackets its arc', second === 0 && bracket === cases.length, `proved ${second}, bracketed ${bracket}`);
   check('stroke mode uses it; serve does not', MODES.stroke.flags.arcSpin === true && !MODES.serve.flags.arcSpin);
+}
+
+// --- ball-size limits from the part of the watched volume in the picture
+// (the volume's corners can lie beside the camera, outside the frame)
+{
+  for (const [spot, lo, hi] of [['FENCE30', 12, 21], ['NETSIDE30', 12, 30], ['SIDEBASE30', 12, 30]]) {
+    const pipe = new Pipeline({ mode: 'stroke' });
+    pipe.setCalibration(tapsFor(camera(spot), 1), W, H, { cameraEnd: endOf(spot) });
+    check(`ball size limits, ${spot}`, pipe.calib.dMax >= lo && pipe.calib.dMax <= hi && pipe.calib.dMin > 2 && pipe.calib.dMin < 4, `dMin ${pipe.calib.dMin.toFixed(1)} dMax ${pipe.calib.dMax.toFixed(1)}`);
+  }
+}
+
+// --- a new processing size keeps the detector's remembered frames: a moving
+// ball is found on the very first frame at the new size, and nothing that
+// stands still appears
+{
+  const frame = (w, h, cx, cy, r) => {
+    const px = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4, inBall = (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r;
+      const line = x % 37 < 2; // white lines, which a resampled memory blurs
+      px[i] = inBall ? 214 : line ? 236 : 48; px[i + 1] = inBall ? 228 : line ? 238 : 95; px[i + 2] = inBall ? 72 : line ? 240 : 140; px[i + 3] = 255;
+    }
+    return px;
+  };
+  const run = (rescale) => {
+    const d = new Detector();
+    d.configure({ maxArea: 400, maxSpan: 40 });
+    const W0 = 200, H0 = 120, W1 = 160, H1 = 96, k = W1 / W0;
+    for (let i = 0; i < 3; i++) d.process(frame(W0, H0, 40 + 12 * i, 60, 3), W0, H0);
+    if (rescale) d.rescale(W1, H1);
+    return d.process(frame(W1, H1, (40 + 36) * k, 60 * k, 3 * k), W1, H1);
+  };
+  const kept = run(true), lost = run(false);
+  check('Detector.rescale: the ball is found at once at the new size', kept.length === 1 && Math.abs(kept[0].x - 76 * 0.8) < 1 && lost.length === 0, JSON.stringify({ kept, lost: lost.length }));
+  const pipe = new Pipeline({ mode: 'stroke' });
+  pipe.setCalibration(tapsFor(camera('FENCE30'), 1), W, H);
+  const roi = pipe.calib.roi;
+  for (let i = 0; i < 3; i++) pipe.process(i / 30, new Uint8ClampedArray(roi.outW * roi.outH * 4), roi.outW, roi.outH, { trusted: true });
+  pipe.setMaxPixels(300000);
+  check('setMaxPixels resamples the detector memory', pipe.detector.frames === 3 && pipe.detector.w === pipe.calib.roi.outW && pipe.detector.h === pipe.calib.roi.outH);
 }
 
 // --- several balls in play: the next ball is in flight when one is reported

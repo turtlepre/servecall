@@ -137,7 +137,12 @@ const stroke = {
   // frames after it happened, and the 0.6 s of flight before it must still
   // be held then (unsure.arcSpan)
   tracker: { refractory: 0.7, keep: 0.9 },
-  detector: { maxCands: 20 }, // the far court fills with rolling balls
+  // the far court fills with rolling balls; shakeRadius: processed px of
+  // tripod tremble tolerated (detector.js); pace: frames are compared about
+  // 1/pace s apart however fast they come (detector.js stride; a ball
+  // heading at a corner camera moves only a pixel or two per frame at
+  // 60 frames a second), 0 = always the previous two frames
+  detector: { maxCands: 20, shakeRadius: 2, pace: 30 },
   bounce: { v1: [0, 20, -7], v2: [0, 14, 5] }, // a typical groundstroke
   cover: { wideV: [SERVICE_LINE, BASELINE], minFrac: 0.98, minBehind: 2.5 },
   checkCamera: strokeCameraProblem,
@@ -145,7 +150,9 @@ const stroke = {
   // (pipeline.js _perBall), not by the one-ball timers.
   // arcSpin: the first-bounce proof fits the flight with its spin
   // (refine.js arcBackSpin); topspin bends a groundstroke as much as drag.
-  flags: { perBall: true, arcSpin: true },
+  // sizeInFrame: the detector's ball-size limits come from the part of the
+  // watched volume that is in the picture (pipeline.js _ballSizes).
+  flags: { perBall: true, arcSpin: true, sizeInFrame: true },
 };
 
 export const MODE_KEYS = Object.freeze(['serve', 'stroke']);

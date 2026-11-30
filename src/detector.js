@@ -25,6 +25,11 @@ export class Detector {
     this.maxSpan = 40;
     this.maxCands = 12;
     this.shakeRadius = 2; // px of image shift tolerated between frames
+    // A frame is compared with the frames `stride` and 2 * stride before it
+    // (1: the two previous frames). At 60 frames a second a ball heading at
+    // the camera moves too little from one frame to the next to look new;
+    // two frames back it has moved as far as at 30.
+    this.stride = 1;
     this.lastChangeFrac = 0;
     this.lastSkipped = false;
   }
@@ -33,18 +38,51 @@ export class Detector {
     for (const k of ['threshold', 'maxChangeFrac', 'minArea', 'maxArea', 'maxSpan', 'maxCands', 'shakeRadius']) {
       if (o[k] !== undefined) this[k] = o[k];
     }
+    if (o.stride !== undefined && o.stride !== this.stride) {
+      this.stride = Math.max(1, Math.round(o.stride));
+      this.feat = null; // a new memory, and its frames to fill
+    }
   }
 
   reset() {
     this.frames = 0;
   }
 
+  // The same region at a new processing size (a phone that cannot keep up
+  // processes fewer pixels): the frames remembered are resampled to it
+  // instead of forgotten, so the ball is not lost for the two frames the
+  // comparison needs.
+  rescale(w, h) {
+    if (!this.feat || (w === this.w && h === this.h)) return;
+    const { w: w0, h: h0, frames, cur } = this;
+    const feat = this.feat, raw = this.raw;
+    this._alloc(w, h);
+    const kx = w0 / w, ky = h0 / h;
+    for (let b = 0; b < feat.length; b++) {
+      const F0 = feat[b], R0 = raw[b], F = this.feat[b], R = this.raw[b];
+      for (let y = 0; y < h; y++) {
+        const fy = Math.min(h0 - 1.001, Math.max(0, (y + 0.5) * ky - 0.5));
+        const y0 = Math.floor(fy), wy = fy - y0;
+        for (let x = 0; x < w; x++) {
+          const fx = Math.min(w0 - 1.001, Math.max(0, (x + 0.5) * kx - 0.5));
+          const x0 = Math.floor(fx), wx = fx - x0;
+          const i = y0 * w0 + x0, j = i + w0;
+          const r = (R0[i] * (1 - wx) + R0[i + 1] * wx) * (1 - wy) + (R0[j] * (1 - wx) + R0[j + 1] * wx) * wy;
+          R[y * w + x] = Math.round(r);
+          F[y * w + x] = r > 0 ? Math.round(r) : 0;
+        }
+      }
+    }
+    this.frames = frames;
+    this.cur = cur;
+  }
+
   _alloc(w, h) {
-    const n = w * h;
+    const n = w * h, N = 2 * this.stride + 1;
     this.w = w;
     this.h = h;
-    this.feat = [new Uint8Array(n), new Uint8Array(n), new Uint8Array(n)];
-    this.raw = [new Int16Array(n), new Int16Array(n), new Int16Array(n)]; // signed min(R,G) - B
+    this.feat = Array.from({ length: N }, () => new Uint8Array(n));
+    this.raw = Array.from({ length: N }, () => new Int16Array(n)); // signed min(R,G) - B
     this.diff = new Uint8Array(n);
     this.wbuf = new Uint8Array(n);
     this.stack = new Int32Array(n);
@@ -56,7 +94,7 @@ export class Detector {
   // centroids at pixel centres: { x, y, area, w, h, weight }.
   process(rgba, w, h) {
     if (w !== this.w || h !== this.h || !this.feat) this._alloc(w, h);
-    const n = w * h;
+    const n = w * h, N = this.feat.length, k = this.stride;
     const F = this.feat[this.cur], R = this.raw[this.cur];
     for (let i = 0, j = 0; i < n; i++, j += 4) {
       const r = rgba[j], g = rgba[j + 1], b = rgba[j + 2];
@@ -67,9 +105,9 @@ export class Detector {
     this.frames++;
     let cands = [];
     this.lastSkipped = false;
-    if (this.frames >= 3) {
-      const P1 = this.feat[(this.cur + 2) % 3];
-      const P2 = this.feat[(this.cur + 1) % 3];
+    if (this.frames >= 2 * k + 1) {
+      const P1 = this.feat[(this.cur + N - k) % N];
+      const P2 = this.feat[(this.cur + N - 2 * k) % N];
       const D = this.diff;
       const thr = this.threshold;
       let changed = 0;
@@ -83,11 +121,11 @@ export class Detector {
       else if (changed > 0) {
         if (this.shakeRadius > 0) this._dropShifted(F, P1, P2, thr);
         cands = this._components();
-        const R1 = this.raw[(this.cur + 2) % 3];
+        const R1 = this.raw[(this.cur + N - k) % N];
         for (const c of cands) this._refineCentre(c, R, R1);
       }
     }
-    this.cur = (this.cur + 1) % 3;
+    this.cur = (this.cur + 1) % N;
     return cands;
   }
 

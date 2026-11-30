@@ -289,12 +289,15 @@ export class Pipeline {
     const f = cam.f;
     // Expected ball diameter (px) over the watched volume.
     let dMin = Infinity, dMax = 0;
-    for (const p of roi.corners3d) {
-      const q = cam.project(p[0], p[1], p[2]);
-      if (!q) continue;
-      const d = f * 2 * BALL_R / q[2];
-      dMin = Math.min(dMin, d);
-      dMax = Math.max(dMax, d);
+    if (mode.flags.sizeInFrame) [dMin, dMax] = this._ballSizes(cam, frameW, frameH);
+    else {
+      for (const p of roi.corners3d) {
+        const q = cam.project(p[0], p[1], p[2]);
+        if (!q) continue;
+        const d = f * 2 * BALL_R / q[2];
+        dMin = Math.min(dMin, d);
+        dMax = Math.max(dMax, d);
+      }
     }
     if (!Number.isFinite(dMin)) { dMin = 2; dMax = 12; }
     // Sign of the inverse mapping's denominator for points on the court;
@@ -332,6 +335,32 @@ export class Pipeline {
     return this.calib;
   }
 
+  // Smallest and largest ball (diameter, px) the picture can show within the
+  // watched volume (mode.roi): its points on a half-metre grid that are in
+  // the frame and at least 3 m in front of the camera. (The corners of the
+  // volume alone can lie beside the camera, outside the picture, where a
+  // ball would look enormous: from a back-fence corner the volume reaches to
+  // within 4 m of the camera.)
+  _ballSizes(cam, W, Hh) {
+    const m = this.mode.roi;
+    let dMin = Infinity, dMax = 0;
+    const nu = Math.ceil((m.uMax - m.uMin) / 0.5), nv = Math.ceil((m.vMax - m.vMin) / 0.5), nz = Math.ceil(m.height / 0.5);
+    for (let i = 0; i <= nu; i++) {
+      const u = m.uMin + (m.uMax - m.uMin) * i / nu;
+      for (let j = 0; j <= nv; j++) {
+        const v = m.vMin + (m.vMax - m.vMin) * j / nv;
+        for (let k = 0; k <= nz; k++) {
+          const q = cam.project(u, v, m.height * k / nz);
+          if (!q || q[2] < 3 || q[0] < 0 || q[0] > W || q[1] < 0 || q[1] > Hh) continue;
+          const d = cam.f * 2 * BALL_R / q[2];
+          if (d < dMin) dMin = d;
+          if (d > dMax) dMax = d;
+        }
+      }
+    }
+    return [dMin, dMax];
+  }
+
   // The detector's ball-size limits, in processed pixels: from the largest
   // ball the watched volume can show and the processing scale.
   _sizeLimits() {
@@ -350,14 +379,14 @@ export class Pipeline {
   // a ball lost a moment ago, the last report), because during groundstroke
   // practice there is always a ball in play. Only the region's scale and the
   // ball-size limits change; the region itself and the court stay where they
-  // are. (The detector restarts its frame history at the new size, which
-  // costs it two frames.)
+  // are, and the detector's remembered frames are resampled to the new size.
   setMaxPixels(n) {
     this.s.maxPixels = n;
     const c = this.calib;
     if (!c) return;
     c.roi = this._roi(c.H, c.cam, c.frameW, c.frameH);
     this._sizeLimits();
+    this.detector.rescale(c.roi.outW, c.roi.outH);
   }
 
   // The watched volume (mode.roi, court metres and height) as a region of
@@ -478,6 +507,13 @@ export class Pipeline {
     const mode = this.mode, U = mode.unsure, PL = mode.plausible;
     const t = opts.trusted || this.s.dejitter === false ? tRaw : this.clock.map(tRaw);
     this.stats.frames++;
+    // (mode.detector.pace: compare frames about 1/pace s apart, by the frame
+    // period measured so far)
+    const pace = mode.detector.pace;
+    if (pace) {
+      const k = Math.max(1, Math.min(4, Math.round(1 / (pace * this.tracker.period))));
+      if (k !== this.detector.stride) this.detector.configure({ stride: k });
+    }
     const raw = this.detector.process(rgba, w, h);
     if (this.detector.lastSkipped) this.stats.skipped++;
     // A frame whose time cannot be told apart from the one before it: the
