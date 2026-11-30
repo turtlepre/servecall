@@ -122,8 +122,10 @@ const stroke = {
     overdue: 1.9, // slow topspin balls and lobs take up to 1.5 s from the net to the bounce
     // With several balls in play (flags.perBall) what belongs to a reported
     // ball is told by its tracks, not by time: sameBall is only how long a
-    // ball lost before its bounce may still be picked up again, and second
-    // is not used.
+    // ball lost before its bounce may still be picked up again; hopping only
+    // spares a track that took a ball up during the arc in question (one that
+    // followed its ball since before the arc began had its first bounce go
+    // unseen, see pipeline.js); second is not used.
     sameBall: 0.7,
     hopping: 3.0,
     rejoin: 0.35,
@@ -131,14 +133,14 @@ const stroke = {
     arcMin: 0.12,
     // A ball that came over the net, followed back, meets the ground behind
     // the hitter: in simulation even the shortest arc the samples allow does
-    // so 6 m or more before the net (3 steep mishits dropping just behind the
-    // net in 3,000 balls excepted). A ball hopping on from a bounce that went
-    // unseen meets it where it bounced, past the net: from a mishit that
-    // bounced just behind the net, serve's line 0.5 m past the net called a
-    // third of such hops, and the estimate reached 1.5 m before the net
-    // from a low camera at 30 fps. So a groundstroke is called only when its
-    // arc began at least 2 m before the net; one between that and 0.5 m past
-    // it is announced as not judged.
+    // so 6 m or more before the net (all but 6 readings of steep mishits in
+    // 3,000 first bounces). A ball hopping on from a bounce that went unseen
+    // meets it near where it bounced, past the net: for mishits that bounced
+    // just behind the net, serve's line 0.5 m past the net called a quarter
+    // of such hops, and the estimate came to 1.5 m before the net from a low
+    // camera at 30 fps. So a groundstroke is called only when its arc began
+    // at least 2 m before the net; one between that and 0.5 m past it is
+    // announced as not judged.
     arcFrom: -2.0,
     second: 0.9,
     // A stroke is followed from the racket, a second or more before it lands

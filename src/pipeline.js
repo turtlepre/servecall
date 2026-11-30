@@ -801,8 +801,16 @@ export class Pipeline {
       for (const o of this.tracker.tracks) if (o !== tr && !o.claim && this._together(o, tr)) o.claim = ball;
       for (let c = tr.child; c; c = c.child) if (!c.claim) c.claim = ball;
     }
-    if (at) this.holds.push({ until: tEvent + this.tracker.o.refractory, x: at[0], y: at[1] });
+    if (at) this.holds.push({ until: tEvent + this.tracker.o.refractory, x: at[0], y: at[1], ball });
     this.lastEventT = Math.max(this.lastEventT, tEvent);
+  }
+
+  // When this track's ball began to be followed: its own birth, or that of
+  // the track it continues (see _inherit).
+  _followedSince(tr) {
+    let r = tr;
+    for (let k = 0; r.parent && k < 100; k++) r = r.parent;
+    return r.born;
   }
 
   // Takes a lost ball off the list. (Two readings of one frame can name the
@@ -892,7 +900,9 @@ export class Pipeline {
       const tr = b.track;
       // The ball just reported, read again (by its own track or another one
       // following it, at the same spot): no new ball.
-      if ((tr.claim && b.t - tr.claim.t < this.tracker.o.refractory) || this.holds.some((h) => b.t < h.until && Math.hypot(b.x - h.x, b.y - h.y) < 3 * this.tracker.o.gateMin)) { tr.landT = b.t; continue; }
+      // (a track reading it again follows that ball: it is claimed too)
+      const held = this.holds.find((h) => b.t < h.until && Math.hypot(b.x - h.x, b.y - h.y) < 3 * this.tracker.o.gateMin);
+      if ((tr.claim && b.t - tr.claim.t < this.tracker.o.refractory) || held) { if (held && !tr.claim) tr.claim = held.ball; tr.landT = b.t; continue; }
       const loc = this._locate(b);
       const { flat, court, method, fit3d, zVertex } = loc;
       let { mark } = loc;
@@ -914,7 +924,14 @@ export class Pipeline {
       const own = !!lost || (!tr.foreign && !this._bornPast(tr));
       const possible = !!arc && court.v - arc.far < U.pastNet && arc.fwd > 1;
       const onward = !arc || arc.near > 0;
-      const hopping = !!arc && court.v - arc.far > U.pastNet && tb - this.lastEventT < U.hopping;
+      // (a bounce whose arc clearly began on this side, soon after a report:
+      // a reported ball hopping on, picked up by some other track. Not when
+      // this track was following its ball before that arc can have begun:
+      // that ball came over the net, its first bounce went unseen, and it has
+      // not been reported. The arc lasted at most far / fwd: drag slows a
+      // ball along the court all through a hop, so it lands at its slowest.)
+      const arcT = arc && arc.fwd > 0.5 ? 1.1 * arc.far / arc.fwd : Infinity;
+      const hopping = !!arc && court.v - arc.far > U.pastNet && tb - this.lastEventT < U.hopping && !(this._followedSince(tr) < tb - arcT);
       const claimed = this._claimed(tr);
       const wasBall = !claimed && own && !hopping && (possible || ((!!tr.serveLike || !!lost) && onward));
       const unjudge = () => unjudged.push({ t: b.t, tr, lost });

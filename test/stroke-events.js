@@ -229,6 +229,20 @@ function main() {
     }
   }
 
+  // --- a ball every 2 s, and frames lost just after some balls' first bounce
+  // (one or none after it survives): the bounce cannot be placed and the
+  // track follows its ball on to the second bounce, less than
+  // unsure.hopping after the previous ball's report. That ball must be
+  // announced as not judged, not taken for the reported ball hopping on.
+  {
+    const list = makeStrokes(60, 101, { tMax: 4.5 });
+    for (const [cfg, fps, from, to] of quick ? [['FENCE30', 30, 0.034, 0.135]] : [['FENCE30', 30, 0.034, 0.135], ['FENCE30', 30, 0.034, 0.1], ['FENCE30', 30, 0.002, 0.07], ['FENCE25', 60, 0.02, 0.12]]) {
+      const balls = spaced(list, 2).map((b, i) => (i % 3 === 1 ? { ...b, hide: (tl) => tl > b.tb + from && tl < b.tb + to } : b));
+      const o = runBalls(balls, { cfg, fps });
+      check(`frames lost ${Math.round(from * 1000)}-${Math.round(to * 1000)} ms after every third first bounce, ${cfg} ${fps} fps, one every 2 s`, o.falseCalls === 0 && o.wrongClear === 0 && o.silent === 0, show(o) + detail(o));
+    }
+  }
+
   // --- a ball machine behind the far baseline, on the camera's side: its
   // feeds are never called, the strokes that answer them are judged
   {
