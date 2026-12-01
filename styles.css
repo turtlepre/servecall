@@ -241,6 +241,7 @@ body > video { display: none; }
   border: 2px solid var(--ball);
   pointer-events: none;
   background: #000;
+  z-index: 2; /* over the instruction panel, which fades when they meet (app.js placeLoupe) */
 }
 /* corners other than top right (app.js placeLoupe sets the exact bottom, above the buttons) */
 .loupe.at-bl { right: auto; left: max(10px, env(safe-area-inset-left)); top: auto; bottom: calc(76px + env(safe-area-inset-bottom)); }

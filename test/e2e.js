@@ -977,6 +977,47 @@ async function runLoupe(browser, mode, { width = 900, height = 420 } = {}) {
   return ok;
 }
 
+// The loupe and the instruction panel (top left): with the finger lifted
+// after adjusting each corner in turn, the loupe must not lie hidden under
+// the panel. Where it has to go over it (a short landscape screen, a corner
+// on the right), it is drawn on top and the panel fades.
+async function runLoupePanel(browser, mode, { width, height }) {
+  const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.click(`#modeSeg [data-mode="${mode}"]`);
+  await page.click('#startCam');
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  const toScreen = await screenMap(page);
+  const T = mode === 'stroke' ? strokeTruth.corners : truth.corners;
+  for (const c of T) await page.mouse.click(...toScreen(c));
+  const rows = [];
+  for (let k = 0; k < 4; k++) {
+    const [x, y] = toScreen((await ptsNow(page))[k]);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 2, y, { steps: 2 });
+    await page.mouse.up();
+    const x0 = await loupeSample(page, null);
+    rows.push(await page.evaluate((smp) => {
+      const p = document.querySelector('#calibPanel');
+      const r = p.getBoundingClientRect(), b = smp.box;
+      const over = !smp.hidden && b[0] < r.right && r.left < b[2] && b[1] < r.bottom && r.top < b[3];
+      const zl = Number(getComputedStyle(document.querySelector('#loupe')).zIndex) || 0;
+      const zp = Number(getComputedStyle(p).zIndex) || 0;
+      return { k: window.__servecall.state.active, over, faded: p.classList.contains('faded'), onTop: zl > zp, covers: smp.pt[0] > b[0] && smp.pt[0] < b[2] && smp.pt[1] > b[1] && smp.pt[1] < b[3] };
+    }, x0));
+  }
+  const bad = rows.filter((r) => r.covers || (r.over && !(r.faded && r.onTop)));
+  const ok = !errors.length && !bad.length;
+  console.log(`[확대창과 안내 상자: ${mode === 'stroke' ? '스트로크' : '서브'} ${width}x${height}] 손가락을 뗀 뒤 ${rows.map((r) => `${CIRCLED[r.k]} ${r.over ? (r.faded && r.onTop ? '겹침→상자 흐림' : '상자에 가려짐') : '안 겹침'}${r.covers ? '(점 가림)' : ''}`).join(' · ')}${errors.length ? ` · 오류 ${errors.join(' | ')}` : ''}${ok ? '' : '  ✗'}`);
+  await ctx.close();
+  return ok;
+}
+
 // The button bar grows when the fourth corner goes down ([이름 돌리기] and
 // the others appear), which lifts a loupe in a bottom corner: it must not
 // come down onto that corner or onto the finger holding it, also while the
@@ -1166,6 +1207,10 @@ const RUNS = [
   ['stroke-loupe-narrow', () => runLoupe(strokeBrowser, 'stroke', { width: 400, height: 780 })],
   ['serve-loupe', () => runLoupe(browser, 'serve')],
   ['serve-loupe-bar', () => runLoupeBar(browser)],
+  ['stroke-loupe-panel-640x360', () => runLoupePanel(strokeBrowser, 'stroke', { width: 640, height: 360 })],
+  ['stroke-loupe-panel-780x360', () => runLoupePanel(strokeBrowser, 'stroke', { width: 780, height: 360 })],
+  ['stroke-loupe-panel-900x420', () => runLoupePanel(strokeBrowser, 'stroke', { width: 900, height: 420 })],
+  ['serve-loupe-panel-640x360', () => runLoupePanel(browser, 'serve', { width: 640, height: 360 })],
   ['stroke-file', () => runStrokeFile(browser)],
   ['stroke-slow', () => runStrokeSlow(browser)],
   ['stroke-coverage', () => runStrokeCoverage(browser)],

@@ -55,6 +55,8 @@ const state = {
   active: 0,
   drag: null,
   loupeSpot: null, // the loupe's corner on the corner screen ('tr' | 'bl' | 'br'; placeLoupe)
+  loupeOverPanel: false, // the loupe lies over the instruction panel, which then fades
+  loupeFor: null, // the corner the loupe last showed
   snapResult: null,
   running: false,
   vfc: 0,
@@ -374,6 +376,7 @@ function startCalibration({ keepPoints = false } = {}) {
   state.calibError = null;
   state.refusals = null;
   state.loupeSpot = null; // the loupe starts in its first corner (placeLoupe)
+  state.loupeFor = null;
   state.calibSize = [video.videoWidth, video.videoHeight];
   document.body.classList.toggle('file-mode', state.source === 'file');
   // (stroke: also the camera end chosen, which the corners are checked
@@ -1402,17 +1405,16 @@ function drawCalib() {
     drawEdgeNames(g, pts.map((q) => P(q)), M.edgeNames);
   }
   // The instruction panel lies over the picture: fade it while a corner is
-  // being moved or sits underneath it.
+  // being moved, sits underneath it, or has the loupe over it (below).
+  const panel = $('#calibPanel');
+  let under = false;
   {
-    const panel = $('#calibPanel');
     const q = pts[state.active];
-    let under = false;
     if (q) {
       const r = panel.getBoundingClientRect();
       const x = f.left + f.ox + q[0] * f.s, y = f.top + f.oy + q[1] * f.s;
       under = x > r.left - 28 && x < r.right + 28 && y > r.top - 28 && y < r.bottom + 28;
     }
-    panel.classList.toggle('faded', !!state.drag || under);
   }
   pts.forEach((q, k) => {
     if (!q) return;
@@ -1433,14 +1435,15 @@ function drawCalib() {
     g.fillText(String(k + 1), x + 14, y - 12);
   });
   drawLoupe(f);
+  panel.classList.toggle('faded', !!state.drag || under || state.loupeOverPanel);
 }
 
 function drawLoupe(f) {
   const loupe = $('#loupe');
   const q = state.pts[state.active];
-  if (!q || !video.videoWidth) { loupe.hidden = true; return; }
+  if (!q || !video.videoWidth) { loupe.hidden = true; state.loupeOverPanel = false; return; }
   loupe.hidden = false;
-  placeLoupe(loupe, [f.ox + q[0] * f.s, f.oy + q[1] * f.s]);
+  state.loupeOverPanel = placeLoupe(loupe, [f.ox + q[0] * f.s, f.oy + q[1] * f.s]);
   const size = loupe.clientWidth || 168;
   const dpr = window.devicePixelRatio || 1;
   if (loupe.width !== size * dpr) { loupe.width = size * dpr; loupe.height = size * dpr; }
@@ -1472,7 +1475,11 @@ function drawLoupe(f) {
 
 // The loupe sits in a corner of the picture and stays there until the point
 // being placed, or the finger moving it, comes near it; then it moves to the
-// first other corner that is well clear of both. (Choosing the corner by
+// first other corner that is well clear of both, preferring one that leaves
+// the instruction panel free. Where none does (a short landscape screen
+// with the point on the right: bottom left is the only corner left), the
+// loupe is drawn over the panel and the panel fades, as it does while a
+// corner is dragged. Returns whether the loupe is over the panel. (Choosing the corner by
 // which half of the picture the point is in made the loupe jump between
 // opposite corners whenever a corner lay near the middle, as stroke mode's
 // ③ does from the recommended camera spot.)
@@ -1490,7 +1497,8 @@ function placeLoupe(loupe, pt) {
   // the bar's side paddings and the panel's top
   const bs = bar ? getComputedStyle(bar) : null;
   const inL = bs ? parseFloat(bs.paddingLeft) || 10 : 10, inR = bs ? parseFloat(bs.paddingRight) || 10 : 10;
-  const inT = parseFloat(getComputedStyle($('#calibPanel')).top) || 10;
+  const panel = $('#calibPanel');
+  const inT = parseFloat(getComputedStyle(panel).top) || 10;
   const rect = (spot) => {
     const x = spot === 'bl' ? inL : stage.width - inR - size;
     const y = spot === 'tr' ? inT : stage.height - barH - 10 - size;
@@ -1500,7 +1508,18 @@ function placeLoupe(loupe, pt) {
   const finger = cur ? [cur.x, cur.y] : null;
   const near = (R, m, p) => !!p && p[0] > R[0] - m && p[0] < R[2] + m && p[1] > R[1] - m && p[1] < R[3] + m;
   const clear = (spot, m) => !near(rect(spot), m, pt) && !near(rect(spot), m, finger);
+  const pr = panel.getBoundingClientRect();
+  const P = [pr.left - stage.left, pr.top - stage.top, pr.right - stage.left, pr.bottom - stage.top];
+  const overPanel = (s) => { const R = rect(s); return pr.width > 0 && R[0] < P[2] && P[0] < R[2] && R[1] < P[3] && P[1] < R[3]; };
   let spot = spots.includes(state.loupeSpot) ? state.loupeSpot : spots[0];
+  // A corner newly taken up, while the loupe is over the panel or near the
+  // point: it goes back to the first corner (in order) that is well clear
+  // and leaves the panel free, if there is one. (Never during a drag of the
+  // same corner, so it cannot jump about while one is moved.)
+  if (state.loupeFor !== state.active) {
+    state.loupeFor = state.active;
+    if (overPanel(spot) || !clear(spot, LOUPE_NEAR)) spot = spots.find((s) => !overPanel(s) && clear(s, 2 * LOUPE_NEAR)) || spot;
+  }
   // Where it is now, as drawn (screen insets such as a camera cutout can put
   // it further in than rect() assumes); the other corners are reckoned.
   const here = rect(spot);
@@ -1511,7 +1530,10 @@ function placeLoupe(loupe, pt) {
     const others = spots.filter((s) => s !== spot);
     // (then one merely clear of them; else it stays unless it is over one
     // of them and another corner is not)
-    spot = others.find((s) => clear(s, 2 * LOUPE_NEAR)) || others.find((s) => clear(s, LOUPE_NEAR))
+    // (a corner that leaves the panel free first)
+    const free = (s) => !overPanel(s);
+    spot = others.find((s) => free(s) && clear(s, 2 * LOUPE_NEAR)) || others.find((s) => free(s) && clear(s, LOUPE_NEAR))
+      || others.find((s) => clear(s, 2 * LOUPE_NEAR)) || others.find((s) => clear(s, LOUPE_NEAR))
       || (clear(spot, 0) ? spot : others.find((s) => clear(s, 0))) || [...spots].sort((a, b) => far(b) - far(a))[0];
   }
   state.loupeSpot = spot;
@@ -1519,6 +1541,7 @@ function placeLoupe(loupe, pt) {
   loupe.classList.toggle('at-bl', spot === 'bl');
   loupe.classList.toggle('at-br', spot === 'br');
   loupe.style.bottom = spot === 'tr' ? '' : `${barH + 10}px`;
+  return overPanel(spot);
 }
 
 function drawJudge() {
