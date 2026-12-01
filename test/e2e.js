@@ -860,6 +860,93 @@ async function runStrokeTouch(browser) {
 }
 
 // The stroke video as a file, at normal speed.
+// The loupe on the corner screen. It must stay in its corner while the
+// corner being placed moves about, also back and forth across the middle of
+// the picture (where stroke mode's ③ lies from the recommended spot; the
+// loupe used to jump between opposite corners there), and move only when
+// the point or the finger comes near it, never onto either of them.
+// Real pointer input: a held drag of an existing corner (it moves 0.3x as
+// far as the finger).
+const CIRCLED = ['①', '②', '③', '④'];
+async function runLoupe(browser, mode, { width = 900, height = 420 } = {}) {
+  const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.click(`#modeSeg [data-mode="${mode}"]`);
+  await page.click('#startCam');
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  const toScreen = await screenMap(page);
+  const T = mode === 'stroke' ? strokeTruth.corners : truth.corners;
+  for (const c of T) await page.mouse.click(...toScreen(c));
+  // Screen state after each finger step: the loupe's corner and box, the
+  // active point and the finger, and the middle of the picture.
+  const sample = (finger) => page.evaluate((fg) => {
+    const st = document.querySelector('#calibStage').getBoundingClientRect();
+    const v = document.querySelector('#video');
+    const s = Math.min(st.width / v.videoWidth, st.height / v.videoHeight);
+    const ox = (st.width - v.videoWidth * s) / 2, oy = (st.height - v.videoHeight * s) / 2;
+    const S = window.__servecall.state;
+    const q = S.pts[S.active];
+    const el = document.querySelector('#loupe');
+    const r = el.getBoundingClientRect();
+    return {
+      // (where it is on screen, so that this also reads code that does not
+      // name its corner)
+      spot: `${Math.round(r.left)},${Math.round(r.top)}`, hidden: el.hidden,
+      box: [r.left, r.top, r.right, r.bottom],
+      pt: [st.left + ox + q[0] * s, st.top + oy + q[1] * s],
+      finger: fg,
+      mid: st.left + st.width / 2,
+    };
+  }, finger);
+  const inside = (b, p, m = 0) => p[0] > b[0] - m && p[0] < b[2] + m && p[1] > b[1] - m && p[1] < b[3] + m;
+  const covered = (x) => inside(x.box, x.pt) || inside(x.box, x.finger);
+  // 1. Sweep: the corner nearest the middle of the picture, dragged right,
+  //    left past its start, and back.
+  const pts = await ptsNow(page);
+  const mid = (await sample(null)).mid;
+  const k = pts.map((p, i) => [Math.abs(toScreen(p)[0] - mid), i]).sort((a, b) => a[0] - b[0])[0][1];
+  let [fx, fy] = toScreen(pts[k]);
+  await page.mouse.move(fx, fy);
+  await page.mouse.down();
+  const sweep = [];
+  const path = [...Array(30)].map((_, i) => 4 * (i + 1)).concat([...Array(60)].map((_, i) => 116 - 4 * (i + 1)), [...Array(30)].map((_, i) => -124 + 4 * (i + 1)));
+  for (const dx of path) {
+    await page.mouse.move(fx + dx, fy);
+    sweep.push(await sample([fx + dx, fy]));
+  }
+  await page.mouse.up();
+  const left = sweep.some((x) => x.pt[0] < x.mid - 3), right = sweep.some((x) => x.pt[0] > x.mid + 3);
+  // a move is allowed only right after the point or finger came near the loupe
+  const jumps = sweep.filter((x, i) => i > 0 && x.spot !== sweep[i - 1].spot && !inside(sweep[i - 1].box, x.pt, 24) && !inside(sweep[i - 1].box, x.finger, 24)).length;
+  const moves = sweep.filter((x, i) => i > 0 && x.spot !== sweep[i - 1].spot).length;
+  const sweepCovered = sweep.filter(covered).length;
+  // 2. Approach: the corner nearest the loupe, the finger dragged onto it.
+  const start = await sample(null);
+  const lc = [(start.box[0] + start.box[2]) / 2, (start.box[1] + start.box[3]) / 2];
+  const pts2 = await ptsNow(page);
+  const j = pts2.map((p, i) => [Math.hypot(toScreen(p)[0] - lc[0], toScreen(p)[1] - lc[1]), i]).sort((a, b) => a[0] - b[0])[0][1];
+  [fx, fy] = toScreen(pts2[j]);
+  await page.mouse.move(fx, fy);
+  await page.mouse.down();
+  const approach = [];
+  for (let i = 1; i <= 40; i++) {
+    const p = [fx + (lc[0] - fx) * i / 40, fy + (lc[1] - fy) * i / 40];
+    await page.mouse.move(p[0], p[1]);
+    approach.push(await sample(p));
+  }
+  await page.mouse.up();
+  const moved = approach.some((x) => x.spot !== start.spot);
+  const approachCovered = approach.filter(covered).length;
+  const ok = !errors.length && sweep.every((x) => !x.hidden) && (mode !== 'stroke' || width < 560 || (left && right)) && jumps === 0 && sweepCovered === 0 && moved && approachCovered === 0;
+  console.log(`[확대창: ${mode === 'stroke' ? '스트로크' : '서브'} ${width}x${height}] ${CIRCLED[k]} 끌기(가운데 ${left && right ? '넘나듦' : '안 넘음'}) 확대창 이동 ${moves}번 (가까이 오지 않았는데 옮긴 것 ${jumps}) · 점·손가락을 가린 순간 ${sweepCovered} · ${CIRCLED[j]}을 확대창 쪽으로: ${moved ? `(${start.spot}) → (${approach.at(-1).spot})` : '안 옮김'}, 가린 순간 ${approachCovered}${errors.length ? ` · 오류 ${errors.join(' | ')}` : ''}${ok ? '' : '  ✗'}`);
+  await ctx.close();
+  return ok;
+}
+
 async function runStrokeFile(browser) {
   const webm = join(outDir, 'strokes.webm');
   if (!existsSync(webm)) { console.log('\n[스트로크: 영상 파일] WebM 없음, 건너뜀'); return true; }
@@ -1007,6 +1094,9 @@ const RUNS = [
   ['serve-file', () => runFile(browser)],
   ['stroke-camera', () => runStrokeCamera(strokeBrowser)],
   ['stroke-touch', () => runStrokeTouch(strokeBrowser)],
+  ['stroke-loupe', () => runLoupe(strokeBrowser, 'stroke')],
+  ['stroke-loupe-narrow', () => runLoupe(strokeBrowser, 'stroke', { width: 400, height: 780 })],
+  ['serve-loupe', () => runLoupe(browser, 'serve')],
   ['stroke-file', () => runStrokeFile(browser)],
   ['stroke-slow', () => runStrokeSlow(browser)],
   ['stroke-coverage', () => runStrokeCoverage(browser)],

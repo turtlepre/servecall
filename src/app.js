@@ -372,6 +372,7 @@ function startCalibration({ keepPoints = false } = {}) {
   state.snapResult = null;
   state.calibError = null;
   state.refusals = null;
+  state.loupeSpot = null; // the loupe starts in its first corner (placeLoupe)
   state.calibSize = [video.videoWidth, video.videoHeight];
   document.body.classList.toggle('file-mode', state.source === 'file');
   // (stroke: also the camera end chosen, which the corners are checked
@@ -493,7 +494,8 @@ function bindCalibration() {
       if (state.pts[state.active] && empty >= 0) state.active = empty;
       state.pts[state.active] = clampPt([(p.x - f.ox) / f.s, (p.y - f.oy) / f.s]);
     }
-    state.drag = { id: e.pointerId, start: p, orig: [...state.pts[state.active]], fine, s: f.s };
+    // cur: where the finger is now (stage px), which the loupe keeps clear of
+    state.drag = { id: e.pointerId, start: p, cur: p, orig: [...state.pts[state.active]], fine, s: f.s };
     canvas.setPointerCapture(e.pointerId);
     updateCalibUI();
   });
@@ -501,6 +503,7 @@ function bindCalibration() {
     const d = state.drag;
     if (!d || d.id !== e.pointerId) return;
     const p = local(e);
+    d.cur = p;
     const gain = d.fine ? 0.3 : 1;
     state.pts[state.active] = clampPt([d.orig[0] + (p.x - d.start.x) * gain / d.s, d.orig[1] + (p.y - d.start.y) * gain / d.s]);
     requestAnimationFrame(drawOverlay);
@@ -1436,16 +1439,7 @@ function drawLoupe(f) {
   const q = state.pts[state.active];
   if (!q || !video.videoWidth) { loupe.hidden = true; return; }
   loupe.hidden = false;
-  const stage = $('#calibStage');
-  const r = stage.getBoundingClientRect();
-  // Keep the loupe away from the point being placed.
-  const onLeft = f.ox + q[0] * f.s > r.width / 2;
-  loupe.classList.toggle('left', onLeft);
-  // At the bottom (left, or a narrow screen), keep it above the buttons,
-  // which can take two rows.
-  const bar = document.querySelector('#calib .calib-bar');
-  const atBottom = onLeft || window.matchMedia('(max-width: 560px)').matches;
-  loupe.style.bottom = atBottom && bar ? `${Math.round(bar.getBoundingClientRect().height) + 10}px` : '';
+  placeLoupe(loupe, [f.ox + q[0] * f.s, f.oy + q[1] * f.s]);
   const size = loupe.clientWidth || 168;
   const dpr = window.devicePixelRatio || 1;
   if (loupe.width !== size * dpr) { loupe.width = size * dpr; loupe.height = size * dpr; }
@@ -1473,6 +1467,49 @@ function drawLoupe(f) {
   g.moveTo(size / 2, 0); g.lineTo(size / 2, size);
   g.moveTo(0, size / 2); g.lineTo(size, size / 2);
   g.stroke();
+}
+
+// The loupe sits in a corner of the picture and stays there until the point
+// being placed, or the finger moving it, comes near it; then it moves to the
+// first other corner that is well clear of both. (Choosing the corner by
+// which half of the picture the point is in made the loupe jump between
+// opposite corners whenever a corner lay near the middle, as stroke mode's
+// ③ does from the recommended camera spot.)
+const LOUPE_NEAR = 24; // px between the loupe and the point or finger before it moves
+function placeLoupe(loupe, pt) {
+  const stage = $('#calibStage').getBoundingClientRect();
+  const bar = document.querySelector('#calib .calib-bar');
+  // (above the buttons, which can take two rows)
+  const barH = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
+  // A narrow screen has the instruction panel across the top.
+  const narrow = window.matchMedia('(max-width: 560px)').matches;
+  const spots = narrow ? ['br', 'bl'] : ['tr', 'bl', 'br'];
+  const size = loupe.offsetWidth || (narrow ? 140 : 168);
+  const rect = (spot) => {
+    const x = spot === 'bl' ? 10 : stage.width - 10 - size;
+    const y = spot === 'tr' ? 10 : stage.height - barH - 10 - size;
+    return [x, y, x + size, y + size];
+  };
+  const cur = state.drag && state.drag.cur;
+  const finger = cur ? [cur.x, cur.y] : null;
+  const near = (R, m, p) => !!p && p[0] > R[0] - m && p[0] < R[2] + m && p[1] > R[1] - m && p[1] < R[3] + m;
+  const clear = (spot, m) => !near(rect(spot), m, pt) && !near(rect(spot), m, finger);
+  let spot = spots.includes(state.loupeSpot) ? state.loupeSpot : spots[0];
+  // Where it is now, as drawn (screen insets such as a camera cutout can put
+  // it further in than rect() assumes); the other corners are reckoned.
+  const b = loupe.getBoundingClientRect();
+  const here = loupe.dataset.spot === spot && b.width > 0 ? [b.left - stage.left, b.top - stage.top, b.right - stage.left, b.bottom - stage.top] : rect(spot);
+  if (near(here, LOUPE_NEAR, pt) || near(here, LOUPE_NEAR, finger)) {
+    // Twice the margin for the new corner, so that it does not come straight
+    // back; failing that, the corner farthest from the point.
+    const far = (s) => { const R = rect(s); return Math.hypot((R[0] + R[2]) / 2 - pt[0], (R[1] + R[3]) / 2 - pt[1]); };
+    spot = spots.find((s) => s !== spot && clear(s, 2 * LOUPE_NEAR)) || [...spots].sort((a, b) => far(b) - far(a))[0];
+  }
+  state.loupeSpot = spot;
+  loupe.dataset.spot = spot;
+  loupe.classList.toggle('at-bl', spot === 'bl');
+  loupe.classList.toggle('at-br', spot === 'br');
+  loupe.style.bottom = spot === 'tr' ? '' : `${barH + 10}px`;
 }
 
 function drawJudge() {

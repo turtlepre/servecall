@@ -242,7 +242,9 @@ body > video { display: none; }
   pointer-events: none;
   background: #000;
 }
-.loupe.left { right: auto; left: max(10px, env(safe-area-inset-left)); top: auto; bottom: calc(76px + env(safe-area-inset-bottom)); }
+/* corners other than top right (app.js placeLoupe sets the exact bottom, above the buttons) */
+.loupe.at-bl { right: auto; left: max(10px, env(safe-area-inset-left)); top: auto; bottom: calc(76px + env(safe-area-inset-bottom)); }
+.loupe.at-br { top: auto; bottom: calc(76px + env(safe-area-inset-bottom)); }
 .calib-bar {
   position: absolute;
   left: 0; right: 0; bottom: 0;
@@ -362,12 +364,14 @@ body.file-mode .file-only { display: inline-flex; }
   .court-guide { max-width: 220px; justify-self: center; }
 }
 @media (max-width: 560px) {
-  .loupe, .loupe.left {
+  /* bottom right, or bottom left (the instruction panel runs across the top) */
+  .loupe, .loupe.at-br {
     top: auto; left: auto;
     right: max(10px, env(safe-area-inset-right));
     bottom: calc(132px + env(safe-area-inset-bottom));
     width: 140px; height: 140px;
   }
+  .loupe.at-bl { right: auto; left: max(10px, env(safe-area-inset-left)); }
 }
 @media (max-width: 520px) {
   .guide-body { grid-template-columns: 1fr; }
