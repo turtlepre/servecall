@@ -859,7 +859,31 @@ async function runStrokeTouch(browser) {
   return touchOk && refusedOk && cleared && fixed && accepted && reversedOk && retapped && endOk && endBack && dblOk && staleOk && msgOk && !errors.length;
 }
 
-// The stroke video as a file, at normal speed.
+// Screen state of the corner screen: the loupe's corner and box, the active
+// point and the finger, and the middle of the picture (after a frame).
+const loupeSample = (page, finger) => page.evaluate(async (fg) => {
+  await new Promise((r) => requestAnimationFrame(() => r()));
+  const st = document.querySelector('#calibStage').getBoundingClientRect();
+  const v = document.querySelector('#video');
+  const s = Math.min(st.width / v.videoWidth, st.height / v.videoHeight);
+  const ox = (st.width - v.videoWidth * s) / 2, oy = (st.height - v.videoHeight * s) / 2;
+  const S = window.__servecall.state;
+  const q = S.pts[S.active];
+  const el = document.querySelector('#loupe');
+  const r = el.getBoundingClientRect();
+  return {
+    // (where it is on screen, so that this also reads code that does not
+    // name its corner)
+    spot: `${Math.round(r.left)},${Math.round(r.top)}`, hidden: el.hidden,
+    box: [r.left, r.top, r.right, r.bottom],
+    pt: [st.left + ox + q[0] * s, st.top + oy + q[1] * s],
+    finger: fg,
+    mid: st.left + st.width / 2,
+  };
+}, finger);
+const insideBox = (b, p, m = 0) => !!p && p[0] > b[0] - m && p[0] < b[2] + m && p[1] > b[1] - m && p[1] < b[3] + m;
+const loupeCovers = (x) => insideBox(x.box, x.pt) || insideBox(x.box, x.finger);
+
 // The loupe on the corner screen. It must stay in its corner while the
 // corner being placed moves about, also back and forth across the middle of
 // the picture (where stroke mode's ③ lies from the recommended spot; the
@@ -881,29 +905,8 @@ async function runLoupe(browser, mode, { width = 900, height = 420 } = {}) {
   const toScreen = await screenMap(page);
   const T = mode === 'stroke' ? strokeTruth.corners : truth.corners;
   for (const c of T) await page.mouse.click(...toScreen(c));
-  // Screen state after each finger step: the loupe's corner and box, the
-  // active point and the finger, and the middle of the picture.
-  const sample = (finger) => page.evaluate((fg) => {
-    const st = document.querySelector('#calibStage').getBoundingClientRect();
-    const v = document.querySelector('#video');
-    const s = Math.min(st.width / v.videoWidth, st.height / v.videoHeight);
-    const ox = (st.width - v.videoWidth * s) / 2, oy = (st.height - v.videoHeight * s) / 2;
-    const S = window.__servecall.state;
-    const q = S.pts[S.active];
-    const el = document.querySelector('#loupe');
-    const r = el.getBoundingClientRect();
-    return {
-      // (where it is on screen, so that this also reads code that does not
-      // name its corner)
-      spot: `${Math.round(r.left)},${Math.round(r.top)}`, hidden: el.hidden,
-      box: [r.left, r.top, r.right, r.bottom],
-      pt: [st.left + ox + q[0] * s, st.top + oy + q[1] * s],
-      finger: fg,
-      mid: st.left + st.width / 2,
-    };
-  }, finger);
-  const inside = (b, p, m = 0) => p[0] > b[0] - m && p[0] < b[2] + m && p[1] > b[1] - m && p[1] < b[3] + m;
-  const covered = (x) => inside(x.box, x.pt) || inside(x.box, x.finger);
+  const sample = (finger) => loupeSample(page, finger);
+  const inside = insideBox, covered = loupeCovers;
   // 1. Sweep: the corner nearest the middle of the picture, dragged right,
   //    left past its start, and back.
   const pts = await ptsNow(page);
@@ -941,12 +944,77 @@ async function runLoupe(browser, mode, { width = 900, height = 420 } = {}) {
   await page.mouse.up();
   const moved = approach.some((x) => x.spot !== start.spot);
   const approachCovered = approach.filter(covered).length;
-  const ok = !errors.length && sweep.every((x) => !x.hidden) && (mode !== 'stroke' || width < 560 || (left && right)) && jumps === 0 && sweepCovered === 0 && moved && approachCovered === 0;
-  console.log(`[확대창: ${mode === 'stroke' ? '스트로크' : '서브'} ${width}x${height}] ${CIRCLED[k]} 끌기(가운데 ${left && right ? '넘나듦' : '안 넘음'}) 확대창 이동 ${moves}번 (가까이 오지 않았는데 옮긴 것 ${jumps}) · 점·손가락을 가린 순간 ${sweepCovered} · ${CIRCLED[j]}을 확대창 쪽으로: ${moved ? `(${start.spot}) → (${approach.at(-1).spot})` : '안 옮김'}, 가린 순간 ${approachCovered}${errors.length ? ` · 오류 ${errors.join(' | ')}` : ''}${ok ? '' : '  ✗'}`);
+  // 3. Narrow screens: a corner at the bottom edge of the picture between the
+  //    two loupe corners, the loupe bottom left, a touch just right of the
+  //    loupe dragged left across it. The other corner covers neither the
+  //    point nor the finger, so the loupe must go there (it used to stay
+  //    under the finger: the corner farthest from the point was this one).
+  let narrowCovered = 0;
+  if (width < 560) {
+    const g = await page.evaluate(() => {
+      const st = document.querySelector('#calibStage').getBoundingClientRect();
+      const v = document.querySelector('#video');
+      const s = Math.min(st.width / v.videoWidth, st.height / v.videoHeight);
+      return { left: st.left, top: st.top, w: st.width, s, ox: (st.width - v.videoWidth * s) / 2, oy: (st.height - v.videoHeight * s) / 2, ph: v.videoHeight * s };
+    });
+    const sx = g.left + g.w * 0.56, sy = g.top + g.oy + g.ph - 0.5;
+    const P = await ptsNow(page);
+    P[0] = [(sx - g.left - g.ox) / g.s, (sy - g.top - g.oy) / g.s];
+    await page.evaluate((cs) => { window.__servecall.setPoints(cs); const S = window.__servecall.state; S.active = 0; S.loupeSpot = 'bl'; window.dispatchEvent(new Event('resize')); }, P);
+    await sample(null);
+    const [gx, gy] = [sx - 44, sy + 82];
+    await page.mouse.move(gx, gy);
+    await page.mouse.down();
+    for (let i = 1; i <= 20; i++) {
+      await page.mouse.move(gx - 6 * i, gy);
+      if (covered(await sample([gx - 6 * i, gy]))) narrowCovered++;
+    }
+    await page.mouse.up();
+  }
+  const ok = !errors.length && sweep.every((x) => !x.hidden) && (mode !== 'stroke' || width < 560 || (left && right)) && jumps === 0 && sweepCovered === 0 && moved && approachCovered === 0 && narrowCovered === 0;
+  console.log(`[확대창: ${mode === 'stroke' ? '스트로크' : '서브'} ${width}x${height}] ${CIRCLED[k]} 끌기(가운데 ${left && right ? '넘나듦' : '안 넘음'}) 확대창 이동 ${moves}번 (가까이 오지 않았는데 옮긴 것 ${jumps}) · 점·손가락을 가린 순간 ${sweepCovered} · ${CIRCLED[j]}을 확대창 쪽으로: ${moved ? `(${start.spot}) → (${approach.at(-1).spot})` : '안 옮김'}, 가린 순간 ${approachCovered}${width < 560 ? ` · 아래 가장자리 모서리 옆에서 손가락이 확대창을 가로지름: 가린 순간 ${narrowCovered}` : ''}${errors.length ? ` · 오류 ${errors.join(' | ')}` : ''}${ok ? '' : '  ✗'}`);
   await ctx.close();
   return ok;
 }
 
+// The button bar grows when the fourth corner goes down ([이름 돌리기] and
+// the others appear), which lifts a loupe in a bottom corner: it must not
+// come down onto that corner or onto the finger holding it, also while the
+// finger stays still.
+async function runLoupeBar(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 640, height: 360 }, deviceScaleFactor: 1 });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.click('#modeSeg [data-mode="serve"]');
+  await page.click('#startCam');
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  const toScreen = await screenMap(page);
+  for (const c of truth.corners.slice(0, 3)) await page.mouse.click(...toScreen(c));
+  // (corner ② active, so that the loupe is on screen, bottom left, when the
+  // fourth corner goes down)
+  await page.evaluate(() => { const S = window.__servecall.state; S.active = 1; S.loupeSpot = 'bl'; window.dispatchEvent(new Event('resize')); });
+  const shown = await loupeSample(page, null);
+  const barH = () => page.evaluate(() => Math.round(document.querySelector('#calib .calib-bar').getBoundingClientRect().height));
+  const before = await barH();
+  const at = [120, 80];
+  await page.mouse.move(...at);
+  await page.mouse.down();
+  const held = await loupeSample(page, at);
+  await page.waitForTimeout(500);
+  const later = await loupeSample(page, at);
+  await page.mouse.up();
+  const after = await barH();
+  const hit = loupeCovers(held) || loupeCovers(later);
+  const ok = !errors.length && !shown.hidden && after > before && !hit;
+  console.log(`[확대창: 버튼 줄이 높아질 때 640x360] 버튼 줄 ${before}→${after}px · 넷째 모서리와 손가락을 가림 ${hit ? '있음' : '없음'}${errors.length ? ` · 오류 ${errors.join(' | ')}` : ''}${ok ? '' : '  ✗'}`);
+  await ctx.close();
+  return ok;
+}
+
+// The stroke video as a file, at normal speed.
 async function runStrokeFile(browser) {
   const webm = join(outDir, 'strokes.webm');
   if (!existsSync(webm)) { console.log('\n[스트로크: 영상 파일] WebM 없음, 건너뜀'); return true; }
@@ -1097,6 +1165,7 @@ const RUNS = [
   ['stroke-loupe', () => runLoupe(strokeBrowser, 'stroke')],
   ['stroke-loupe-narrow', () => runLoupe(strokeBrowser, 'stroke', { width: 400, height: 780 })],
   ['serve-loupe', () => runLoupe(browser, 'serve')],
+  ['serve-loupe-bar', () => runLoupeBar(browser)],
   ['stroke-file', () => runStrokeFile(browser)],
   ['stroke-slow', () => runStrokeSlow(browser)],
   ['stroke-coverage', () => runStrokeCoverage(browser)],

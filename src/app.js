@@ -54,6 +54,7 @@ const state = {
   pts: [null, null, null, null],
   active: 0,
   drag: null,
+  loupeSpot: null, // the loupe's corner on the corner screen ('tr' | 'bl' | 'br'; placeLoupe)
   snapResult: null,
   running: false,
   vfc: 0,
@@ -1485,9 +1486,14 @@ function placeLoupe(loupe, pt) {
   const narrow = window.matchMedia('(max-width: 560px)').matches;
   const spots = narrow ? ['br', 'bl'] : ['tr', 'bl', 'br'];
   const size = loupe.offsetWidth || (narrow ? 140 : 168);
+  // the loupe's CSS offsets, max(10px, env(safe-area-inset-*)): the same as
+  // the bar's side paddings and the panel's top
+  const bs = bar ? getComputedStyle(bar) : null;
+  const inL = bs ? parseFloat(bs.paddingLeft) || 10 : 10, inR = bs ? parseFloat(bs.paddingRight) || 10 : 10;
+  const inT = parseFloat(getComputedStyle($('#calibPanel')).top) || 10;
   const rect = (spot) => {
-    const x = spot === 'bl' ? 10 : stage.width - 10 - size;
-    const y = spot === 'tr' ? 10 : stage.height - barH - 10 - size;
+    const x = spot === 'bl' ? inL : stage.width - inR - size;
+    const y = spot === 'tr' ? inT : stage.height - barH - 10 - size;
     return [x, y, x + size, y + size];
   };
   const cur = state.drag && state.drag.cur;
@@ -1497,13 +1503,16 @@ function placeLoupe(loupe, pt) {
   let spot = spots.includes(state.loupeSpot) ? state.loupeSpot : spots[0];
   // Where it is now, as drawn (screen insets such as a camera cutout can put
   // it further in than rect() assumes); the other corners are reckoned.
-  const b = loupe.getBoundingClientRect();
-  const here = loupe.dataset.spot === spot && b.width > 0 ? [b.left - stage.left, b.top - stage.top, b.right - stage.left, b.bottom - stage.top] : rect(spot);
+  const here = rect(spot);
   if (near(here, LOUPE_NEAR, pt) || near(here, LOUPE_NEAR, finger)) {
     // Twice the margin for the new corner, so that it does not come straight
     // back; failing that, the corner farthest from the point.
     const far = (s) => { const R = rect(s); return Math.hypot((R[0] + R[2]) / 2 - pt[0], (R[1] + R[3]) / 2 - pt[1]); };
-    spot = spots.find((s) => s !== spot && clear(s, 2 * LOUPE_NEAR)) || [...spots].sort((a, b) => far(b) - far(a))[0];
+    const others = spots.filter((s) => s !== spot);
+    // (then one merely clear of them; else it stays unless it is over one
+    // of them and another corner is not)
+    spot = others.find((s) => clear(s, 2 * LOUPE_NEAR)) || others.find((s) => clear(s, LOUPE_NEAR))
+      || (clear(spot, 0) ? spot : others.find((s) => clear(s, 0))) || [...spots].sort((a, b) => far(b) - far(a))[0];
   }
   state.loupeSpot = spot;
   loupe.dataset.spot = spot;
