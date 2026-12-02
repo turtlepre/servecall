@@ -201,6 +201,21 @@ const strokeDoubles = {
   // next door, whose doubles line is 3-4 m from ours).
   roi: { ...stroke.roi, uMin: -7.5, uMax: 7.5 },
   plausible: { ...stroke.plausible, uMin: -7.5, uMax: 7.5 },
+  // minWide: the room the picture must show beyond each doubles sideline,
+  // from the service line to the baseline (calib.coverage wideL, wideR). The
+  // 2 % of the view zone that may be missing is a strip a metre wide beside
+  // the near doubles sideline, just where the back-fence corner aimed as for
+  // singles cuts it (98.2-98.5 % of the zone in the frame, yet only
+  // 0.25-0.4 m seen beyond that line near the service line); so the room is
+  // asked for on its own. Measured (stroke-events scenes, ideal detections,
+  // 30 and 60 fps, 2.5 and 3.0 m high), camera-side balls struck from the
+  // middle: aimed as for singles (0.35-0.42 m) wide outs 0.4-0.8 m beyond
+  // the near doubles sideline were judged 16 of 24, 0.8-1.9 m 3-6 of 24, and
+  // balls in that alley before the service line 11-12 of 20; with 0.73-0.80 m
+  // 22, 6-13 and 18-19; aimed for doubles (1.1-1.2 m) 24, 14-20 and 20.
+  // The corner aimed for doubles passes with 1.0-1.2 m at 1.6-3 m high, and
+  // of its aims within 2 degrees 80-100 % (stroke-unit.js).
+  cover: { ...stroke.cover, minWide: 0.75 },
   // fromBeside: the next court's wide balls land there too, beyond the
   // doubles sidelines, and are told apart by where they were struck
   // (pipeline.js _struckBeside).

@@ -721,7 +721,7 @@ function finishCalibration() {
   saveJSON(CALIB_KEYS[M.key] || KEYS.calib, saved);
   const c = pipe.calib;
   if (stroke) {
-    $('#calibInfo').textContent = `카메라 높이 약 ${c.cam.height.toFixed(1)}m · 백코트 가운데까지 약 ${distanceToBackCourt(c).toFixed(0)}m · ${behindText(c.coverage)} · ${COURT_NAMES[judgedLines()]} 코트로 판정`;
+    $('#calibInfo').textContent = `카메라 높이 약 ${c.cam.height.toFixed(1)}m · 백코트 가운데까지 약 ${distanceToBackCourt(c).toFixed(0)}m · ${behindText(c.coverage)} · ${wideText(c)} · ${COURT_NAMES[judgedLines()]} 코트로 판정`;
     // What snapping did, then what is wrong with the camera's spot, if
     // anything: the player may carry on either way.
     const snapMsg = settings.snap ? strokeSnapMessage(state.snapResult) : '';
@@ -849,6 +849,51 @@ function behindText(cov) {
   return cov.behind >= 3.95 ? '베이스라인 뒤 4m 이상 보임' : `베이스라인 뒤 ${cov.behind.toFixed(1)}m까지 보임`;
 }
 
+// ... and beside the court, on the side where it reaches least (on the
+// doubles court beyond the doubles lines: aimed as for singles, the camera's
+// own side shows 0.25-0.4 m there).
+function wideText(c, M = pipe.mode) {
+  const cov = c.coverage;
+  if (!cov) return '';
+  const line = isDoubles(M) ? '복식 라인' : '사이드라인';
+  const nearW = c.side < 0 ? cov.wideL : cov.wideR, farW = c.side < 0 ? cov.wideR : cov.wideL;
+  const w = Math.min(nearW, farW);
+  return w >= 1.95 ? `${line} 바깥 2m 이상 보임` : `${nearW <= farW ? '가까운' : '먼'} ${line} 바깥 ${w.toFixed(1)}m까지 보임`;
+}
+
+// What brings in a doubles court cut off at one side (or two), by where the
+// camera was worked out to be (cam.C) and what else is cut off. In
+// simulation (66 degree lens, 1.6-3 m high, 3.5 m outside the doubles line,
+// aims 1 degree apart, the coverage check of the doubles lines):
+// - less than 4.5 m behind the baseline (the side fence on the baseline's
+//   extension, serve spot A) no aim passes - none at 3.5-4 m, at 4.5 m 0-13
+//   of 450-560: only the back-fence corner helps;
+// - from the back-fence corner (5-6 m behind) with one side short and room
+//   enough behind the baseline, turning towards that side by at most 8
+//   degrees put 53-89 % of the aims right (by 4 degrees from the singles
+//   aim: 0.25-0.4 m beyond the near doubles line became 1.1-1.3 m); with the
+//   room behind short as well, turning (or tilting up as well) put 1 of 418
+//   right: the camera is aimed well off and is to be aimed again;
+// - from the net end with the near side short and room enough behind, the
+//   camera is aimed too high: tilting it down put 44-45 of 52-59 aims right,
+//   turning 1-3; with the room behind short as well, turning towards the far
+//   baseline (which the advice for the net end says anyway) put about half
+//   right.
+// With both sides short, no turn helps. Returns a sentence (with a leading
+// space) or ''.
+function doublesAdvice(c, nearShort, farShort) {
+  const cov = c.coverage, C = c.cam && c.cam.C;
+  if (c.cameraEnd === 'net') return nearShort && !farShort && cov.behind >= 2.5 ? ' 카메라를 조금 아래로 향하게 하면 가까운 복식 라인 쪽이 더 보입니다.' : '';
+  const back = C ? C[1] - BASELINE : NaN;
+  if (back < 4.5) {
+    const where = back >= 0.5 ? `베이스라인 뒤 약 ${back.toFixed(1)}m에` : '코트 옆 베이스라인 근처에';
+    return ` 카메라가 ${where} 있는 것으로 계산됩니다. 이 자리에서는 어느 쪽으로 돌려도 앨리와 그 바깥, 베이스라인 뒤가 함께 들어오지 않으니 뒤 펜스 코너(베이스라인 뒤 5~6m)로 옮기세요.`;
+  }
+  if (nearShort === farShort) return '';
+  if (cov.behind < 2.5) return ' 베이스라인 뒤도 모자라 옆으로 돌리기만 해서는 다 들어오지 않습니다. 서비스라인 조금 뒤, 센터라인과 반대편 단식 사이드라인 사이(센터라인에서 2m쯤)를 향하게 다시 맞추세요.';
+  return ` 카메라를 ${nearShort ? '가까운' : '먼'} 복식 라인 쪽으로 조금 돌리면 그쪽이 더 보입니다.`;
+}
+
 // The far half court must be in the picture, with room past the baseline
 // and beside the sidelines (calib.coverage): balls landing outside it cannot
 // be judged. Judging goes on either way. M: the profile the corners were
@@ -877,16 +922,8 @@ function coverageWarning(c, M = pipe.mode) {
   if (farW < wantW) sides.push(`먼 ${line} 바깥 ${farW.toFixed(1)}m`);
   if (sides.length) {
     parts.push(`${sides.join(', ')}까지만 보입니다. 옆으로 나간 공을 놓칠 수 있습니다.`);
-    // (Doubles: aimed as for singles, the camera's own alley lies at the
-    // edge of the picture; turning the camera a little towards the side cut
-    // off brings it in - in simulation, from the back-fence corner, 4 degrees
-    // show 1.1-1.3 m beyond the near doubles line instead of 0.25-0.4 m, and
-    // from the net side as much. With both sides short, turning cannot help.
-    // A doubles player who does not need the alleys has the singles court.)
-    if (doubles) {
-      const turn = sides.length === 1 ? ` 카메라를 ${nearW < wantW ? '가까운' : '먼'} 복식 라인 쪽으로 조금 돌리면 그쪽이 더 보입니다.` : '';
-      parts.push(`복식은 양쪽 앨리와 복식 라인 바깥까지 화면에 들어와야 합니다.${turn} 앨리를 판정하지 않아도 되면 홈 화면에서 [단식]을 고르세요.`);
-    }
+    // (A doubles player who does not need the alleys has the singles court.)
+    if (doubles) parts.push(`복식은 양쪽 앨리와 복식 라인 바깥까지 화면에 들어와야 합니다.${doublesAdvice(c, nearW < wantW, farW < wantW)} 앨리를 판정하지 않아도 되면 홈 화면에서 [단식]을 고르세요.`);
     say = say || '코트 옆이 화면에 다 들어오지 않아요. 옆으로 나간 공을 놓칠 수 있어요';
   }
   if (!parts.length) {

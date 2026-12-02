@@ -1071,9 +1071,11 @@ const throwsTypeD = (f) => { try { f(); return false; } catch (e) { return e ins
     && same(marks(DBL.depthMarks), ['-5.485@1', '-5.485@2', '-5.485@3', '0@1', '0@2', '0@3', '5.485@1', '5.485@2', '5.485@3']) && DBL.depthMarks.every((s) => near(s[1][0] - s[0][0], 0.5, 1e-9) && s[0][1] === s[1][1]), JSON.stringify(marks(DBL.depthMarks)));
   check('doubles: lane and watched volume 2 m beyond the doubles sidelines', same(DBL.plausible, { uMin: -7.5, uMax: 7.5, vMin: -0.3, vMax: 16.0 }) && same(DBL.roi, { uMin: -7.5, uMax: 7.5, vMin: -2.5, vMax: 15.9, height: 4.0 })
     && same(DBL.flags, { ...S.flags, fromBeside: true }) && same(S.flags, { perBall: true, arcSpin: true, sizeInFrame: true, sizePast: true }));
-  const sameAsSingles = ['name', 'corners', 'edgeNames', 'guideLines', 'nearBand', 'phrase', 'label', 'resolveCorners', 'unsure', 'tracker', 'detector', 'bounce', 'cover', 'checkCamera'];
+  check('doubles: the coverage check also asks for 0.75 m beyond each doubles sideline', same(DBL.cover, { ...S.cover, minWide: 0.75 }) && !('minWide' in S.cover)
+    && same(S.cover, { wideV: [6.4, 11.885], minFrac: 0.98, minBehind: 2.5 }), JSON.stringify(DBL.cover));
+  const sameAsSingles = ['name', 'corners', 'edgeNames', 'guideLines', 'nearBand', 'phrase', 'label', 'resolveCorners', 'unsure', 'tracker', 'detector', 'bounce', 'checkCamera'];
   check('doubles: everything else as singles', sameAsSingles.every((k) => DBL[k] === S[k]) && same(Object.keys(DBL).sort(), Object.keys(S).sort()) && DBL.judge !== S.judge);
-  check('doubles: frozen', Object.isFrozen(DBL) && Object.isFrozen(DBL.zone) && Object.isFrozen(DBL.viewZone) && Object.isFrozen(DBL.plausible) && Object.isFrozen(DBL.roi) && Object.isFrozen(DBL.flags) && Object.isFrozen(DBL.depthMarks[0][0]));
+  check('doubles: frozen', Object.isFrozen(DBL) && Object.isFrozen(DBL.zone) && Object.isFrozen(DBL.viewZone) && Object.isFrozen(DBL.plausible) && Object.isFrozen(DBL.roi) && Object.isFrozen(DBL.flags) && Object.isFrozen(DBL.cover) && Object.isFrozen(DBL.depthMarks[0][0]));
   // profile objects and variants
   const dv = getMode({ ...DBL, nearBand: 0.15 });
   const nmk = [{ u: 5.4, v: 9, a: CONTACT_RADIUS }];
@@ -1081,7 +1083,7 @@ const throwsTypeD = (f) => { try { f(); return false; } catch (e) { return e ins
   check('doubles: a profile object and the lines given with it must agree', getMode(DBL) === DBL && getMode(DBL, { lines: 'doubles' }) === DBL && getMode(S, { lines: 'singles' }) === S
     && throwsTypeD(() => getMode(DBL, { lines: 'singles' })) && throwsTypeD(() => getMode(S, { lines: 'doubles' })) && throwsTypeD(() => getMode(dv, { lines: 'singles' })) && getMode(MODES.serve, { lines: 'doubles' }) === MODES.serve);
   check('doubles: a stroke variant must say its lines, a serve one must not', throwsTypeD(() => getMode({ ...S, lines: undefined })) && throwsTypeD(() => getMode({ ...S, lines: 'triple' })) && throwsTypeD(() => getMode({ ...MODES.serve, lines: 'doubles' }))
-    && throwsTypeD(() => getMode({ ...DBL, flags: S.flags })));
+    && throwsTypeD(() => getMode({ ...DBL, flags: S.flags })) && throwsTypeD(() => getMode({ ...DBL, cover: S.cover })) && throwsTypeD(() => getMode({ ...S, cover: DBL.cover })));
   // the pipeline
   const p = new Pipeline({ mode: 'stroke', lines: 'doubles' });
   check('doubles: pipeline option', p.mode === DBL && p.mode.lines === 'doubles' && p.s.lines === undefined && p.s.mode === undefined && p.detector.maxCands === 20 && p.tracker.o.refractory === 0.7 && p.tracker.o.keep === 0.9);
@@ -1158,18 +1160,31 @@ const throwsTypeD = (f) => { try { f(); return false; } catch (e) { return e ins
     got[label] = { d: cov, s: ps.calib.coverage };
     check(`doubles coverage matches the camera, ${label}`, same(Object.keys(cov).sort(), ['behind', 'frac', 'ok', 'wideL', 'wideR']) && near(cov.frac, e.frac, 0.002) && near(cov.behind, e.behind, 0.01) && near(cov.wideL, e.wideL, 0.01) && near(cov.wideR, e.wideR, 0.01),
       `${JSON.stringify(cov)} vs ${JSON.stringify(e)}`);
-    check(`doubles coverage ok rule, ${label}`, cov.ok === (cov.frac >= 0.98 && cov.behind >= 2.5));
+    check(`doubles coverage ok rule, ${label}`, cov.ok === (cov.frac >= 0.98 && cov.behind >= 2.5 && cov.wideL >= 0.75 && cov.wideR >= 0.75));
   }
   const r2 = (x) => +x.toFixed(3);
   console.log(`doubles coverage: ${Object.entries(got).map(([k, { d }]) => `${k} frac ${r2(d.frac)} behind ${r2(d.behind)} wideL ${r2(d.wideL)} wideR ${r2(d.wideR)}${d.ok ? ' ok' : ' NOT ok'}`).join(' | ')}`);
-  // From the recommended back-fence corner, aimed as for singles: it passes,
-  // but only just. The near doubles sideline is seen 0.25-0.4 m beyond (the
-  // frame's edge that limits the singles sideline at 1.6-1.8 m), the far one
-  // 2 m beyond, and 3.2-4 m behind the baseline across the alleys too.
+  // From the recommended back-fence corner, aimed as for singles: 98-99 % of
+  // the view zone is in the frame, but the near doubles sideline is seen only
+  // 0.25-0.4 m beyond (the frame's edge that limits the singles sideline at
+  // 1.6-1.8 m), too little for the wide outs on that side: the check fails
+  // there (the far one is seen 2 m beyond, and 3.2-4 m behind the baseline
+  // across the alleys too).
   for (const spot of ['FENCE30', 'FENCE25', 'FENCE16']) {
     const { d, s } = got[spot];
-    check(`doubles coverage from the recommended corner, aimed as for singles, passes only just, ${spot}`, d.ok && d.frac >= 0.98 && d.frac < 0.99 && d.behind >= 3.0 && d.wideL === 2 && d.wideR > 0.2 && d.wideR < 0.45 && near(d.wideR, s.wideR - 1.37, 0.005),
+    check(`doubles coverage from the recommended corner, aimed as for singles, fails on the near side only, ${spot}`, !d.ok && d.frac >= 0.98 && d.frac < 0.99 && d.behind >= 3.0 && d.wideL === 2 && d.wideR > 0.2 && d.wideR < 0.45 && near(d.wideR, s.wideR - 1.37, 0.005) && s.ok,
       `${JSON.stringify(d)} (singles wideR ${s.wideR.toFixed(3)})`);
+  }
+  // Around the side margin: the same corner aimed between the singles and
+  // the doubles aim (the far half's point 0.7 m behind the service line,
+  // 3.0 and 2.5 m from the centre line): 0.60-0.67 m fails, 0.86-0.93 m passes.
+  for (const [h, ut, ok] of [[3.0, -3.0, false], [2.5, -3.0, false], [3.0, -2.5, true], [2.5, -2.5, true]]) {
+    const cam = makeCamera({ pos: [9.0, 29.8, h], target: [ut, 19, -1], W, H, hfov: 66 });
+    const pd = new Pipeline({ mode: 'stroke', lines: 'doubles' });
+    const err = tryCalib(pd, tapsFor(cam, 1));
+    const d = pd.calib && pd.calib.coverage;
+    check(`doubles coverage near the side margin: ${h} m high, aimed ${-ut} m from the centre line`, !err && d.ok === ok && d.frac >= 0.98 && d.behind >= 2.5 && d.wideL === 2 && (ok ? d.wideR >= 0.85 && d.wideR < 0.95 : d.wideR > 0.55 && d.wideR < 0.7),
+      `${why(err)} ${JSON.stringify(d)}`);
   }
   const f = got.FENCE30.d, fm = got['FENCE30 mirrored'].d;
   check('doubles coverage: mirrored camera, left and right swapped', near(fm.frac, f.frac, 1e-9) && near(fm.behind, f.behind, 1e-6) && near(fm.wideL, f.wideR, 1e-3) && near(fm.wideR, f.wideL, 1e-3));

@@ -708,8 +708,8 @@ async function runStrokeTouch(browser) {
   const { ctx, page, errors } = await openPage(browser);
   await page.click('#modeSeg [data-mode="stroke"]');
   // (the singles court, whose coverage from this spot is whole: on the
-  // doubles court a coverage notice could come between the words checked
-  // below)
+  // doubles court the coverage notice - the camera is aimed as for singles -
+  // would come between the words checked below)
   await page.click('#linesSeg [data-lines="singles"]');
   await page.click('#startCam');
   await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
@@ -1762,6 +1762,8 @@ async function runStrokeDoubles(browser) {
     saved: JSON.parse(localStorage.getItem('servecall.settings.v1') || '{}').strokeLines,
     alleysDrawn: document.querySelector('.guide.stroke-only .lines-doubles').getClientRects().length > 0,
     singlesDrawn: document.querySelector('.guide.stroke-only .lines-singles').getClientRects().length > 0,
+    // (the aim drawn: for doubles 2 m from the centre line, for singles 3.5 m)
+    aim: [...document.querySelectorAll('.guide.stroke-only .g-aim')].filter((e) => e.getClientRects().length > 0).map((e) => e.getAttribute('d')).join(),
     guide: document.querySelector('.guide.stroke-only').textContent,
     lastMode: window.__modes.at(-1) || null,
     judged: window.__servecall.pipe.mode.lines ?? null,
@@ -1774,9 +1776,9 @@ async function runStrokeDoubles(browser) {
   await page.click('#linesSeg [data-lines="doubles"]');
   const h2 = await home();
   const ui = !inServe.shown && h0.shown && h0.lines === 'doubles' && h0.saved === 'doubles' && JSON.stringify(h0.lastMode) === '["stroke",{"lines":"doubles"}]'
-    && h0.alleysDrawn && !h0.singlesDrawn && h0.guide.includes('앨리') && h0.guide.includes('복식 라인 바깥')
-    && h1.lines === 'singles' && h1.saved === 'singles' && JSON.stringify(h1.lastMode) === '["stroke",{"lines":"singles"}]' && !h1.alleysDrawn && h1.singlesDrawn
-    && h2.lines === 'doubles' && h2.saved === 'doubles' && JSON.stringify(h2.lastMode) === '["stroke",{"lines":"doubles"}]';
+    && h0.alleysDrawn && !h0.singlesDrawn && h0.guide.includes('앨리') && h0.guide.includes('복식 라인 바깥') && h0.aim === 'M9 -6 L-2 4.8'
+    && h1.lines === 'singles' && h1.saved === 'singles' && JSON.stringify(h1.lastMode) === '["stroke",{"lines":"singles"}]' && !h1.alleysDrawn && h1.singlesDrawn && h1.aim === 'M9 -6 L-3.5 4.8'
+    && h2.lines === 'doubles' && h2.saved === 'doubles' && JSON.stringify(h2.lastMode) === '["stroke",{"lines":"doubles"}]' && h2.aim === 'M9 -6 L-2 4.8';
   const engineHome = h0.judged === 'doubles' && h1.judged === 'singles' && h2.judged === 'doubles';
   if (shotsDir) await page.screenshot({ path: join(shotsDir, 'home-stroke-doubles.png'), fullPage: true });
   // the corner screen names the court; the alleys over the picture
@@ -1791,6 +1793,16 @@ async function runStrokeDoubles(browser) {
   await page.evaluate(() => { document.querySelector('#rateSel').value = '1'; });
   await page.evaluate(() => window.__servecall.finish());
   await page.waitForSelector('#judge:not([hidden])');
+  // The clip's camera is aimed as for singles: the near doubles line is seen
+  // only 0.4 m beyond, so the doubles coverage check fails (though 98 % of
+  // the view zone is in the picture), and the screen, the earphones and the
+  // line under the picture say so.
+  const warned = await page.evaluate(() => ({
+    toast: document.querySelector('#toast').textContent,
+    info: document.querySelector('#calibInfo').textContent,
+    said: window.__servecall.voice.spoken.map((x) => x.text),
+    cov: window.__servecall.pipe.calib.coverage,
+  }));
   await page.evaluate(() => new Promise((r) => document.querySelector('#video').addEventListener('ended', r, { once: true })));
   const events = await page.evaluate(() => window.__servecall.state.events);
   const spoken = await page.evaluate(() => window.__servecall.voice.spoken);
@@ -1814,6 +1826,13 @@ async function runStrokeDoubles(browser) {
       // (the far side short: turn that way; both: turning cannot help)
       covFar: a.messages.coverage({ ...c, coverage: { ...c.coverage, wideL: 0.3, wideR: 2 } }, DOUBLES).text,
       covBoth: a.messages.coverage({ ...c, coverage: { ...c.coverage, wideL: 0.3 } }, DOUBLES).text,
+      // (the side fence 3.5 m behind the baseline: no aim helps, move; the
+      // back-fence corner with the room behind the baseline short too:
+      // turning does not help, aim again; the net end with the near side
+      // short: tilt down)
+      covCramped: a.messages.coverage({ ...c, coverage: { frac: 0.959, behind: 1.5, wideL: 2, wideR: 0.24, ok: false }, cam: { C: [9, 15.4, 3] } }, DOUBLES).text,
+      covAim: a.messages.coverage({ ...c, coverage: { ...c.coverage, behind: 2.1, wideR: 0.5 } }, DOUBLES).text,
+      covNet: a.messages.coverage({ ...c, cameraEnd: 'net', cam: { C: [9, 3, 3] } }, DOUBLES).text,
       covSingles: a.messages.coverage(c, SINGLES).text,
       covNow: a.messages.coverage({ ...c, coverage: { ...c.coverage, wideR: 0.05 } }).text,
     };
@@ -1822,7 +1841,14 @@ async function runStrokeDoubles(browser) {
   const covOk = judged.covMade.includes('가까운 복식 라인 바깥 0.4m까지만 보입니다') && judged.covMade.includes('[단식]') && judged.covMade.includes('가까운 복식 라인 쪽으로 조금 돌리면')
     && judged.covFar.includes('먼 복식 라인 바깥 0.3m까지만 보입니다') && judged.covFar.includes('먼 복식 라인 쪽으로 조금 돌리면')
     && judged.covBoth.includes('가까운 복식 라인 바깥 0.4m, 먼 복식 라인 바깥 0.3m까지만') && !judged.covBoth.includes('돌리면')
+    && judged.covCramped.includes('베이스라인 뒤 약 3.5m에 있는 것으로 계산됩니다') && judged.covCramped.includes('뒤 펜스 코너(베이스라인 뒤 5~6m)로 옮기세요') && !judged.covCramped.includes('돌리면')
+    && judged.covAim.includes('베이스라인 뒤 2.1m까지만') && judged.covAim.includes('다시 맞추세요') && !judged.covAim.includes('돌리면')
+    && judged.covNet.includes('조금 아래로 향하게') && judged.covNet.includes('반대편 베이스라인 쪽을 대각선으로') && !judged.covNet.includes('돌리면')
     && judged.covSingles.includes('가까운 사이드라인 바깥 0.4m') && !judged.covSingles.includes('복식');
+  // (the warning when judging began, from the clip's own corners)
+  const warnOk = !!warned.cov && !warned.cov.ok && warned.cov.frac >= 0.98 && warned.cov.behind >= 2.5 && warned.cov.wideL === 2 && warned.cov.wideR > 0.35 && warned.cov.wideR < 0.45
+    && warned.toast.includes('가까운 복식 라인 바깥 0.4m까지만 보입니다') && warned.toast.includes('가까운 복식 라인 쪽으로 조금 돌리면')
+    && warned.info.includes('가까운 복식 라인 바깥 0.4m까지 보임') && warned.said.includes('코트 옆이 화면에 다 들어오지 않아요. 옆으로 나간 공을 놓칠 수 있어요');
   // The video has ended: no ball can come, so a set is not summed up (10
   // more balls are given and the quiet time shortened, to make sure; the
   // voice would wait 3 s after the last of them, the panel not at all).
@@ -1848,13 +1874,14 @@ async function runStrokeDoubles(browser) {
   await ctx.close();
   const cardOk = card.run.join() === '공,인,길게 아웃,평균 깊이' && card.today.join() === '공,인,길게 아웃' && card.compare.includes('비교하지 않습니다');
   const uiOk = ui && camInfo.includes('복식') && covOk && cardOk && endedSets === 0;
-  console.log(`\n[스트로크: 복식 (화면)] 홈 화면 기본 ${h0.lines}, 단식↔복식 저장 ${h1.saved}→${h2.saved}, 파이프라인에 ${JSON.stringify(h2.lastMode)} · 카메라 안내에 앨리 ${h0.guide.includes('앨리') ? '있음' : '없음'}, 그림 ${h0.alleysDrawn ? '복식 코트' : '단식 코트'} · 모서리 화면 "${camInfo}" · 보기 범위 경고 "${judged.covMade.split('.')[0]}"${covOk ? '' : ` (경고 틀림: ${JSON.stringify([judged.covMade, judged.covFar, judged.covBoth, judged.covSingles])})`} · 영상이 끝난 뒤 세트 요약 ${endedSets}번 · 끝낼 때 카드 ${card.run.join(',')}${uiOk ? '' : '  ✗'}`);
+  console.log(`\n[스트로크: 복식 (화면)] 홈 화면 기본 ${h0.lines}, 단식↔복식 저장 ${h1.saved}→${h2.saved}, 파이프라인에 ${JSON.stringify(h2.lastMode)} · 카메라 안내에 앨리 ${h0.guide.includes('앨리') ? '있음' : '없음'}, 그림 ${h0.alleysDrawn ? '복식 코트' : '단식 코트'}, 방향 ${h0.aim}(단식 ${h1.aim}) · 모서리 화면 "${camInfo}" · 보기 범위 경고 "${judged.covMade.split('. ')[0]}"${covOk ? '' : ` (경고 틀림: ${JSON.stringify([judged.covMade, judged.covFar, judged.covBoth, judged.covCramped, judged.covAim, judged.covNet, judged.covSingles])})`} · 영상이 끝난 뒤 세트 요약 ${endedSets}번 · 끝낼 때 카드 ${card.run.join(',')}${uiOk ? '' : '  ✗'}`);
   // (the judging on the doubles lines)
   const callsOk = compareStrokes('스트로크: 복식 코트, 영상 파일 (1배속)', events, spoken, doublesTruth());
   const engineOk = engineHome && callsOk && judged.stored.length === strokeTruth.strokes.length && judged.stored.every((l) => l === 'doubles')
     && judged.mapAlleys === 2 && calibAlleys === 2 && judged.overlay === 2 && judged.info.includes('복식 코트로 판정') && card.sub.includes('복식')
-    && judged.covNow.includes('복식 라인 바깥');
-  console.log(`[스트로크: 복식 (판정)] 파이프라인의 코트 ${h0.judged ?? '없음'} → 단식 ${h1.judged ?? '없음'} → ${h2.judged ?? '없음'} · 저장된 판정의 코트 ${[...new Set(judged.stored)].join(',')} · 앨리: 지도 ${judged.mapAlleys}, 모서리 화면 ${calibAlleys}, 판정 화면 ${judged.overlay} · "${judged.info.split(' · ').at(-1)}" · 지금 프로필의 경고 "${judged.covNow.split('.')[0]}"${engineOk ? '' : '  ✗'}`);
+    && judged.covNow.includes('복식 라인 바깥') && warnOk;
+  console.log(`[스트로크: 복식 (판정)] 파이프라인의 코트 ${h0.judged ?? '없음'} → 단식 ${h1.judged ?? '없음'} → ${h2.judged ?? '없음'} · 저장된 판정의 코트 ${[...new Set(judged.stored)].join(',')} · 앨리: 지도 ${judged.mapAlleys}, 모서리 화면 ${calibAlleys}, 판정 화면 ${judged.overlay} · "${judged.info.split(' · ').at(-1)}" · 지금 프로필의 경고 "${judged.covNow.split('. ')[0]}"`);
+  console.log(`  단식 방향 그대로인 영상의 카메라: 복식 보기 범위 ${warned.cov ? `${(100 * warned.cov.frac).toFixed(1)}%, 가까운 복식 라인 바깥 ${warned.cov.wideR.toFixed(2)}m, ${warned.cov.ok ? '통과' : '통과 못 함'}` : '없음'} · 화면 "${warned.toast.split('\n').find((l) => l.includes('복식 라인 바깥')) || warned.toast}" · 아래 줄 "${warned.info.split(' · ').find((t) => t.includes('라인 바깥')) || warned.info}" · 음성 "${warned.said.find((t) => t.startsWith('코트 옆')) || '없음'}"${engineOk ? '' : '  ✗'}`);
   if (errors.length) console.log('page errors:', errors);
   return uiOk && engineOk && !errors.length;
 }

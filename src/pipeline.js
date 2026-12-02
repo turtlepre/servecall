@@ -28,11 +28,12 @@ export { FrameClock, TimeSource } from './timing.js';
 //           hitter's left and right singles sidelines, or doubles sidelines
 //           for the doubles lines; serve: the centre line and the singles
 //           sideline) that stay in the frame along mode.cover.wideV, up to 2
-//   ok:     stroke: frac >= 0.98 and behind >= 2.5; serve: the whole view
+//   ok:     stroke: frac >= 0.98 and behind >= 2.5 (doubles: and wideL and
+//           wideR both at least mode.cover.minWide); serve: the whole view
 //           zone (the box plus 1 m) is in the frame
 // (With the doubles lines the zone is the doubles court, so behind is taken
-// across the alleys too, and the view zone runs a metre beyond the doubles
-// sidelines: modes.js.)
+// across the alleys too, the view zone runs a metre beyond the doubles
+// sidelines, and the room beside them is asked for on its own: modes.js.)
 export function viewCoverage(H, W, Hh, mode, uv) {
   const cu = uv.reduce((a, p) => a + p[0], 0) / uv.length, cv = uv.reduce((a, p) => a + p[1], 0) / uv.length;
   const front = Math.sign(H[6] * cu + H[7] * cv + H[8]);
@@ -69,7 +70,7 @@ export function viewCoverage(H, W, Hh, mode, uv) {
   const wideR = reach((w) => seen(Z.uMax + w, a) && seen(Z.uMax + w, b), 2);
   const ok = C.full
     ? seen(V.uMin, V.vMin) && seen(V.uMax, V.vMin) && seen(V.uMax, V.vMax) && seen(V.uMin, V.vMax)
-    : frac >= C.minFrac && behind >= C.minBehind;
+    : frac >= C.minFrac && behind >= C.minBehind && (C.minWide === undefined || Math.min(wideL, wideR) >= C.minWide);
   return { frac, behind, wideL, wideR, ok };
 }
 

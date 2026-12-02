@@ -46,14 +46,15 @@ export const STROKE_DOUBLES_ZONE = Object.freeze({ uMin: -DOUBLES_HALF, uMax: DO
 // doubles sidelines). Measured with the coverage check (pipeline.js
 // viewCoverage) from the recommended back-fence corner, 1.6-3 m high, 66
 // degree lens: aimed as for singles, 98.2-98.5 % of this zone is in the
-// frame, so it passes, but the near doubles sideline is seen only 0.25-0.4 m
-// beyond, and of the aims within 2 degrees of it 60 % pass; turned about 4
-// degrees towards the near side (at the far half's point 2 m from the
-// centre line, 0.7 m behind the service line, instead of 3.5 m) it shows
-// 1.0-1.3 m beyond the near doubles sideline and 99.9-100 % of the zone, and
-// every aim within 2 degrees passes. A 1.5 m margin fails the singles aim at
-// every height, 2 m nearly every aim; a 60 degree lens fails 1 m with nearly
-// every aim (3 of 3,849).
+// frame, but the near doubles sideline is seen only 0.25-0.4 m beyond, too
+// little for the wide outs on that side (the check asks for 0.75 m on each
+// side as well: modes.js cover.minWide); turned about 4 degrees towards the
+// near side (at the far half's point 2 m from the centre line, 0.7 m behind
+// the service line, instead of 3.5 m) it shows 1.0-1.3 m beyond the near
+// doubles sideline and 99.8-99.9 % of the zone, and 80-100 % of the aims
+// within 2 degrees pass. A 1.5 m margin fails the singles aim at every
+// height, 2 m nearly every aim; a 60 degree lens fails 1 m with nearly every
+// aim (3 of 3,849).
 export const STROKE_DOUBLES_VIEW_ZONE = Object.freeze({ uMin: -6.5, uMax: 6.5, vMin: 5.0, vMax: 14.885 });
 
 // Tap order, written for a camera on the hitter's right (+u); "near" and
