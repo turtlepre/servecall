@@ -10,8 +10,11 @@
 // baseline, each mode keeping its own corners and stats, and starting in
 // stroke mode without a connection. And the update from the release players
 // have now (v2.0, read from git): after one online open the new version must
-// start without a connection.
-//   node test/make-video.js && node test/e2e.js [--shots dir]
+// start without a connection. v3.1: the practice history (its counting, the
+// history screen, the CSV), the set summary by voice, the card when judging
+// ends, and the doubles court for strokes (the app's part; the calls on the
+// doubles court need the engine's doubles profile).
+//   node test/make-video.js && node test/e2e.js [--shots dir] [--only name]
 
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
@@ -21,6 +24,7 @@ import { join, posix, extname } from 'node:path';
 import { startServer } from './serve.js';
 import { phraseStroke, STROKE_CORNERS, DOUBLES_HALF, BASELINE, SERVICE_LINE } from '../src/stroke.js';
 import { makeCamera, NET_Y } from './sim.js';
+import { emptyEntry, STROKE_BANDS, buildHistory, countInto, daysOf, dayBefore, historyCSV, setSentence } from '../src/history.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const outDir = new URL('./out/', import.meta.url).pathname;
@@ -503,6 +507,12 @@ async function screenMap(page) {
   });
   return ([x, y]) => [f.left + f.ox + x * f.s, f.top + f.oy + y * f.s];
 }
+// [끝내기], and the card that follows a run of 5 balls or more put away
+// (it takes the next tap).
+async function stopJudging(page) {
+  await page.click('#stopBtn');
+  if (await page.isVisible('#runCard')) await page.click('#runCard');
+}
 // Is it drawn (on the screen showing now)?
 const drawn = (page, sel) => page.evaluate((q) => { const el = document.querySelector(q); return !!el && el.getClientRects().length > 0; }, sel);
 const homeState = (page) => page.evaluate(() => ({
@@ -523,8 +533,7 @@ const kindOf = (c) => (c.in ? (c.short ? 'short' : 'in') : c.dir);
 // within 20 cm; the depth (in) or the miss (out) within the words' rounding
 // (15 / 10 cm); and the voice saying what the stroke profile says for the
 // call (spoken in order, after the beep).
-function compareStrokes(name, events, spoken) {
-  const want = strokeTruth.strokes;
+function compareStrokes(name, events, spoken, want = strokeTruth.strokes) {
   const calls = events.filter((e) => e.mode === 'stroke');
   let ok = calls.length === want.length && events.length === calls.length;
   const said = spoken.map((x) => x.text);
@@ -562,6 +571,9 @@ async function runStrokeCamera(browser) {
   const mNet = await homeState(page);
   await page.click('#endSeg [data-end="back"]');
   const mBack = await homeState(page);
+  // (the clip's truth is judged on the singles court; the doubles court is
+  // runStrokeDoubles)
+  await page.click('#linesSeg [data-lines="singles"]');
   const choices = m0.mode === 'serve' && m0.serveGuide && !m0.strokeGuide && m0.pipe === 'serve'
     && m1.mode === 'stroke' && !m1.serveGuide && m1.strokeGuide && m1.saved.mode === 'stroke' && m1.pipe === 'stroke' && m1.end === 'back'
     && mNet.end === 'net' && mNet.saved.cameraEnd === 'net' && mBack.end === 'back' && mBack.saved.cameraEnd === 'back';
@@ -631,7 +643,7 @@ async function runStrokeCamera(browser) {
 
   // Each mode keeps its own corners and stats, across a reload. (A serve
   // call kept from before there were modes has no mode: it is a serve.)
-  await page.click('#stopBtn');
+  await stopJudging(page);
   await page.evaluate((pts) => {
     localStorage.setItem('servecall.calib.v1', JSON.stringify({ vw: 960, vh: 540, pts, at: Date.now() }));
     const calls = JSON.parse(localStorage.getItem('servecall.calls.v1') || '[]');
@@ -651,7 +663,7 @@ async function runStrokeCamera(browser) {
   await page.waitForSelector('#judge:not([hidden])');
   await page.click('#clearStats');
   const cleared = await page.textContent('#sTotal');
-  await page.click('#stopBtn');
+  await stopJudging(page);
   await page.click('#modeSeg [data-mode="serve"]');
   // (the judging screen is not showing: the attribute says what it will show)
   const serveStats = await page.evaluate(() => ({ serve: document.querySelector('#statTotal').textContent, strokeShown: !document.querySelector('#sTotal').closest('.stats-col').hasAttribute('hidden') }));
@@ -686,6 +698,10 @@ async function runStrokeCamera(browser) {
 async function runStrokeTouch(browser) {
   const { ctx, page, errors } = await openPage(browser);
   await page.click('#modeSeg [data-mode="stroke"]');
+  // (the singles court, whose coverage from this spot is whole: on the
+  // doubles court a coverage notice could come between the words checked
+  // below)
+  await page.click('#linesSeg [data-lines="singles"]');
   await page.click('#startCam');
   await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
   const toScreen = await screenMap(page);
@@ -775,7 +791,7 @@ async function runStrokeTouch(browser) {
   // The camera end chosen does not match the spot: refused, and the end
   // named first as the thing to check, before the lines, and no renumbering
   // suggested (with the wrong end, taps turned half round would be taken).
-  await page.click('#stopBtn');
+  await stopJudging(page);
   await page.click('#endSeg [data-end="net"]');
   await page.click('#startCam');
   await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
@@ -1163,6 +1179,7 @@ async function runStrokeFile(browser) {
   if (!existsSync(webm)) { console.log('\n[스트로크: 영상 파일] WebM 없음, 건너뜀'); return true; }
   const { ctx, page, errors } = await openPage(browser);
   await page.click('#modeSeg [data-mode="stroke"]');
+  await page.click('#linesSeg [data-lines="singles"]'); // (the clip's truth)
   await page.setInputFiles('#fileInput', webm);
   await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
   await page.evaluate((pts) => window.__servecall.setPoints(pts), strokeTruth.corners);
@@ -1186,6 +1203,7 @@ async function runStrokeSlow(browser) {
   if (!existsSync(webm)) { console.log('\n[스트로크: 느린 폰] WebM 없음, 건너뜀'); return true; }
   const { ctx, page, errors } = await openPage(browser);
   await page.click('#modeSeg [data-mode="stroke"]');
+  await page.click('#linesSeg [data-lines="singles"]'); // (the clip's truth)
   await page.setInputFiles('#fileInput', webm);
   await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
   await page.evaluate((pts) => window.__servecall.setPoints(pts), strokeTruth.corners);
@@ -1208,7 +1226,7 @@ async function runStrokeSlow(browser) {
   // Each mode keeps its own processing size: serve practice in the same page
   // starts at its own size, not at stroke's lowered one, and stroke gets its
   // own back.
-  await page.click('#stopBtn');
+  await stopJudging(page);
   await page.click('#modeSeg [data-mode="serve"]');
   const inServe = await page.evaluate(() => window.__servecall.pipe.s.maxPixels);
   await page.click('#modeSeg [data-mode="stroke"]');
@@ -1227,6 +1245,9 @@ async function runStrokeCoverage(browser) {
   if (!cov.webm || !existsSync(join(outDir, cov.webm))) { console.log('\n[스트로크: 화면 범위] WebM 없음, 건너뜀'); return true; }
   const { ctx, page, errors } = await openPage(browser);
   await page.click('#modeSeg [data-mode="stroke"]');
+  // (the clip's coverage figures are the singles court's: from this spot the
+  // near alley is partly out of the picture, which the doubles court counts)
+  await page.click('#linesSeg [data-lines="singles"]');
   await page.setInputFiles('#fileInput', join(outDir, cov.webm));
   await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
   await page.evaluate((pts) => window.__servecall.setPoints(pts), cov.corners);
@@ -1279,6 +1300,555 @@ async function runStrokePortrait(browser) {
   return ok;
 }
 
+// ---------------------------------------------------------------- history --
+
+// Entries as history.js keeps them: an empty one of the mode with `o` in it.
+const entry = (mode, o = {}) => ({ ...emptyEntry(mode), ...o, ...(o.hist ? { hist: STROKE_BANDS.map((_, i) => o.hist[i] || 0) } : {}) });
+// The fields of two entries that differ ([] when they agree; depth to the millimetre).
+function entryDiff(got, want) {
+  if (!got || !want) return got === want ? [] : [`${got ? '있음' : '없음'} ≠ ${want ? '있음' : '없음'}`];
+  return Object.keys(want).filter((k) => (k === 'hist' ? JSON.stringify(got.hist) !== JSON.stringify(want.hist) : k === 'depthSum' ? Math.abs(got[k] - want[k]) > 0.0015 : got[k] !== want[k]))
+    .map((k) => `${k} ${JSON.stringify(got[k])}≠${JSON.stringify(want[k])}`);
+}
+// Every day and entry of two histories that differ.
+function historyDiff(got, want) {
+  const out = [];
+  for (const day of new Set([...Object.keys(got.days || {}), ...Object.keys(want.days)])) {
+    for (const key of new Set([...Object.keys(got.days?.[day] || {}), ...Object.keys(want.days[day] || {})])) {
+      const d = entryDiff(got.days?.[day]?.[key], want.days[day]?.[key]);
+      if (d.length) out.push(`${day} ${key}: ${d.join(', ')}`);
+    }
+  }
+  return out;
+}
+
+// The counting itself (src/history.js), without a browser: calls into day
+// entries, the stats cleared with [기록 지우기], a day across midnight, the
+// set summary's words and the CSV.
+function checkHistoryCounts() {
+  const fails = [];
+  const want = (ok, what) => { if (!ok) fails.push(what); };
+  // (local times: the days are the phone's)
+  const at = (m, d, h = 12, min = 0, s = 0) => new Date(2026, m - 1, d, h, min, s).getTime();
+  const serve = (t, o) => ({ at: t, mode: 'serve', u: 2, v: 5, in: false, dir: null, gap: 0.2, near: false, ...o });
+  const stroke = (t, o) => ({ at: t, mode: 'stroke', u: 1, v: 9, in: true, dir: null, gap: -0.5, near: false, depth: null, short: false, side: 'left', ...o });
+  const calls = [
+    { at: at(11, 28, 10), u: 2, v: 5, in: true, dir: null, gap: -0.4, near: false }, // (v2.0: no mode, a serve)
+    serve(at(11, 28, 10, 1), { dir: 'long' }),
+    serve(at(11, 28, 10, 2), { in: true, near: true, gap: -0.05 }),
+    { at: at(11, 28, 10, 3), mode: 'serve', unsure: true },
+    stroke(at(11, 28, 11), { depth: 0.93 }), // (v3.0: no court, singles)
+    stroke(at(11, 28, 11, 1), { in: false, dir: 'wide', gap: 0.3 }),
+    stroke(at(11, 29, 23, 59, 30), { depth: 2.5, lines: 'doubles' }), // across midnight
+    stroke(at(11, 30, 0, 0, 30), { depth: 4.0, lines: 'doubles' }),
+    stroke(at(11, 30, 0, 1), { depth: 6.9, short: true, lines: 'doubles' }),
+    stroke(at(11, 30, 0, 2), { in: false, dir: 'long', gap: 0.4, lines: 'doubles' }),
+    { at: at(11, 30, 0, 3), mode: 'stroke', unsure: true, lines: 'doubles' },
+    serve(at(12, 1, 11), { in: true }), // cleared at 12:00 (since): out
+    serve(at(12, 1, 13), { dir: 'wide' }),
+  ];
+  const h = buildHistory(calls, { serve: at(12, 1, 12), 'stroke.singles': at(11, 20) });
+  const wantH = { v: 1, days: {
+    '2026-11-28': { serve: entry('serve', { n: 3, in: 2, near: 1, long: 1, unsure: 1 }), 'stroke.singles': entry('stroke', { n: 2, in: 1, wide: 1, depthSum: 0.93, depthN: 1, hist: [0, 1, 0, 0, 0, 0, 1] }) },
+    '2026-11-29': { 'stroke.doubles': entry('stroke', { n: 1, in: 1, depthSum: 2.5, depthN: 1, hist: [0, 0, 0, 1] }) },
+    '2026-11-30': { 'stroke.doubles': entry('stroke', { n: 3, in: 2, short: 1, long: 1, unsure: 1, depthSum: 10.9, depthN: 2, hist: [1, 0, 0, 0, 1, 1, 0] }) },
+    '2026-12-01': { serve: entry('serve', { n: 1, wide: 1 }) },
+  } };
+  const diff = historyDiff(h, wantH);
+  want(!diff.length, `하루 기록: ${diff.join(' / ')}`);
+  want(dayBefore(h, 'stroke.doubles', '2026-11-30')?.day === '2026-11-29' && dayBefore(h, 'serve', '2026-11-28') === null, '지난번 연습한 날');
+  want(daysOf(h, 'serve', '2026-11-29').map((x) => x.day).join() === '2026-12-01', '기간');
+  // taken out again: the entry and the empty day go
+  countInto(h, calls[12], -1);
+  want(!h.days['2026-12-01'], '기록 지우기로 빈 날');
+  const csv = historyCSV(h);
+  const rows = csv.replace(/^﻿/, '').trim().split('\r\n');
+  want(csv.startsWith('﻿날짜,연습,코트,공,인,인 %,라인 근처,길게 아웃,옆으로 아웃,센터 쪽 아웃,네트 앞 아웃,짧음,놓쳤어요,길게 아웃 %,평균 깊이(m),깊이 0~1m,깊이 1~2m,깊이 2~3m,깊이 3m~서비스라인\r\n') && rows.length === 5
+    && rows[1] === '2026-11-28,서브,,3,2,66.7,1,1,0,0,0,,1,33.3,,,,,'
+    && rows[2] === '2026-11-28,스트로크,단식,2,1,50.0,0,0,1,,0,0,0,0.0,0.93,1,0,0,0'
+    && rows[4] === '2026-11-30,스트로크,복식,3,2,66.7,0,1,0,,0,1,1,33.3,5.45,0,0,0,1', `CSV: ${rows.join(' | ')}`);
+  // the set summary's words
+  const s1 = setSentence('serve', entry('serve', { n: 31, in: 22, long: 6, wide: 3, unsure: 1 }));
+  const s2 = setSentence('serve', entry('serve', { n: 10, in: 2, long: 2, wide: 3, center: 3 }));
+  const s3 = setSentence('stroke', entry('stroke', { n: 40, in: 29, long: 6, wide: 5, depthSum: 29 * 1.8, depthN: 29 }));
+  const s4 = setSentence('stroke', entry('stroke', { n: 10, in: 10, depthSum: 34, depthN: 10 }));
+  want(s1 === '이번 세트 서브 32개, 인 22개, 길게 6개, 옆으로 3개', `세트 요약 ${s1}`);
+  want(s2 === '이번 세트 서브 10개, 인 2개, 옆으로 3개, 센터 쪽 3개', `세트 요약 ${s2}`);
+  want(s3 === '이번 세트 40개, 인 29개, 길게 아웃 6개, 평균 1미터 80 안쪽', `세트 요약 ${s3}`);
+  want(s4 === '이번 세트 10개, 인 10개, 평균 3미터 50 안쪽', `세트 요약 ${s4}`);
+  console.log(`\n[연습 기록: 계산] 날짜·연습별 합계, [기록 지우기] 이전 공 빼기, 자정 넘김, 지난번 연습한 날, CSV, 세트 요약 문장 ${fails.length ? `✗\n  ${fails.join('\n  ')}` : '맞음'}`);
+  return !fails.length;
+}
+
+// The clock of the history test: fixed (Date only; timers run) at
+// 2026-12-02 15:00 in Seoul.
+const SEOUL_NOW = '2026-12-02T15:00:00+09:00';
+const kst = (day, hms) => new Date(`${day}T${hms}+09:00`).getTime();
+
+// The practice history in the app: built once from the calls stored before
+// (those older than two weeks too, before they are pruned; the serves and
+// strokes taken off the stats with [기록 지우기] not), then counted call by
+// call (serves, singles and doubles strokes on one day; a day across
+// midnight), kept across a reload, shown on the history screen (tabs, court,
+// range, tiles, charts, table, a day picked on a chart) and saved as CSV.
+async function runHistory(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 900, height: 420 }, deviceScaleFactor: 1, timezoneId: 'Asia/Seoul', acceptDownloads: true });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.clock.setFixedTime(new Date(SEOUL_NOW));
+  const serve = (t, o) => ({ at: t, mode: 'serve', u: 2, v: 5, in: false, dir: null, gap: 0.2, near: false, ...o });
+  const stroke = (t, o) => ({ at: t, mode: 'stroke', u: 1, v: 9, in: true, dir: null, gap: -0.5, near: false, depth: null, short: false, side: 'left', ...o });
+  const stored = [
+    serve(kst('2026-10-20', '10:00:00'), { in: true }), // (43 days ago)
+    serve(kst('2026-11-17', '10:00:00'), { dir: 'long' }),
+    serve(kst('2026-11-17', '10:01:00'), { in: true, near: true, gap: -0.04 }),
+    { at: kst('2026-11-28', '10:00:00'), u: 2, v: 5, in: true, dir: null, gap: -0.3, near: false }, // (v2.0: no mode)
+    serve(kst('2026-11-28', '10:01:00'), { dir: 'wide' }),
+    { at: kst('2026-11-28', '10:02:00'), mode: 'serve', unsure: true },
+    stroke(kst('2026-11-28', '11:00:00'), { depth: 1.2 }), // (stroke stats cleared at 11:30 that day)
+    stroke(kst('2026-11-28', '12:00:00'), { depth: 2.4 }),
+    stroke(kst('2026-11-28', '12:01:00'), { in: false, dir: 'long', gap: 0.5 }),
+    { at: kst('2026-11-28', '12:02:00'), mode: 'stroke', unsure: true },
+    serve(kst('2026-11-30', '23:59:30'), { in: true }),
+    serve(kst('2026-12-01', '00:00:30'), { dir: 'center' }),
+    serve(kst('2026-12-02', '08:00:00'), { in: true }), // (serve stats cleared at 9:00 today)
+    serve(kst('2026-12-02', '10:00:00'), { dir: 'long' }),
+    serve(kst('2026-12-02', '10:01:00'), { in: true }),
+    stroke(kst('2026-12-02', '11:00:00'), { in: false, dir: 'wide', gap: 0.2 }),
+  ];
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.evaluate(([calls, s1, s2]) => {
+    localStorage.setItem('servecall.calls.v1', JSON.stringify(calls));
+    localStorage.setItem('servecall.since.v1', JSON.stringify(s1));
+    localStorage.setItem('servecall.since.stroke.v1', JSON.stringify(s2));
+    localStorage.removeItem('servecall.history.v1');
+  }, [stored, kst('2026-12-02', '09:00:00'), kst('2026-11-28', '11:30:00')]);
+  await page.reload();
+  await page.waitForFunction(() => !!window.__servecall);
+  const built = await page.evaluate(() => ({
+    h: JSON.parse(JSON.stringify(window.__servecall.practice)),
+    savedH: JSON.parse(localStorage.getItem('servecall.history.v1') || 'null'),
+    calls: window.__servecall.state.calls.length,
+  }));
+  const wantBuilt = { v: 1, days: {
+    '2026-10-20': { serve: entry('serve', { n: 1, in: 1 }) },
+    '2026-11-17': { serve: entry('serve', { n: 2, in: 1, near: 1, long: 1 }) },
+    '2026-11-28': { serve: entry('serve', { n: 2, in: 1, wide: 1, unsure: 1 }), 'stroke.singles': entry('stroke', { n: 2, in: 1, long: 1, unsure: 1, depthSum: 2.4, depthN: 1, hist: [1, 0, 0, 1] }) },
+    '2026-11-30': { serve: entry('serve', { n: 1, in: 1 }) },
+    '2026-12-01': { serve: entry('serve', { n: 1, center: 1 }) },
+    '2026-12-02': { serve: entry('serve', { n: 2, in: 1, long: 1 }), 'stroke.singles': entry('stroke', { n: 1, wide: 1, hist: [0, 0, 0, 0, 0, 0, 1] }) },
+  } };
+  const builtDiff = historyDiff(built.h, wantBuilt);
+  // (the calls of 10.20 and 11.17, more than two weeks old, are pruned once counted)
+  const builtOk = !builtDiff.length && !historyDiff(built.savedH || { days: {} }, wantBuilt).length && built.calls === stored.length - 3;
+  // Counted call by call: serves, and strokes on the doubles court, today.
+  await page.evaluate(([calls]) => { for (const c of calls) window.__servecall.record(c); }, [[
+    serve(kst('2026-12-02', '14:00:00'), { in: true }),
+    serve(kst('2026-12-02', '14:01:00'), { dir: 'center' }),
+    stroke(kst('2026-12-02', '14:10:00'), { depth: 0.5, lines: 'doubles' }),
+    stroke(kst('2026-12-02', '14:11:00'), { depth: 3.4, lines: 'doubles' }),
+    { at: kst('2026-12-02', '14:12:00'), mode: 'stroke', unsure: true, lines: 'doubles' },
+  ]]);
+  const wantAll = JSON.parse(JSON.stringify(wantBuilt));
+  wantAll.days['2026-12-02'].serve = entry('serve', { n: 4, in: 2, long: 1, center: 1 });
+  wantAll.days['2026-12-02']['stroke.doubles'] = entry('stroke', { n: 2, in: 2, unsure: 1, depthSum: 3.9, depthN: 2, hist: [0, 1, 0, 0, 1] });
+  // ... written with the calls, and kept (not built again) across a reload:
+  // the calls of 10.20 and 11.17 are gone, their days stay
+  await page.evaluate(() => window.__servecall.saveCalls());
+  await page.reload();
+  await page.waitForFunction(() => !!window.__servecall);
+  const kept = await page.evaluate(() => JSON.parse(JSON.stringify(window.__servecall.practice)));
+  const keptDiff = historyDiff(kept, wantAll);
+  // The history screen: serves of the last four weeks (10.20 is older)
+  await page.click('#historyBtn');
+  await page.waitForSelector('#history:not([hidden])');
+  const look = () => page.evaluate(() => ({
+    rows: [...document.querySelectorAll('#histTable tbody tr')].map((tr) => [...tr.children].map((c) => c.textContent)),
+    tiles: [...document.querySelectorAll('#histTiles .tile')].map((t) => `${t.querySelector('.t-lbl').textContent} ${t.querySelector('.t-val').textContent}`),
+    charts: [...document.querySelectorAll('#histCharts figure')].map((f) => ({ title: f.querySelector('.c-title').textContent, legend: f.querySelectorAll('.legend .key').length, read: f.querySelector('.readout').textContent, marks: f.querySelectorAll('svg path.bar, svg path.line').length })),
+    lines: !document.querySelector('#histLines').hidden,
+    width: document.documentElement.scrollWidth,
+  }));
+  const s4w = await look();
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'history-serve.png'), fullPage: true });
+  await page.click('#histRange [data-range="all"]');
+  const sAll = await look();
+  await page.click('#histMode [data-mode="stroke"]');
+  const kDbl = await look();
+  await page.click('#histLines [data-lines="singles"]');
+  const kSgl = await look();
+  // a day picked by touching a chart (the first of the six): every chart
+  // reads it out, the table marks it
+  await page.click('#histLines [data-lines="doubles"]');
+  await page.click('#histMode [data-mode="serve"]');
+  const box = await page.locator('#histCharts figure svg').first().boundingBox();
+  await page.mouse.click(box.x + 38 + (box.width - 38 - 42) / 12, box.y + box.height / 2);
+  const picked = await look();
+  const pickedRow = await page.evaluate(() => document.querySelector('#histTable tbody tr.sel th')?.textContent || '');
+  // CSV: every day of every practice
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#histCsv')]);
+  const csvText = readFileSync(await dl.path(), 'utf8');
+  const csvOk = dl.suggestedFilename() === 'servecall-history-2026-12-02.csv' && csvText === historyCSV(wantAll);
+  // a phone held upright: nothing wider than the screen (the table scrolls in its card)
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.waitForTimeout(150);
+  const narrow = await look();
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'history-serve-360.png'), fullPage: true });
+  await ctx.close();
+  const screenOk = s4w.rows.length === 5 && s4w.rows[0][0] === '12.2 (수)' && s4w.rows[0][1] === '4' && s4w.rows[0][2] === '50%' && s4w.rows.at(-1)[0] === '11.17 (화)'
+    && s4w.tiles[0] === '연습한 날 5일' && s4w.tiles[1] === '공 10개' && s4w.tiles[2] === '인 50%' && !s4w.lines
+    && s4w.charts.length === 3 && s4w.charts[0].title === '인 %' && s4w.charts[0].legend === 0 && s4w.charts[1].legend === 3 && s4w.charts[0].read === '12월 2일 (수) · 인 50%'
+    && sAll.rows.length === 6 && sAll.tiles[0] === '연습한 날 6일'
+    && kDbl.lines && kDbl.rows.length === 1 && kDbl.rows[0][1] === '2' && kDbl.charts[0].legend === 2 && kDbl.charts[0].read === '12월 2일 (수) · 인 100% · 길게 아웃 0%' && kDbl.charts[1].read === '12월 2일 (수) · 평균 깊이 2.0m'
+    && kSgl.rows.length === 2 && kSgl.rows[1][0] === '11.28 (토)' && kSgl.rows[1][4] === '2.4m'
+    && picked.charts.every((c) => c.read.startsWith('10월 20일 (화)')) && pickedRow === '10.20 (화)'
+    && narrow.width <= 360;
+  const ok = builtOk && !keptDiff.length && screenOk && csvOk && !errors.length;
+  console.log(`\n[연습 기록] 처음 열 때 저장된 공으로 만듦: ${builtOk ? '맞음' : `틀림 ${builtDiff.join(' / ')}`} (2주 지난 공도, [기록 지우기] 전 공은 빼고) · 공마다 더함, 다시 열어도 그대로: ${keptDiff.length ? `틀림 ${keptDiff.join(' / ')}` : '맞음'}`);
+  console.log(`  기록 화면: 서브 최근 4주 ${s4w.rows.length}일 (${s4w.tiles.join(', ')}), 전체 ${sAll.rows.length}일 · 스트로크 복식 ${kDbl.rows.length}일, 단식 ${kSgl.rows.length}일 · 차트 ${s4w.charts.map((c) => `${c.title}(${c.marks})`).join(', ')} · 차트에서 고른 날 "${picked.charts[0]?.read}" · 360px 화면 너비 ${narrow.width}px · CSV ${csvOk ? '맞음' : '틀림'}${ok ? '' : '  ✗'}`);
+  if (!screenOk) console.log(JSON.stringify({ s4w, sAll: sAll.rows, kDbl, kSgl: kSgl.rows, picked: picked.charts, pickedRow, narrow: narrow.width }));
+  if (!csvOk) console.log(dl.suggestedFilename(), JSON.stringify(csvText));
+  if (errors.length) console.log('page errors:', errors);
+  return ok;
+}
+
+// The judging screen with the fake camera running and its frames giving no
+// calls: the calls of these tests come from window.__servecall.emit.
+async function quietJudging(page, corners) {
+  await page.click('#startCam');
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), corners);
+  await page.evaluate(() => window.__servecall.finish());
+  await page.waitForSelector('#judge:not([hidden])');
+  await page.evaluate(() => { window.__servecall.pipe.process = () => ({ events: [] }); });
+}
+// Serve calls as the pipeline gives them.
+const SERVE_CALLS = {
+  in: { in: true, dir: null, gap: -0.4, near: false, u: 2, v: 4 },
+  long: { in: false, dir: 'long', gap: 0.3, near: false, u: 2, v: 6.7 },
+  wide: { in: false, dir: 'wide', gap: 0.2, near: false, u: 4.4, v: 4 },
+  center: { in: false, dir: 'center', gap: 0.15, near: false, u: -0.15, v: 3 },
+};
+const emitServes = (page, kinds) => page.evaluate(async (list) => {
+  const a = window.__servecall, wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  let t = a.__t || 1000;
+  for (const [k, call] of list) {
+    t += 3;
+    if (k === 'unsure') a.emit({ type: 'unsure', t, why: 'lost', mode: 'serve' });
+    else a.emit({ type: 'bounce', t, mode: 'serve', method: '3d', court: { u: call.u, v: call.v }, call: { ...call } });
+    await wait(40);
+  }
+  a.__t = t;
+}, kinds.map((k) => [k, SERVE_CALLS[k] || null]));
+// The set summaries spoken since `from` (an index into voice.spoken).
+const summariesSince = (page, from) => page.evaluate((f) => window.__servecall.voice.spoken.slice(f).filter((x) => x.text.startsWith('이번 세트')), from);
+const spokenCount = (page) => page.evaluate(() => window.__servecall.voice.spoken.length);
+const waitSummary = (page, from) => page.waitForFunction((f) => window.__servecall.voice.spoken.slice(f).some((x) => x.text.startsWith('이번 세트')), from, { timeout: 9000 }).catch(() => {});
+const TEN = ['in', 'in', 'in', 'in', 'in', 'long', 'long', 'wide', 'center', 'unsure'];
+
+// The set summary (A2), with the quiet time shortened through the test hook:
+// spoken once after a set of 10 balls or more, and shown; not while a ball
+// came within the quiet time, not while something is still being said (and
+// never once a call has come first), not while judging is paused (the
+// corner screen) or the page hidden; not with the setting off; shown but not
+// spoken with beeps only. Then the card when judging ends (A1): none for a
+// run under 5 balls; this run, today and the change since the day before
+// for a longer one, on the screen only, put away by a tap; and [기록 지우기]
+// takes the day's serves out of the history too.
+// (The page's clock runs - the voice waits on it - in a time zone where it is
+// about noon now, so that the balls of this test and "today" are one day.)
+const noonZone = () => {
+  const off = 12 - new Date().getUTCHours(); // -11 .. 12 hours from UTC
+  return off === 0 ? 'Etc/GMT' : `Etc/GMT${off > 0 ? '-' : '+'}${Math.abs(off)}`; // (the sign of these names is the other way round)
+};
+async function runSetSummary(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 900, height: 420 }, deviceScaleFactor: 1, timezoneId: noonZone() });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`http://localhost:${PORT}/`);
+  // the setting: on by default, saved when changed
+  const setting0 = await page.isChecked('#setSummary');
+  await page.click('.settings summary');
+  await page.click('#setSummary');
+  const settingOff = await page.evaluate(() => JSON.parse(localStorage.getItem('servecall.settings.v1') || '{}').setSummary);
+  await page.click('#setSummary');
+  await page.click('.settings summary');
+  // yesterday's serves: 10, of them 5 in
+  await page.evaluate(() => {
+    const y = Date.now() - 86400000;
+    for (let i = 0; i < 10; i++) window.__servecall.record({ at: y + i * 1000, mode: 'serve', u: 2, v: 4, in: i < 5, dir: i < 5 ? null : 'long', gap: i < 5 ? -0.3 : 0.3, near: false });
+  });
+  const res = {};
+  // a run of 4 balls: no card
+  await quietJudging(page, truth.corners);
+  await emitServes(page, ['in', 'in', 'long', 'unsure']);
+  await page.click('#stopBtn');
+  await page.waitForTimeout(200);
+  res.noCard = await page.isHidden('#runCard');
+  // the run the rest belongs to
+  await quietJudging(page, truth.corners);
+  const IDLE = 2000;
+  await page.evaluate((ms) => window.__servecall.setIdle(ms), IDLE);
+  // 1. ten balls and two more, then quiet: one summary, spoken and shown
+  let from = await spokenCount(page);
+  await emitServes(page, [...TEN, 'long', 'in']);
+  const t1 = Date.now();
+  await waitSummary(page, from);
+  const after1 = (Date.now() - t1) / 1000;
+  const sum1 = await summariesSince(page, from);
+  const shown1 = await page.evaluate(() => ({ toast: document.querySelector('#toast').textContent, note: document.querySelector('#setNote').hidden ? '' : document.querySelector('#setNote').textContent }));
+  await page.waitForTimeout(IDLE + 1500); // (a pause with no balls is no new set)
+  res.basic = sum1.length === 1 && sum1[0].text === '이번 세트 서브 12개, 인 6개, 길게 3개, 옆으로 1개' && after1 >= IDLE / 1000 && after1 < 5.5
+    && shown1.toast.includes(sum1[0].text) && shown1.note === sum1[0].text && (await summariesSince(page, from)).length === 1;
+  // 2. a ball within the quiet time: the set goes on, the summary waits for the quiet after it
+  from = await spokenCount(page);
+  await emitServes(page, TEN);
+  await page.waitForTimeout(IDLE * 0.6);
+  await emitServes(page, ['in']);
+  const t2 = Date.now();
+  await waitSummary(page, from);
+  const after2 = (Date.now() - t2) / 1000;
+  const sum2 = await summariesSince(page, from);
+  res.restart = sum2.length === 1 && sum2[0].text.startsWith('이번 세트 서브 11개') && after2 >= IDLE / 1000;
+  // 3. something still being said when the set is over: it waits, then is said
+  const busy = (on) => page.evaluate((b) => Object.defineProperty(speechSynthesis, 'speaking', { get: () => b, configurable: true }), on);
+  from = await spokenCount(page);
+  await emitServes(page, TEN);
+  await busy(true);
+  await page.waitForTimeout(IDLE + 3500);
+  const whileBusy = (await summariesSince(page, from)).length;
+  await busy(false);
+  await page.waitForTimeout(1200);
+  res.busy = whileBusy === 0 && (await summariesSince(page, from)).length === 1;
+  // 4. ... and a call comes while it waits: the call is said, the summary never
+  from = await spokenCount(page);
+  await emitServes(page, TEN);
+  await busy(true);
+  await page.waitForTimeout(IDLE + 3500);
+  await emitServes(page, ['wide']);
+  await busy(false);
+  await page.waitForTimeout(IDLE + 4000);
+  const said4 = await page.evaluate((f) => window.__servecall.voice.spoken.slice(f).map((x) => x.text), from);
+  res.callWins = said4.includes('아웃. 옆으로 20센티') && !said4.some((t) => t.startsWith('이번 세트'));
+  // 5. judging paused (the corner screen) through the quiet time: nothing;
+  //    judging again, the quiet time starts over
+  from = await spokenCount(page);
+  await emitServes(page, TEN);
+  await page.click('#recalib');
+  await page.waitForSelector('#calib:not([hidden])');
+  await page.waitForTimeout(IDLE + 3500);
+  const whilePaused = (await summariesSince(page, from)).length;
+  await page.click('#calibDone');
+  await page.waitForSelector('#judge:not([hidden])');
+  await page.evaluate(() => { window.__servecall.pipe.process = () => ({ events: [] }); });
+  const t5 = Date.now();
+  await waitSummary(page, from);
+  res.paused = whilePaused === 0 && (await summariesSince(page, from)).length === 1 && (Date.now() - t5) / 1000 >= IDLE / 1000;
+  // 6. the page hidden through the quiet time: nothing; shown again, the same
+  const hide = (on) => page.evaluate((h) => {
+    Object.defineProperty(document, 'visibilityState', { get: () => (h ? 'hidden' : 'visible'), configurable: true });
+    Object.defineProperty(document, 'hidden', { get: () => h, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, on);
+  from = await spokenCount(page);
+  await emitServes(page, TEN);
+  await hide(true);
+  await page.waitForTimeout(IDLE + 3500);
+  const whileHidden = (await summariesSince(page, from)).length;
+  await hide(false);
+  const t6 = Date.now();
+  await waitSummary(page, from);
+  res.hidden = whileHidden === 0 && (await summariesSince(page, from)).length === 1 && (Date.now() - t6) / 1000 >= IDLE / 1000;
+  // 7. the setting off: nothing; 8. beeps only: shown, not spoken
+  from = await spokenCount(page);
+  await page.evaluate(() => { window.__servecall.settings.setSummary = false; });
+  await emitServes(page, TEN);
+  await page.waitForTimeout(IDLE + 4000);
+  res.off = (await summariesSince(page, from)).length === 0;
+  await page.evaluate(() => { window.__servecall.settings.setSummary = true; window.__servecall.voice.mode = 'beep'; document.querySelector('#setNote').textContent = ''; });
+  await emitServes(page, TEN);
+  await page.waitForTimeout(IDLE + 4000);
+  const beepNote = await page.textContent('#setNote');
+  res.beep = (await summariesSince(page, from)).length === 0 && beepNote.startsWith('이번 세트 서브 10개');
+  await page.evaluate(() => { window.__servecall.voice.mode = 'both'; });
+  // The card at [끝내기]: this run, today (this run and the run of four),
+  // the change since yesterday (50% in), and no words spoken
+  const run = await page.evaluate(() => { const e = window.__servecall.state.run.e; return { n: e.n, in: e.in, unsure: e.unsure }; });
+  const todayKey = await page.evaluate(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; });
+  const today = await page.evaluate((k) => window.__servecall.practice.days[k]?.serve, todayKey);
+  const before = await spokenCount(page);
+  await page.click('#stopBtn');
+  await page.waitForSelector('#runCard:not([hidden])', { timeout: 2000 }).catch(() => {});
+  const card = await page.evaluate(() => ({
+    shown: !document.querySelector('#runCard').hidden,
+    run: [...document.querySelectorAll('#runTiles .tile')].map((t) => t.textContent),
+    today: [...document.querySelectorAll('#runToday .tile')].map((t) => t.textContent),
+    compare: document.querySelector('#runCompare').textContent,
+    detail: document.querySelector('#runDetail').textContent,
+  }));
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'run-card-serve.png') });
+  const pIn = Math.round((100 * today.in) / today.n), pRun = Math.round((100 * run.in) / run.n);
+  const delta = pIn - 50;
+  res.card = card.shown && card.run[0] === `공${run.n}개` && card.run[1] === `인${pRun}%${run.in}개` && card.run[2] === `아웃${run.n - run.in}개`
+    && today.n === run.n + 3 && card.today[0] === `공${today.n}개` && card.today[1] === `인${pIn}%${delta > 0 ? '+' : delta < 0 ? '−' : '±'}${Math.abs(delta)}%p`
+    && card.compare.includes('지난번') && card.compare.includes('인 50%') && card.detail.includes(`놓쳤어요 ${run.unsure}`)
+    && (await spokenCount(page)) === before;
+  await page.mouse.click(450, 210);
+  res.cardAway = await page.isHidden('#runCard');
+  // [기록 지우기]: the day's serves leave the history with the stats; the
+  // run counts from there
+  await quietJudging(page, truth.corners);
+  await emitServes(page, ['in', 'long', 'in']);
+  await page.click('#clearStats');
+  const cleared = await page.evaluate((k) => ({ day: window.__servecall.practice.days[k]?.serve || null, stat: document.querySelector('#statTotal').textContent, saved: JSON.parse(localStorage.getItem('servecall.history.v1')).days[k]?.serve || null }), todayKey);
+  await emitServes(page, ['in', 'in', 'long', 'wide', 'in']);
+  const afterClear = await page.evaluate((k) => window.__servecall.practice.days[k]?.serve?.n, todayKey);
+  await page.click('#stopBtn');
+  await page.waitForSelector('#runCard:not([hidden])', { timeout: 2000 }).catch(() => {});
+  const card2 = await page.evaluate(() => [...document.querySelectorAll('#runTiles .tile')].map((t) => t.textContent)[0]);
+  res.clear = !cleared.day && !cleared.saved && cleared.stat === '0' && afterClear === 5 && card2 === '공5개';
+  await ctx.close();
+  const ok = Object.values(res).every(Boolean) && setting0 && settingOff === false && !errors.length;
+  const yn = (b) => (b ? '맞음' : '틀림');
+  console.log(`\n[세트 요약] 설정 기본 ${setting0 ? '켜짐' : '꺼짐'}, 끄면 저장 ${settingOff === false ? '됨' : '안 됨'} · "${sum1[0]?.text || '없음'}" (마지막 공 ${after1.toFixed(1)}초 뒤, 화면에도) ${yn(res.basic)} · 조용한 시간 안에 공이 오면 그 뒤로 미룸 ${yn(res.restart)} (${after2.toFixed(1)}초) · 다른 말이 나오는 동안 기다림 ${yn(res.busy)} · 기다리는 동안 판정이 오면 판정만 ${yn(res.callWins)} · 판정을 멈춘 동안(모서리 화면) 없음 ${yn(res.paused)} · 화면이 꺼진 동안 없음 ${yn(res.hidden)} · 설정 끔 ${yn(res.off)} · 효과음만: 화면에만 ${yn(res.beep)}`);
+  console.log(`[끝낼 때 요약] 공 4개는 카드 없음 ${yn(res.noCard)} · 카드: ${card.run.join(' / ')} | 오늘 ${card.today.join(' / ')} | "${card.compare}" ${yn(res.card)} · 누르면 닫힘 ${yn(res.cardAway)} · [기록 지우기]로 오늘 서브 기록도 지움 ${yn(res.clear)}${ok ? '' : '  ✗'}`);
+  if (errors.length) console.log('page errors:', errors);
+  return ok;
+}
+
+// The stroke truth on the doubles court: the clip's wide balls land in the
+// alleys, in by the doubles lines. (Their depth from the landing point: the
+// mark reaches about 3.5 cm past it, well within the check's 15 cm.)
+const doublesTruth = () => strokeTruth.strokes.map((s) => {
+  if (s.in || s.dir !== 'wide' || !(Math.abs(s.u) < DOUBLES_HALF - 0.1)) return s;
+  const call = { ...s, in: true, dir: null, short: s.v < SERVICE_LINE, depth: BASELINE - s.v - 0.035, gap: -(DOUBLES_HALF - Math.abs(s.u)), near: false, side: s.u > 0 ? 'right' : 'left' };
+  return { ...call, phrase: phraseStroke(call) };
+});
+
+// The doubles court, the app's part (A3): the choice on the home screen
+// (doubles by default, saved, given to the pipeline; the camera guide and
+// its drawing), the court named on the corner screen, the coverage warning
+// in terms of the doubles lines, the card at the end with long outs. And,
+// judged on the doubles court once the engine has it (these checks wait for
+// it, and are reported apart): the clip's wide balls in (they land in the
+// alleys), the calls stored with their court, the alleys on the map and
+// over the picture.
+async function runStrokeDoubles(browser) {
+  const webm = join(outDir, 'strokes.webm');
+  if (!existsSync(webm)) { console.log('\n[스트로크: 복식] WebM 없음, 건너뜀'); return true; }
+  const { ctx, page, errors } = await openPage(browser);
+  // every setMode the app asks for
+  await page.evaluate(() => {
+    const p = window.__servecall.pipe, set = p.setMode.bind(p);
+    window.__modes = [];
+    p.setMode = (key, opts) => { window.__modes.push([key, opts ?? null]); return set(key, opts); };
+  });
+  const home = () => page.evaluate(() => ({
+    lines: [...document.querySelectorAll('#linesSeg [data-lines]')].filter((b) => b.getAttribute('aria-checked') === 'true').map((b) => b.dataset.lines).join(),
+    shown: document.querySelector('#linesSeg').getClientRects().length > 0,
+    saved: JSON.parse(localStorage.getItem('servecall.settings.v1') || '{}').strokeLines,
+    alleysDrawn: document.querySelector('.guide.stroke-only .lines-doubles').getClientRects().length > 0,
+    singlesDrawn: document.querySelector('.guide.stroke-only .lines-singles').getClientRects().length > 0,
+    guide: document.querySelector('.guide.stroke-only').textContent,
+    lastMode: window.__modes.at(-1) || null,
+    judged: window.__servecall.pipe.mode.lines ?? null,
+  }));
+  const inServe = await home();
+  await page.click('#modeSeg [data-mode="stroke"]');
+  const h0 = await home();
+  await page.click('#linesSeg [data-lines="singles"]');
+  const h1 = await home();
+  await page.click('#linesSeg [data-lines="doubles"]');
+  const h2 = await home();
+  const ui = !inServe.shown && h0.shown && h0.lines === 'doubles' && h0.saved === 'doubles' && JSON.stringify(h0.lastMode) === '["stroke",{"lines":"doubles"}]'
+    && h0.alleysDrawn && !h0.singlesDrawn && h0.guide.includes('앨리') && h0.guide.includes('복식 라인 바깥')
+    && h1.lines === 'singles' && h1.saved === 'singles' && JSON.stringify(h1.lastMode) === '["stroke",{"lines":"singles"}]' && !h1.alleysDrawn && h1.singlesDrawn
+    && h2.lines === 'doubles' && h2.saved === 'doubles' && JSON.stringify(h2.lastMode) === '["stroke",{"lines":"doubles"}]';
+  const engineHome = h0.judged === 'doubles' && h1.judged === 'singles' && h2.judged === 'doubles';
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'home-stroke-doubles.png'), fullPage: true });
+  // the corner screen names the court; the alleys over the picture
+  await page.setInputFiles('#fileInput', webm);
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  const camInfo = await page.textContent('#camInfo');
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), strokeTruth.corners);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const calibAlleys = await page.evaluate(() => window.__servecall.overlay.alleys);
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'calib-stroke-doubles.png') });
+  await page.evaluate(() => new Promise((r) => { const v = document.querySelector('#video'); v.currentTime = 0; v.addEventListener('seeked', r, { once: true }); }));
+  await page.evaluate(() => { document.querySelector('#rateSel').value = '1'; });
+  await page.evaluate(() => window.__servecall.finish());
+  await page.waitForSelector('#judge:not([hidden])');
+  await page.evaluate(() => new Promise((r) => document.querySelector('#video').addEventListener('ended', r, { once: true })));
+  const events = await page.evaluate(() => window.__servecall.state.events);
+  const spoken = await page.evaluate(() => window.__servecall.voice.spoken);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const cov = { coverage: { frac: 0.995, behind: 4, wideL: 2, wideR: 0.4, ok: false }, side: 1, cameraEnd: 'back', cam: { C: [9, 17.9, 3] } };
+  // (a profile like the engine's doubles one)
+  const DOUBLES_LIKE = { key: 'stroke', lines: 'doubles', zone: { uMin: -5.485, uMax: 5.485, vMin: 0, vMax: 11.885 }, viewZone: { uMin: -6.5, uMax: 6.5, vMin: 5, vMax: 14.885 } };
+  const judged = await page.evaluate(([c, DOUBLES_LIKE]) => {
+    const a = window.__servecall;
+    a.saveCalls();
+    return {
+      stored: JSON.parse(localStorage.getItem('servecall.calls.v1') || '[]').map((x) => x.lines ?? null),
+      mapAlleys: document.querySelectorAll('#court .alley').length,
+      info: document.querySelector('#calibInfo').textContent,
+      overlay: a.overlay.alleys,
+      // the coverage warning on the doubles court speaks of its lines: with a
+      // profile like the engine's doubles one, with the singles one, and with
+      // the one judging now
+      covMade: a.messages.coverage(c, DOUBLES_LIKE).text,
+      // (the far side short: turn that way; both: turning cannot help)
+      covFar: a.messages.coverage({ ...c, coverage: { ...c.coverage, wideL: 0.3, wideR: 2 } }, DOUBLES_LIKE).text,
+      covBoth: a.messages.coverage({ ...c, coverage: { ...c.coverage, wideL: 0.3 } }, DOUBLES_LIKE).text,
+      covSingles: a.messages.coverage(c, { key: 'stroke', lines: 'singles', zone: { uMin: -4.115, uMax: 4.115, vMin: 0, vMax: 11.885 }, viewZone: { uMin: -5.1, uMax: 5.1, vMin: 5, vMax: 14.885 } }).text,
+      covNow: a.messages.coverage({ ...c, coverage: { ...c.coverage, wideR: 0.05 } }).text,
+    };
+  }, [cov, DOUBLES_LIKE]);
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'judge-stroke-doubles.png') });
+  const covOk = judged.covMade.includes('가까운 복식 라인 바깥 0.4m까지만 보입니다') && judged.covMade.includes('[단식]') && judged.covMade.includes('가까운 복식 라인 쪽으로 조금 돌리면')
+    && judged.covFar.includes('먼 복식 라인 바깥 0.3m까지만 보입니다') && judged.covFar.includes('먼 복식 라인 쪽으로 조금 돌리면')
+    && judged.covBoth.includes('가까운 복식 라인 바깥 0.4m, 먼 복식 라인 바깥 0.3m까지만') && !judged.covBoth.includes('돌리면')
+    && judged.covSingles.includes('가까운 사이드라인 바깥 0.4m') && !judged.covSingles.includes('복식');
+  // The video has ended: no ball can come, so a set is not summed up (10
+  // more balls are given and the quiet time shortened, to make sure; the
+  // voice would wait 3 s after the last of them, the panel not at all).
+  const endedSets = await page.evaluate(async () => {
+    const a = window.__servecall, from = a.voice.spoken.length, note = document.querySelector('#setNote');
+    note.textContent = '';
+    a.setIdle(300);
+    for (let i = 0; i < 10; i++) a.emit({ type: 'unsure', t: 1000 + i, why: 'lost', mode: 'stroke' });
+    await new Promise((r) => setTimeout(r, 4000));
+    a.setIdle(20000);
+    return a.voice.spoken.slice(from).filter((x) => x.text.startsWith('이번 세트')).length + (note.textContent ? 1 : 0);
+  });
+  // the card at the end: the run with its long outs; no day before to compare
+  await page.click('#stopBtn');
+  await page.waitForSelector('#runCard:not([hidden])', { timeout: 2000 }).catch(() => {});
+  const card = await page.evaluate(() => ({
+    sub: document.querySelector('#runSub').textContent,
+    run: [...document.querySelectorAll('#runTiles .t-lbl')].map((t) => t.textContent),
+    today: [...document.querySelectorAll('#runToday .t-lbl')].map((t) => t.textContent),
+    compare: document.querySelector('#runCompare').textContent,
+  }));
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'run-card-stroke.png') });
+  await ctx.close();
+  const cardOk = card.run.join() === '공,인,길게 아웃,평균 깊이' && card.today.join() === '공,인,길게 아웃' && card.compare.includes('비교하지 않습니다');
+  const uiOk = ui && camInfo.includes('복식') && covOk && cardOk && endedSets === 0;
+  console.log(`\n[스트로크: 복식 (화면)] 홈 화면 기본 ${h0.lines}, 단식↔복식 저장 ${h1.saved}→${h2.saved}, 파이프라인에 ${JSON.stringify(h2.lastMode)} · 카메라 안내에 앨리 ${h0.guide.includes('앨리') ? '있음' : '없음'}, 그림 ${h0.alleysDrawn ? '복식 코트' : '단식 코트'} · 모서리 화면 "${camInfo}" · 보기 범위 경고 "${judged.covMade.split('.')[0]}"${covOk ? '' : ` (경고 틀림: ${JSON.stringify([judged.covMade, judged.covFar, judged.covBoth, judged.covSingles])})`} · 영상이 끝난 뒤 세트 요약 ${endedSets}번 · 끝낼 때 카드 ${card.run.join(',')}${uiOk ? '' : '  ✗'}`);
+  // (the engine's part)
+  const callsOk = compareStrokes('스트로크: 복식 코트, 영상 파일 (1배속) [엔진의 복식이 필요]', events, spoken, doublesTruth());
+  const engineOk = engineHome && callsOk && judged.stored.length === strokeTruth.strokes.length && judged.stored.every((l) => l === 'doubles')
+    && judged.mapAlleys === 2 && calibAlleys === 2 && judged.overlay === 2 && judged.info.includes('복식 코트로 판정') && card.sub.includes('복식')
+    && judged.covNow.includes('복식 라인 바깥');
+  console.log(`[스트로크: 복식 (엔진과 함께)] 판정 코트 ${h0.judged ?? '없음 (엔진에 복식이 없음)'} · 저장된 판정의 코트 ${[...new Set(judged.stored)].join(',')} · 앨리: 지도 ${judged.mapAlleys}, 모서리 화면 ${calibAlleys}, 판정 화면 ${judged.overlay} · "${judged.info.split(' · ').at(-1)}" · 지금 프로필의 경고 "${judged.covNow.split('.')[0]}"${engineOk ? '' : '  ✗ (엔진의 복식이 들어온 뒤에 통과)'}`);
+  if (errors.length) console.log('page errors:', errors);
+  return uiOk && engineOk && !errors.length;
+}
+
 const server = await startServer(PORT);
 const browser = await chromium.launch({
   args: [
@@ -1299,10 +1869,13 @@ const strokeBrowser = await chromium.launch({
 });
 const RUNS = [
   ['shell', () => checkShell()],
+  ['history-counts', () => checkHistoryCounts()],
   ['serve-camera', () => runCamera(browser)],
   ['serve-touch', () => runTouchCalibration(browser)],
   ['serve-order', () => runWrongOrder(browser)],
   ['serve-file', () => runFile(browser)],
+  ['history-screen', () => runHistory(browser)],
+  ['serve-summary', () => runSetSummary(browser)],
   ['stroke-camera', () => runStrokeCamera(strokeBrowser)],
   ['stroke-touch', () => runStrokeTouch(strokeBrowser)],
   ['stroke-loupe', () => runLoupe(strokeBrowser, 'stroke')],
@@ -1316,6 +1889,7 @@ const RUNS = [
   ['stroke-loupe-panel-900x420', () => runLoupePanel(strokeBrowser, 'stroke', { width: 900, height: 420 })],
   ['serve-loupe-panel-640x360', () => runLoupePanel(browser, 'serve', { width: 640, height: 360 })],
   ['stroke-file', () => runStrokeFile(browser)],
+  ['stroke-doubles', () => runStrokeDoubles(browser)],
   ['stroke-slow', () => runStrokeSlow(browser)],
   ['stroke-coverage', () => runStrokeCoverage(browser)],
   ['stroke-portrait', () => runStrokePortrait(browser)],
