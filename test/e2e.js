@@ -1787,7 +1787,9 @@ async function runStrokeDoubles(browser) {
   const spoken = await page.evaluate(() => window.__servecall.voice.spoken);
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const cov = { coverage: { frac: 0.995, behind: 4, wideL: 2, wideR: 0.4, ok: false }, side: 1, cameraEnd: 'back', cam: { C: [9, 17.9, 3] } };
-  const judged = await page.evaluate((c) => {
+  // (a profile like the engine's doubles one)
+  const DOUBLES_LIKE = { key: 'stroke', lines: 'doubles', zone: { uMin: -5.485, uMax: 5.485, vMin: 0, vMax: 11.885 }, viewZone: { uMin: -6.5, uMax: 6.5, vMin: 5, vMax: 14.885 } };
+  const judged = await page.evaluate(([c, DOUBLES_LIKE]) => {
     const a = window.__servecall;
     a.saveCalls();
     return {
@@ -1798,13 +1800,18 @@ async function runStrokeDoubles(browser) {
       // the coverage warning on the doubles court speaks of its lines: with a
       // profile like the engine's doubles one, with the singles one, and with
       // the one judging now
-      covMade: a.messages.coverage(c, { key: 'stroke', lines: 'doubles', zone: { uMin: -5.485, uMax: 5.485, vMin: 0, vMax: 11.885 }, viewZone: { uMin: -6.5, uMax: 6.5, vMin: 5, vMax: 14.885 } }).text,
+      covMade: a.messages.coverage(c, DOUBLES_LIKE).text,
+      // (the far side short: turn that way; both: turning cannot help)
+      covFar: a.messages.coverage({ ...c, coverage: { ...c.coverage, wideL: 0.3, wideR: 2 } }, DOUBLES_LIKE).text,
+      covBoth: a.messages.coverage({ ...c, coverage: { ...c.coverage, wideL: 0.3 } }, DOUBLES_LIKE).text,
       covSingles: a.messages.coverage(c, { key: 'stroke', lines: 'singles', zone: { uMin: -4.115, uMax: 4.115, vMin: 0, vMax: 11.885 }, viewZone: { uMin: -5.1, uMax: 5.1, vMin: 5, vMax: 14.885 } }).text,
       covNow: a.messages.coverage({ ...c, coverage: { ...c.coverage, wideR: 0.05 } }).text,
     };
-  }, cov);
+  }, [cov, DOUBLES_LIKE]);
   if (shotsDir) await page.screenshot({ path: join(shotsDir, 'judge-stroke-doubles.png') });
-  const covOk = judged.covMade.includes('가까운 복식 라인 바깥 0.4m까지만 보입니다') && judged.covMade.includes('[단식]')
+  const covOk = judged.covMade.includes('가까운 복식 라인 바깥 0.4m까지만 보입니다') && judged.covMade.includes('[단식]') && judged.covMade.includes('가까운 복식 라인 쪽으로 조금 돌리면')
+    && judged.covFar.includes('먼 복식 라인 바깥 0.3m까지만 보입니다') && judged.covFar.includes('먼 복식 라인 쪽으로 조금 돌리면')
+    && judged.covBoth.includes('가까운 복식 라인 바깥 0.4m, 먼 복식 라인 바깥 0.3m까지만') && !judged.covBoth.includes('돌리면')
     && judged.covSingles.includes('가까운 사이드라인 바깥 0.4m') && !judged.covSingles.includes('복식');
   // The video has ended: no ball can come, so a set is not summed up (10
   // more balls are given and the quiet time shortened, to make sure; the
@@ -1831,7 +1838,7 @@ async function runStrokeDoubles(browser) {
   await ctx.close();
   const cardOk = card.run.join() === '공,인,길게 아웃,평균 깊이' && card.today.join() === '공,인,길게 아웃' && card.compare.includes('비교하지 않습니다');
   const uiOk = ui && camInfo.includes('복식') && covOk && cardOk && endedSets === 0;
-  console.log(`\n[스트로크: 복식 (화면)] 홈 화면 기본 ${h0.lines}, 단식↔복식 저장 ${h1.saved}→${h2.saved}, 파이프라인에 ${JSON.stringify(h2.lastMode)} · 카메라 안내에 앨리 ${h0.guide.includes('앨리') ? '있음' : '없음'}, 그림 ${h0.alleysDrawn ? '복식 코트' : '단식 코트'} · 모서리 화면 "${camInfo}" · 보기 범위 경고 "${judged.covMade.split('.')[0]}" · 영상이 끝난 뒤 세트 요약 ${endedSets}번 · 끝낼 때 카드 ${card.run.join(',')}${uiOk ? '' : '  ✗'}`);
+  console.log(`\n[스트로크: 복식 (화면)] 홈 화면 기본 ${h0.lines}, 단식↔복식 저장 ${h1.saved}→${h2.saved}, 파이프라인에 ${JSON.stringify(h2.lastMode)} · 카메라 안내에 앨리 ${h0.guide.includes('앨리') ? '있음' : '없음'}, 그림 ${h0.alleysDrawn ? '복식 코트' : '단식 코트'} · 모서리 화면 "${camInfo}" · 보기 범위 경고 "${judged.covMade.split('.')[0]}"${covOk ? '' : ` (경고 틀림: ${JSON.stringify([judged.covMade, judged.covFar, judged.covBoth, judged.covSingles])})`} · 영상이 끝난 뒤 세트 요약 ${endedSets}번 · 끝낼 때 카드 ${card.run.join(',')}${uiOk ? '' : '  ✗'}`);
   // (the engine's part)
   const callsOk = compareStrokes('스트로크: 복식 코트, 영상 파일 (1배속) [엔진의 복식이 필요]', events, spoken, doublesTruth());
   const engineOk = engineHome && callsOk && judged.stored.length === strokeTruth.strokes.length && judged.stored.every((l) => l === 'doubles')

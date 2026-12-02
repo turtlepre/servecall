@@ -877,8 +877,16 @@ function coverageWarning(c, M = pipe.mode) {
   if (farW < wantW) sides.push(`먼 ${line} 바깥 ${farW.toFixed(1)}m`);
   if (sides.length) {
     parts.push(`${sides.join(', ')}까지만 보입니다. 옆으로 나간 공을 놓칠 수 있습니다.`);
-    // (a doubles player who does not need the alleys has the singles court)
-    if (doubles) parts.push('복식은 양쪽 앨리와 복식 라인 바깥까지 화면에 들어와야 합니다. 앨리를 판정하지 않아도 되면 홈 화면에서 [단식]을 고르세요.');
+    // (Doubles: aimed as for singles, the camera's own alley lies at the
+    // edge of the picture; turning the camera a little towards the side cut
+    // off brings it in - in simulation, from the back-fence corner, 4 degrees
+    // show 1.1-1.3 m beyond the near doubles line instead of 0.25-0.4 m, and
+    // from the net side as much. With both sides short, turning cannot help.
+    // A doubles player who does not need the alleys has the singles court.)
+    if (doubles) {
+      const turn = sides.length === 1 ? ` 카메라를 ${nearW < wantW ? '가까운' : '먼'} 복식 라인 쪽으로 조금 돌리면 그쪽이 더 보입니다.` : '';
+      parts.push(`복식은 양쪽 앨리와 복식 라인 바깥까지 화면에 들어와야 합니다.${turn} 앨리를 판정하지 않아도 되면 홈 화면에서 [단식]을 고르세요.`);
+    }
     say = say || '코트 옆이 화면에 다 들어오지 않아요. 옆으로 나간 공을 놓칠 수 있어요';
   }
   if (!parts.length) {
@@ -1176,7 +1184,7 @@ function onCall(ev) {
   // (the profile that judged it: the active one, with its court)
   const M = !ev.mode || ev.mode === pipe.mode.key ? pipe.mode : getMode(ev.mode);
   const rec = { at: Date.now(), mode: M.key, u: +ev.court.u.toFixed(3), v: +ev.court.v.toFixed(3), in: call.in, dir: call.dir, gap: +call.gap.toFixed(3), near: call.near };
-  if (M.key === 'stroke') Object.assign(rec, { depth: call.depth === null ? null : +call.depth.toFixed(3), short: call.short, side: call.side, lines: judgedLines(M) });
+  if (M.key === 'stroke') Object.assign(rec, { depth: call.depth === null ? null : +call.depth.toFixed(3), short: call.short, side: call.side, lines: eventLines(ev, M) });
   addCall(rec);
   state.last = { ...rec, img: pipe.courtToImage(ev.court.u, ev.court.v), shownAt: performance.now() };
   // (stroke: on screen the depth and distance as judged, not as rounded for
@@ -1197,10 +1205,14 @@ function onCall(ev) {
 // hear and see "not judged" for the ball just hit.
 const STALE_UNSURE_MS = 2000;
 
+// The court a stroke event's ball was judged on: as the event says (the
+// pipeline tags stroke events with it), else as the profile M judges.
+const eventLines = (ev, M = pipe.mode) => (LINES.includes(ev.lines) ? ev.lines : judgedLines(M) || 'singles');
+
 // The ball was followed over the net but its bounce could not be judged.
 function onUnsure(ev) {
   const mode = ev.mode || pipe.mode.key;
-  addCall(mode === 'stroke' ? { at: Date.now(), mode, unsure: true, lines: judgedLines() || 'singles' } : { at: Date.now(), mode, unsure: true });
+  addCall(mode === 'stroke' ? { at: Date.now(), mode, unsure: true, lines: eventLines(ev) } : { at: Date.now(), mode, unsure: true });
   state.unsureEvents.push({ t: ev.t });
   const lc = state.lastCall;
   const stale = !!lc && ev.t < lc.t && performance.now() - lc.at < STALE_UNSURE_MS;
