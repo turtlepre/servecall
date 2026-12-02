@@ -132,6 +132,7 @@ export class Voice {
     clearTimeout(this.afterBeep);
     clearTimeout(this.alertTimer);
     clearTimeout(this.noticeTimer);
+    clearTimeout(this.asideTimer);
     if (this.hasSpeech) speechSynthesis.cancel();
   }
 
@@ -146,6 +147,28 @@ export class Voice {
     if (!busy && sinceCall > 3000) { this.say(text); return; }
     if (waited >= 30000) return;
     this.noticeTimer = setTimeout(() => this.notice(text, waited + 700), 700);
+  }
+
+  // A remark between balls (the set summary). Like a notice it waits until
+  // nothing is being said and the last call is a few seconds old; unlike
+  // one, it is dropped as soon as a call comes first (that ball belongs to
+  // the next set), and it does not displace a waiting notice. A call that
+  // comes while it is being said cuts it off, as calls cut off anything.
+  // Not spoken when the calls are beeps only (the screen shows it). Returns
+  // whether it is to be spoken.
+  aside(text) {
+    clearTimeout(this.asideTimer);
+    if (this.mode === 'beep') return false;
+    const callAt = this.lastCallAt || 0, from = Date.now();
+    const go = () => {
+      if ((this.lastCallAt || 0) !== callAt) return;
+      const busy = this.hasSpeech && (speechSynthesis.speaking || speechSynthesis.pending);
+      if (!busy && Date.now() - callAt > 3000) { this.say(text); return; }
+      if (Date.now() - from >= 30000) return;
+      this.asideTimer = setTimeout(go, 400);
+    };
+    go();
+    return true;
   }
 
   // Something is wrong with the phone: a warning sound, then the message.
