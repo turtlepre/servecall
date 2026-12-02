@@ -34,6 +34,18 @@ const shotsDir = args.includes('--shots') ? args[args.indexOf('--shots') + 1] : 
 // --only stroke: just the runs whose name contains that (serve, stroke, offline, ...)
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 if (shotsDir) mkdirSync(shotsDir, { recursive: true });
+// A run that cannot be done here (no test video, or no git history for an
+// update run: a copy of the folder without .git, a zip) says why and is
+// skipped. The last line names every run skipped, so that a pass which left
+// something untested is not read as a full one; and a run asked for with
+// --only that cannot be done fails.
+const skipped = [];
+let running = null;
+const skip = (msg) => {
+  console.log(msg);
+  skipped.push(running);
+  return true;
+};
 
 if (!['truth.json', 'serves.y4m', 'truth-stroke.json', 'strokes.y4m'].every((f) => existsSync(join(outDir, f)))) {
   console.error('run "node test/make-video.js" first');
@@ -283,7 +295,7 @@ async function runWrongOrder(browser) {
 
 async function runFile(browser) {
   const webm = join(outDir, 'serves.webm');
-  if (!existsSync(webm)) { console.log('\n[영상 파일] WebM 없음, 건너뜀'); return true; }
+  if (!existsSync(webm)) return skip('\n[영상 파일] WebM 없음, 건너뜀');
   const ctx = await browser.newContext({ viewport: { width: 900, height: 420 }, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
   const errors = [];
@@ -383,8 +395,7 @@ async function runUpdate(browser, PREV) {
   try {
     oldFiles = new Set(git('ls-tree', '-r', '--name-only', PREV.commit).toString().split('\n').filter(Boolean));
   } catch {
-    console.log(`\n[${PREV.name}에서 업데이트] git 기록에 ${PREV.name}(${PREV.commit})이 없어 건너뜀`);
-    return true;
+    return skip(`\n[${PREV.name}에서 업데이트] git 기록에 ${PREV.name}(${PREV.commit})이 없어 건너뜀 (.git 없는 복사본이면 GIT_DIR=<저장소의 .git>으로 실행)`);
   }
   const oldBodies = new Map();
   const readOld = (p) => {
@@ -1185,7 +1196,7 @@ async function runLoupeBar(browser) {
 // The stroke video as a file, at normal speed.
 async function runStrokeFile(browser) {
   const webm = join(outDir, 'strokes.webm');
-  if (!existsSync(webm)) { console.log('\n[스트로크: 영상 파일] WebM 없음, 건너뜀'); return true; }
+  if (!existsSync(webm)) return skip('\n[스트로크: 영상 파일] WebM 없음, 건너뜀');
   const { ctx, page, errors } = await openPage(browser);
   await page.click('#modeSeg [data-mode="stroke"]');
   await page.click('#linesSeg [data-lines="singles"]'); // (the clip's truth)
@@ -1209,7 +1220,7 @@ async function runStrokeFile(browser) {
 // the farthest balls need - every ball still called.
 async function runStrokeSlow(browser) {
   const webm = join(outDir, 'strokes.webm');
-  if (!existsSync(webm)) { console.log('\n[스트로크: 느린 폰] WebM 없음, 건너뜀'); return true; }
+  if (!existsSync(webm)) return skip('\n[스트로크: 느린 폰] WebM 없음, 건너뜀');
   const { ctx, page, errors } = await openPage(browser);
   await page.click('#modeSeg [data-mode="stroke"]');
   await page.click('#linesSeg [data-lines="singles"]'); // (the clip's truth)
@@ -1251,7 +1262,7 @@ async function runStrokeSlow(browser) {
 // and the judging goes on.
 async function runStrokeCoverage(browser) {
   const cov = strokeTruth.coverage;
-  if (!cov.webm || !existsSync(join(outDir, cov.webm))) { console.log('\n[스트로크: 화면 범위] WebM 없음, 건너뜀'); return true; }
+  if (!cov.webm || !existsSync(join(outDir, cov.webm))) return skip('\n[스트로크: 화면 범위] WebM 없음, 건너뜀');
   const { ctx, page, errors } = await openPage(browser);
   await page.click('#modeSeg [data-mode="stroke"]');
   // (the clip's coverage figures are the singles court's: from this spot the
@@ -1284,7 +1295,7 @@ async function runStrokeCoverage(browser) {
 // about 40 degrees), with nothing about renumbering.
 async function runStrokePortrait(browser) {
   const pt = strokeTruth.portrait;
-  if (!pt?.webm || !existsSync(join(outDir, pt.webm))) { console.log('\n[스트로크: 세로 화면] WebM 없음, 건너뜀 (make-video를 다시 실행하세요)'); return true; }
+  if (!pt?.webm || !existsSync(join(outDir, pt.webm))) return skip('\n[스트로크: 세로 화면] WebM 없음, 건너뜀 (make-video를 다시 실행하세요)');
   const { ctx, page, errors } = await openPage(browser);
   await page.click('#modeSeg [data-mode="stroke"]');
   await page.setInputFiles('#fileInput', join(outDir, pt.webm));
@@ -1796,7 +1807,7 @@ const doublesTruth = () => strokeTruth.strokes.map((s) => {
 // map and over the picture.
 async function runStrokeDoubles(browser) {
   const webm = join(outDir, 'strokes.webm');
-  if (!existsSync(webm)) { console.log('\n[스트로크: 복식] WebM 없음, 건너뜀'); return true; }
+  if (!existsSync(webm)) return skip('\n[스트로크: 복식] WebM 없음, 건너뜀');
   const { ctx, page, errors } = await openPage(browser);
   // every setMode the app asks for
   await page.evaluate(() => {
@@ -1986,7 +1997,11 @@ const RUNS = [
 ];
 let ok = true;
 try {
-  for (const [name, run] of RUNS) if (!only || name.includes(only)) ok = (await run()) && ok;
+  for (const [name, run] of RUNS) {
+    if (only && !name.includes(only)) continue;
+    running = name;
+    ok = (await run()) && ok;
+  }
 } catch (err) {
   ok = false;
   console.error(err);
@@ -1995,5 +2010,8 @@ try {
   await strokeBrowser.close();
   server.close();
 }
-console.log(ok ? '\nE2E PASSED' : '\nE2E FAILED');
+// (the runs skipped, by name; with --only they were asked for, and fail)
+if (only && skipped.length) ok = false;
+const untested = skipped.length ? ` (${skipped.length} ${skipped.length > 1 ? 'runs' : 'run'} skipped, not tested${only ? ' although asked for with --only' : ''}: ${skipped.join(', ')})` : '';
+console.log(`\nE2E ${ok ? 'PASSED' : 'FAILED'}${untested}`);
 process.exit(ok ? 0 : 1);
