@@ -698,6 +698,10 @@ async function runStrokeCamera(browser) {
 async function runStrokeTouch(browser) {
   const { ctx, page, errors } = await openPage(browser);
   await page.click('#modeSeg [data-mode="stroke"]');
+  // (the singles court, whose coverage from this spot is whole: on the
+  // doubles court a coverage notice could come between the words checked
+  // below)
+  await page.click('#linesSeg [data-lines="singles"]');
   await page.click('#startCam');
   await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
   const toScreen = await screenMap(page);
