@@ -462,6 +462,14 @@ body[data-mode="stroke"] .court-wrap { grid-template-columns: minmax(104px, 128p
 .sens { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: center; font-size: 14px; font-weight: 600; }
 .sens input { width: 100%; accent-color: var(--court); }
 .sens-ends { grid-column: 2; font-size: 11px; color: var(--muted); font-weight: 400; }
+/* [야간 판정] under 감도: a compact three-way switch (the 96 px buttons of
+   the home screen do not fit three to a 232-312 px panel), its status line
+   below at full width */
+.night-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; align-items: center; font-size: 14px; font-weight: 600; }
+.night-row .segmented { justify-self: end; }
+.segmented.compact { padding: 2px; gap: 2px; border-radius: 10px; }
+.segmented.compact button { min-width: 44px; min-height: 36px; padding: 0 10px; font-size: 14px; border-radius: 8px; white-space: nowrap; }
+.night-note { grid-column: 1 / -1; font-weight: 400; min-height: 1.5em; }
 .panel-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .panel-actions .btn { flex: 1 1 auto; min-height: 42px; padding: 0 12px; font-size: 14px; }
 .panel-actions .inline { flex-basis: 100%; }
@@ -547,6 +555,9 @@ body.file-mode .file-only { display: inline-flex; }
 .run-card .run-h { margin: 4px 0 0; font-size: 15px; font-weight: 700; }
 .run-card .tile { background: var(--bg); }
 .run-card .run-close { text-align: center; }
+/* the recording made for analysis, offered at [끝내기] (under the run card) */
+.rec-card { z-index: 22; }
+.rec-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
 .dim {
   position: fixed; inset: 0;
   background: rgba(0, 0, 0, 0.96);
