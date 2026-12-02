@@ -8,12 +8,12 @@
 // file, and a phone too slow for the full processing size), the panel on a
 // phone held sideways, the warning for a camera that cannot see past the
 // baseline, each mode keeping its own corners and stats, and starting in
-// stroke mode without a connection. And the update from the release players
-// have now (v2.0, read from git): after one online open the new version must
-// start without a connection. v3.1: the practice history (its counting, the
-// history screen, the CSV), the set summary by voice, the card when judging
-// ends, and the doubles court for strokes (the app's part; the calls on the
-// doubles court need the engine's doubles profile).
+// stroke mode without a connection. And the updates from the releases
+// players have (v2.0 and v3.0, read from git): after one online open the new
+// version must start without a connection. v3.1: the practice history (its
+// counting, the history screen, the CSV), the set summary by voice, the card
+// when judging ends, and the doubles court for strokes (the choice, the
+// screens, and the calls on the stroke video judged on the doubles lines).
 //   node test/make-video.js && node test/e2e.js [--shots dir] [--only name]
 
 import http from 'node:http';
@@ -23,6 +23,7 @@ import { readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join, posix, extname } from 'node:path';
 import { startServer } from './serve.js';
 import { phraseStroke, STROKE_CORNERS, DOUBLES_HALF, BASELINE, SERVICE_LINE } from '../src/stroke.js';
+import { getMode } from '../src/modes.js';
 import { makeCamera, NET_Y } from './sim.js';
 import { emptyEntry, STROKE_BANDS, buildHistory, countInto, daysOf, dayBefore, historyCSV, setSentence } from '../src/history.js';
 
@@ -353,8 +354,13 @@ async function runOffline(browser, server) {
   return ok;
 }
 
-// The release players have now. All releases up to it have the same worker.
-const PREV = { name: 'v2.0', commit: 'bac6223' };
+// The releases players may have: v2.0 (all releases up to it have the same
+// first worker, which kept one copy under one name) and v3.0, the one they
+// have now (main; its worker keeps each version's copies under names of
+// their own).
+const PREVS = { 'v2.0': { name: 'v2.0', commit: 'bac6223' }, 'v3.0': { name: 'v3.0', commit: '3866cc4' } };
+// This version (sw.js VERSION), which the names of its copies carry.
+const VERSION = readFileSync(join(appRoot, 'sw.js'), 'utf8').match(/const VERSION = '([^']+)'/)[1];
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -371,7 +377,7 @@ const TYPES = {
 // worker of the release before is still in charge, and 4 s into it renews
 // its own copy, with its own shorter file list: this version's copy must
 // come through that whole (at first it did not, and the app could not start).
-async function runUpdate(browser) {
+async function runUpdate(browser, PREV) {
   const git = (...a) => execFileSync('git', ['-C', appRoot, ...a], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 });
   let oldFiles;
   try {
@@ -406,20 +412,21 @@ async function runUpdate(browser) {
   const page = await ctx.newPage();
   const errors = [];
   // The stored copies: how many hold every file of this version, and how
-  // many are still named the way the release before named them.
-  const stores = () => page.evaluate(async (shell) => {
+  // many are copies of another version (named "servecall <path> set <n>"
+  // up to v2.0, "servecall <path> v<version>-<code> set <n>" since).
+  const stores = () => page.evaluate(async ([shell, version]) => {
     const want = shell.map((f) => new URL(f, location.href).href);
     let whole = 0, old = 0;
     for (const k of await caches.keys()) {
       if (k.endsWith(' meta')) continue;
-      if (/^servecall \S+ set /.test(k)) old++;
+      if (/^servecall \S+ (\S+ )?set /.test(k) && !k.includes(` v${version}-`)) old++;
       const c = await caches.open(k);
       let n = 0;
       for (const u of want) if (await c.match(u)) n++;
       if (n === want.length) whole++;
     }
     return { whole, old };
-  }, SHELL);
+  }, [SHELL, VERSION]);
   const startsIn = async (mode) => {
     await page.evaluate((m) => localStorage.setItem('servecall.settings.v1', JSON.stringify({ mode: m })), mode);
     const t0 = Date.now();
@@ -452,9 +459,11 @@ async function runUpdate(browser) {
     const serveMs = await startsIn('serve');
     const strokeMs = await startsIn('stroke');
     // The old worker's renewal took place during the open: its file list
-    // has court.js and lacks modes.js.
+    // has court.js and lacks the files added since (v2.0: modes.js first;
+    // v3.0: history.js).
     const count = (f) => asked.filter((p) => p === f).length;
-    const oldRenewals = count('src/court.js') - count('src/modes.js');
+    const added = SHELL.find((f) => !oldShell.includes(f));
+    const oldRenewals = count('src/court.js') - count(added);
     ok = before.old > 0 && oldRenewals > 0 && after.whole >= 1 && after.old === 0 && serveMs < 3000 && strokeMs < 3000 && !errors.length;
     console.log(`\n[${PREV.name}에서 업데이트] 인터넷 되는 곳에서 한 번 열고 5초 뒤: 예전 워커의 사본 갱신 ${oldRenewals}번 · 이 버전 전체 사본 ${after.whole}개 · 예전 사본 ${before.old}개 → ${after.old}개`);
     console.log(`  인터넷 없이: 서브 모드 ${serveMs < Infinity ? `${serveMs}ms` : '열리지 않음'} · 스트로크 모드 ${strokeMs < Infinity ? `${strokeMs}ms` : '열리지 않음'}${ok ? '' : '  ✗'}`);
@@ -1729,14 +1738,14 @@ const doublesTruth = () => strokeTruth.strokes.map((s) => {
   return { ...call, phrase: phraseStroke(call) };
 });
 
-// The doubles court, the app's part (A3): the choice on the home screen
+// The doubles court (A3). The screens: the choice on the home screen
 // (doubles by default, saved, given to the pipeline; the camera guide and
 // its drawing), the court named on the corner screen, the coverage warning
-// in terms of the doubles lines, the card at the end with long outs. And,
-// judged on the doubles court once the engine has it (these checks wait for
-// it, and are reported apart): the clip's wide balls in (they land in the
-// alleys), the calls stored with their court, the alleys on the map and
-// over the picture.
+// in terms of the doubles lines (for the engine's own singles and doubles
+// profiles), the card at the end with long outs. The judging (reported
+// apart): the pipeline on the lines chosen, the clip's wide balls in (they
+// land in the alleys), the calls stored with their court, the alleys on the
+// map and over the picture.
 async function runStrokeDoubles(browser) {
   const webm = join(outDir, 'strokes.webm');
   if (!existsSync(webm)) { console.log('\n[스트로크: 복식] WebM 없음, 건너뜀'); return true; }
@@ -1787,9 +1796,10 @@ async function runStrokeDoubles(browser) {
   const spoken = await page.evaluate(() => window.__servecall.voice.spoken);
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const cov = { coverage: { frac: 0.995, behind: 4, wideL: 2, wideR: 0.4, ok: false }, side: 1, cameraEnd: 'back', cam: { C: [9, 17.9, 3] } };
-  // (a profile like the engine's doubles one)
-  const DOUBLES_LIKE = { key: 'stroke', lines: 'doubles', zone: { uMin: -5.485, uMax: 5.485, vMin: 0, vMax: 11.885 }, viewZone: { uMin: -6.5, uMax: 6.5, vMin: 5, vMax: 14.885 } };
-  const judged = await page.evaluate(([c, DOUBLES_LIKE]) => {
+  // (the engine's stroke profiles, as far as the warning reads them)
+  const asRead = (M) => ({ key: M.key, lines: M.lines, zone: M.zone, viewZone: M.viewZone });
+  const DOUBLES = asRead(getMode('stroke', { lines: 'doubles' })), SINGLES = asRead(getMode('stroke', { lines: 'singles' }));
+  const judged = await page.evaluate(([c, DOUBLES, SINGLES]) => {
     const a = window.__servecall;
     a.saveCalls();
     return {
@@ -1797,17 +1807,17 @@ async function runStrokeDoubles(browser) {
       mapAlleys: document.querySelectorAll('#court .alley').length,
       info: document.querySelector('#calibInfo').textContent,
       overlay: a.overlay.alleys,
-      // the coverage warning on the doubles court speaks of its lines: with a
-      // profile like the engine's doubles one, with the singles one, and with
-      // the one judging now
-      covMade: a.messages.coverage(c, DOUBLES_LIKE).text,
+      // the coverage warning on the doubles court speaks of its lines: with
+      // the engine's doubles profile, with its singles one, and with the
+      // one judging now
+      covMade: a.messages.coverage(c, DOUBLES).text,
       // (the far side short: turn that way; both: turning cannot help)
-      covFar: a.messages.coverage({ ...c, coverage: { ...c.coverage, wideL: 0.3, wideR: 2 } }, DOUBLES_LIKE).text,
-      covBoth: a.messages.coverage({ ...c, coverage: { ...c.coverage, wideL: 0.3 } }, DOUBLES_LIKE).text,
-      covSingles: a.messages.coverage(c, { key: 'stroke', lines: 'singles', zone: { uMin: -4.115, uMax: 4.115, vMin: 0, vMax: 11.885 }, viewZone: { uMin: -5.1, uMax: 5.1, vMin: 5, vMax: 14.885 } }).text,
+      covFar: a.messages.coverage({ ...c, coverage: { ...c.coverage, wideL: 0.3, wideR: 2 } }, DOUBLES).text,
+      covBoth: a.messages.coverage({ ...c, coverage: { ...c.coverage, wideL: 0.3 } }, DOUBLES).text,
+      covSingles: a.messages.coverage(c, SINGLES).text,
       covNow: a.messages.coverage({ ...c, coverage: { ...c.coverage, wideR: 0.05 } }).text,
     };
-  }, [cov, DOUBLES_LIKE]);
+  }, [cov, DOUBLES, SINGLES]);
   if (shotsDir) await page.screenshot({ path: join(shotsDir, 'judge-stroke-doubles.png') });
   const covOk = judged.covMade.includes('가까운 복식 라인 바깥 0.4m까지만 보입니다') && judged.covMade.includes('[단식]') && judged.covMade.includes('가까운 복식 라인 쪽으로 조금 돌리면')
     && judged.covFar.includes('먼 복식 라인 바깥 0.3m까지만 보입니다') && judged.covFar.includes('먼 복식 라인 쪽으로 조금 돌리면')
@@ -1839,12 +1849,12 @@ async function runStrokeDoubles(browser) {
   const cardOk = card.run.join() === '공,인,길게 아웃,평균 깊이' && card.today.join() === '공,인,길게 아웃' && card.compare.includes('비교하지 않습니다');
   const uiOk = ui && camInfo.includes('복식') && covOk && cardOk && endedSets === 0;
   console.log(`\n[스트로크: 복식 (화면)] 홈 화면 기본 ${h0.lines}, 단식↔복식 저장 ${h1.saved}→${h2.saved}, 파이프라인에 ${JSON.stringify(h2.lastMode)} · 카메라 안내에 앨리 ${h0.guide.includes('앨리') ? '있음' : '없음'}, 그림 ${h0.alleysDrawn ? '복식 코트' : '단식 코트'} · 모서리 화면 "${camInfo}" · 보기 범위 경고 "${judged.covMade.split('.')[0]}"${covOk ? '' : ` (경고 틀림: ${JSON.stringify([judged.covMade, judged.covFar, judged.covBoth, judged.covSingles])})`} · 영상이 끝난 뒤 세트 요약 ${endedSets}번 · 끝낼 때 카드 ${card.run.join(',')}${uiOk ? '' : '  ✗'}`);
-  // (the engine's part)
-  const callsOk = compareStrokes('스트로크: 복식 코트, 영상 파일 (1배속) [엔진의 복식이 필요]', events, spoken, doublesTruth());
+  // (the judging on the doubles lines)
+  const callsOk = compareStrokes('스트로크: 복식 코트, 영상 파일 (1배속)', events, spoken, doublesTruth());
   const engineOk = engineHome && callsOk && judged.stored.length === strokeTruth.strokes.length && judged.stored.every((l) => l === 'doubles')
     && judged.mapAlleys === 2 && calibAlleys === 2 && judged.overlay === 2 && judged.info.includes('복식 코트로 판정') && card.sub.includes('복식')
     && judged.covNow.includes('복식 라인 바깥');
-  console.log(`[스트로크: 복식 (엔진과 함께)] 판정 코트 ${h0.judged ?? '없음 (엔진에 복식이 없음)'} · 저장된 판정의 코트 ${[...new Set(judged.stored)].join(',')} · 앨리: 지도 ${judged.mapAlleys}, 모서리 화면 ${calibAlleys}, 판정 화면 ${judged.overlay} · "${judged.info.split(' · ').at(-1)}" · 지금 프로필의 경고 "${judged.covNow.split('.')[0]}"${engineOk ? '' : '  ✗ (엔진의 복식이 들어온 뒤에 통과)'}`);
+  console.log(`[스트로크: 복식 (판정)] 파이프라인의 코트 ${h0.judged ?? '없음'} → 단식 ${h1.judged ?? '없음'} → ${h2.judged ?? '없음'} · 저장된 판정의 코트 ${[...new Set(judged.stored)].join(',')} · 앨리: 지도 ${judged.mapAlleys}, 모서리 화면 ${calibAlleys}, 판정 화면 ${judged.overlay} · "${judged.info.split(' · ').at(-1)}" · 지금 프로필의 경고 "${judged.covNow.split('.')[0]}"${engineOk ? '' : '  ✗'}`);
   if (errors.length) console.log('page errors:', errors);
   return uiOk && engineOk && !errors.length;
 }
@@ -1894,7 +1904,8 @@ const RUNS = [
   ['stroke-coverage', () => runStrokeCoverage(browser)],
   ['stroke-portrait', () => runStrokePortrait(browser)],
   ['offline', () => runOffline(browser, server)],
-  ['offline-update', () => runUpdate(browser)],
+  ['offline-update-v2.0', () => runUpdate(browser, PREVS['v2.0'])],
+  ['offline-update-v3.0', () => runUpdate(browser, PREVS['v3.0'])],
   ['offline-boot', () => runBootError(browser)],
 ];
 let ok = true;
