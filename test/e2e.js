@@ -1523,6 +1523,52 @@ async function runHistory(browser) {
   return ok;
 }
 
+// The day labels under the charts when the days run into a new year: the
+// new year is named on some label (before, the first day's label, with the
+// old year, could crowd out the new year's first, and every label after it
+// read as the old year), and no two labels meet; on a phone held sideways
+// and upright. Two days of the old year, then the new one; and the new
+// year's first day just before the last day.
+async function runHistoryYears(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 900, height: 420 }, deviceScaleFactor: 1, timezoneId: 'Asia/Seoul' });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.clock.setFixedTime(new Date(SEOUL_NOW));
+  const entry1 = () => { const e = emptyEntry('serve'); e.n = 20; e.in = 12; e.long = 8; return { serve: e }; };
+  const every = (from, n, step) => [...Array(n)].map((_, k) => { const d = new Date(`${from}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + k * step); return d.toISOString().slice(0, 10); });
+  const cases = {
+    newYear: ['2025-12-28', '2025-12-30', ...every('2026-01-05', 40, 8)],
+    lateNewYear: [...every('2025-11-01', 30, 2), '2026-01-01', '2026-01-02'],
+  };
+  const got = {};
+  await page.goto(`http://localhost:${PORT}/`);
+  for (const [name, days] of Object.entries(cases)) {
+    for (const [w, h] of [[900, 420], [360, 780]]) {
+      await page.setViewportSize({ width: w, height: h });
+      await page.evaluate((hist) => { localStorage.setItem('servecall.history.v1', JSON.stringify(hist)); localStorage.setItem('servecall.calls.v1', '[]'); }, { v: 1, days: Object.fromEntries(days.map((d) => [d, entry1()])) });
+      await page.reload();
+      await page.waitForFunction(() => !!window.__servecall);
+      await page.click('#historyBtn');
+      await page.click('#histRange [data-range="all"]');
+      // (the day labels are the ticks under the plot; each chart has its own)
+      got[`${name} ${w}px`] = await page.evaluate(() => [...document.querySelectorAll('#histCharts figure svg')].map((svg) => {
+        const ticks = [...svg.querySelectorAll('text.tick')].filter((t) => Number(t.getAttribute('y')) > 160)
+          .map((t) => ({ t: t.textContent, b: t.getBoundingClientRect() })).sort((a, b) => a.b.left - b.b.left);
+        return { labels: ticks.map((x) => x.t), touching: ticks.filter((x, i) => i > 0 && x.b.left < ticks[i - 1].b.right + 2).length };
+      }));
+    }
+  }
+  await ctx.close();
+  const bad = Object.entries(got).filter(([, charts]) => charts.length !== 3 || charts.some((c) => c.touching || !c.labels.some((t) => t.startsWith('2026.'))));
+  const ok = !bad.length && !errors.length;
+  console.log(`\n[연습 기록: 해가 바뀔 때] 그래프 아래 날짜(첫 그래프): ${Object.entries(got).map(([k, charts]) => `${k} "${charts[0]?.labels.join(' ')}"`).join(' · ')} · 새해 표시와 겹침 없음 ${bad.length ? `틀림 ${bad.map(([k]) => k).join(', ')}` : '맞음'}${ok ? '' : '  ✗'}`);
+  if (bad.length) console.log(JSON.stringify(Object.fromEntries(bad)));
+  if (errors.length) console.log('page errors:', errors);
+  return ok;
+}
+
 // The judging screen with the fake camera running and its frames giving no
 // calls: the calls of these tests come from window.__servecall.emit.
 async function quietJudging(page, corners) {
@@ -1702,24 +1748,26 @@ async function runSetSummary(browser) {
   if (shotsDir) await page.screenshot({ path: join(shotsDir, 'run-card-serve.png') });
   const pIn = Math.round((100 * today.in) / today.n), pRun = Math.round((100 * run.in) / run.n);
   const delta = pIn - 50;
-  res.card = card.shown && card.run[0] === `공${run.n}개` && card.run[1] === `인${pRun}%${run.in}개` && card.run[2] === `아웃${run.n - run.in}개`
-    && today.n === run.n + 3 && card.today[0] === `공${today.n}개` && card.today[1] === `인${pIn}%${delta > 0 ? '+' : delta < 0 ? '−' : '±'}${Math.abs(delta)}%p`
-    && card.compare.includes('지난번') && card.compare.includes('인 50%') && card.detail.includes(`놓쳤어요 ${run.unsure}`)
+  // (공: the balls judged, with the 놓쳤어요 under them, as on the history screen)
+  res.card = card.shown && run.unsure > 0 && card.run[0] === `공${run.n}개놓쳤어요 ${run.unsure}` && card.run[1] === `인${pRun}%${run.in}개` && card.run[2] === `아웃${run.n - run.in}개`
+    && today.n === run.n + 3 && today.unsure === run.unsure + 1 && card.today[0] === `공${today.n}개놓쳤어요 ${today.unsure}` && card.today[1] === `인${pIn}%${delta > 0 ? '+' : delta < 0 ? '−' : '±'}${Math.abs(delta)}%p`
+    && card.compare.includes('지난번') && card.compare.includes('인 50%') && !card.detail.includes('놓쳤어요')
     && (await spokenCount(page)) === before;
   await page.mouse.click(450, 210);
   res.cardAway = await page.isHidden('#runCard');
   // [기록 지우기]: the day's serves leave the history with the stats; the
-  // run counts from there
+  // run counts from there: 3 calls and 2 놓쳤어요, five balls, so a card,
+  // which shows both numbers
   await quietJudging(page, truth.corners);
   await emitServes(page, ['in', 'long', 'in']);
   await page.click('#clearStats');
   const cleared = await page.evaluate((k) => ({ day: window.__servecall.practice.days[k]?.serve || null, stat: document.querySelector('#statTotal').textContent, saved: JSON.parse(localStorage.getItem('servecall.history.v1')).days[k]?.serve || null }), todayKey);
-  await emitServes(page, ['in', 'in', 'long', 'wide', 'in']);
+  await emitServes(page, ['in', 'in', 'long', 'unsure', 'unsure']);
   const afterClear = await page.evaluate((k) => window.__servecall.practice.days[k]?.serve?.n, todayKey);
   await page.click('#stopBtn');
   await page.waitForSelector('#runCard:not([hidden])', { timeout: 2000 }).catch(() => {});
   const card2 = await page.evaluate(() => [...document.querySelectorAll('#runTiles .tile')].map((t) => t.textContent)[0]);
-  res.clear = !cleared.day && !cleared.saved && cleared.stat === '0' && afterClear === 5 && card2 === '공5개';
+  res.clear = !cleared.day && !cleared.saved && cleared.stat === '0' && afterClear === 3 && card2 === '공3개놓쳤어요 2';
   await ctx.close();
   const ok = Object.values(res).every(Boolean) && setting0 && settingOff === false && !errors.length;
   const yn = (b) => (b ? '맞음' : '틀림');
@@ -1912,6 +1960,7 @@ const RUNS = [
   ['serve-order', () => runWrongOrder(browser)],
   ['serve-file', () => runFile(browser)],
   ['history-screen', () => runHistory(browser)],
+  ['history-years', () => runHistoryYears(browser)],
   ['serve-summary', () => runSetSummary(browser)],
   ['stroke-camera', () => runStrokeCamera(strokeBrowser)],
   ['stroke-touch', () => runStrokeTouch(strokeBrowser)],

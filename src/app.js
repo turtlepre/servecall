@@ -2260,8 +2260,12 @@ function showRunCard(run) {
   const prev = dayBefore(practice, key, today);
   setText('#runSub', `${keyName(key)} · ${hm(run.start)}~${hm(now)}`);
   const pIn = (e) => share(e.in, e.n), pLong = (e) => share(e.long, e.n);
+  // (공 is the balls judged and 놓쳤어요 is counted beside it, as on the
+  // history screen; the card itself is for runs of 5 balls counting both,
+  // so a run of 3 calls and 2 놓쳤어요 shows both numbers)
+  const ballsTile = (e) => ({ label: '공', value: `${e.n}개`, sub: e.unsure ? `놓쳤어요 ${e.unsure}` : '' });
   fillTiles($('#runTiles'), [
-    { label: '공', value: `${r.n}개` },
+    ballsTile(r),
     { label: '인', value: pctText(pIn(r)), sub: `${r.in}개` },
     ...(stroke
       ? [{ label: '길게 아웃', value: pctText(pLong(r)), sub: `${r.long}개` }, { label: '평균 깊이', value: depthText(avgDepth(r)) }]
@@ -2271,10 +2275,9 @@ function showRunCard(run) {
   if (stroke && r.short) detail.push(`짧음 ${r.short}`);
   if (outsText(r)) detail.push(`아웃: ${outsText(r)}`);
   if (r.near) detail.push(`라인 근처 ${r.near}`);
-  if (r.unsure) detail.push(`놓쳤어요 ${r.unsure}`);
   setText('#runDetail', detail.join(' · '));
   fillTiles($('#runToday'), [
-    { label: '공', value: `${day.n}개` },
+    ballsTile(day),
     { label: '인', value: pctText(pIn(day)), delta: prev && change(pIn(day), pIn(prev.e), true) },
     ...(stroke ? [{ label: '길게 아웃', value: pctText(pLong(day)), delta: prev && change(pLong(day), pLong(prev.e), false) }] : []),
   ]);
@@ -2489,23 +2492,39 @@ function drawChart(fig, spec, list) {
     out += `<text class="tick" x="${left - 6}" y="${f1(ys(t) + 4)}" text-anchor="end">${fmtValue(t, spec.unit === '개' ? '' : spec.unit)}</text>`;
   }
   // Day labels, as many as fit without running into one another (an 11 px
-  // digit is about 6.3 px wide): the last day's and the first's, then (days
-  // across a new year) the first day of each year, with its year, then every
-  // other day that still fits, from the last back.
+  // digit is about 6.3 px wide): the last day's, then (days across a new
+  // year) the first day of each year, with its year, then the first day's
+  // (with its year too), then every other day that still fits, from the
+  // last back. Where the first day's label and a year's first would meet,
+  // the year that begins wins: the labels after it carry no year, and
+  // without it they would read as the first day's year. When the first day
+  // of the last day's year finds no room (it is the day before, say), the
+  // last day's label takes the year if it can, so the newest year is named.
   const years = new Set(list.map((x) => yearOf(x.day))).size > 1;
   const yearStart = (i) => years && (i === 0 || yearOf(list[i].day) !== yearOf(list[i - 1].day));
-  const textOf = (i) => (yearStart(i) ? `${yearOf(list[i].day)}.${shortDay(list[i].day)}` : shortDay(list[i].day));
+  const textOf = (i, withYear) => (withYear ? `${yearOf(list[i].day)}.${shortDay(list[i].day)}` : shortDay(list[i].day));
   const labels = [];
-  const tryLabel = (i) => {
+  const place = (i, text) => {
     const anchor = N > 1 && i === 0 ? 'start' : N > 1 && i === N - 1 ? 'end' : 'middle';
     const x = anchor === 'start' ? Math.max(2, xs(i) - 6) : anchor === 'end' ? Math.min(W - 2, xs(i) + 6) : xs(i);
-    const text = textOf(i), w = text.length * 6.3;
+    const w = text.length * 6.3;
     const l = anchor === 'start' ? x : anchor === 'end' ? x - w : x - w / 2;
-    if (labels.every((q) => q.i !== i && (l + w + 10 <= q.l || q.r + 10 <= l))) labels.push({ i, text, anchor, x, l, r: l + w });
+    return { i, text, anchor, x, l, r: l + w };
+  };
+  const fits = (p) => labels.every((q) => q.i === p.i || p.r + 10 <= q.l || q.r + 10 <= p.l);
+  const tryLabel = (i) => {
+    const p = place(i, textOf(i, yearStart(i)));
+    if (!labels.some((q) => q.i === i) && fits(p)) labels.push(p);
   };
   tryLabel(N - 1);
-  tryLabel(0);
   for (let i = 1; i < N - 1; i++) if (yearStart(i)) tryLabel(i);
+  tryLabel(0);
+  const lastAt = labels.findIndex((q) => q.i === N - 1);
+  const lastYear = yearOf(list[N - 1].day);
+  if (lastAt >= 0 && years && !labels.some((q) => yearStart(q.i) && yearOf(list[q.i].day) === lastYear)) {
+    const p = place(N - 1, textOf(N - 1, true));
+    if (fits(p)) labels[lastAt] = p;
+  }
   for (let i = N - 2; i > 0; i--) tryLabel(i);
   for (const p of labels) out += `<text class="tick" x="${f1(p.x)}" y="${topPad + ph + 17}" text-anchor="${p.anchor}">${p.text}</text>`;
   const sel = histView.sel ?? N - 1;
