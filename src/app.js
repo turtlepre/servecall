@@ -2438,19 +2438,26 @@ function drawChart(fig, spec, list) {
     out += `<line class="${t ? 'grid' : 'axis'}" x1="${left}" x2="${left + pw}" y1="${f1(ys(t))}" y2="${f1(ys(t))}"/>`;
     out += `<text class="tick" x="${left - 6}" y="${f1(ys(t) + 4)}" text-anchor="end">${fmtValue(t, spec.unit === '개' ? '' : spec.unit)}</text>`;
   }
-  // day labels: as many as fit, the first and the last always
-  const fit = Math.max(2, Math.floor(pw / 48));
-  const idx = N <= fit ? list.map((_, i) => i) : [...new Set([...Array(fit)].map((_, k) => Math.round((k * (N - 1)) / (fit - 1))))];
+  // Day labels, as many as fit without running into one another (an 11 px
+  // digit is about 6.3 px wide): the last day's and the first's, then (days
+  // across a new year) the first day of each year, with its year, then every
+  // other day that still fits, from the last back.
   const years = new Set(list.map((x) => yearOf(x.day))).size > 1;
-  let lastYear = null;
-  for (const i of idx) {
-    const day = list[i].day, y = yearOf(day);
-    const text = years && y !== lastYear ? `${y}.${shortDay(day)}` : shortDay(day);
-    lastYear = y;
+  const yearStart = (i) => years && (i === 0 || yearOf(list[i].day) !== yearOf(list[i - 1].day));
+  const textOf = (i) => (yearStart(i) ? `${yearOf(list[i].day)}.${shortDay(list[i].day)}` : shortDay(list[i].day));
+  const labels = [];
+  const tryLabel = (i) => {
     const anchor = N > 1 && i === 0 ? 'start' : N > 1 && i === N - 1 ? 'end' : 'middle';
     const x = anchor === 'start' ? Math.max(2, xs(i) - 6) : anchor === 'end' ? Math.min(W - 2, xs(i) + 6) : xs(i);
-    out += `<text class="tick" x="${f1(x)}" y="${topPad + ph + 17}" text-anchor="${anchor}">${text}</text>`;
-  }
+    const text = textOf(i), w = text.length * 6.3;
+    const l = anchor === 'start' ? x : anchor === 'end' ? x - w : x - w / 2;
+    if (labels.every((q) => q.i !== i && (l + w + 10 <= q.l || q.r + 10 <= l))) labels.push({ i, text, anchor, x, l, r: l + w });
+  };
+  tryLabel(N - 1);
+  tryLabel(0);
+  for (let i = 1; i < N - 1; i++) if (yearStart(i)) tryLabel(i);
+  for (let i = N - 2; i > 0; i--) tryLabel(i);
+  for (const p of labels) out += `<text class="tick" x="${f1(p.x)}" y="${topPad + ph + 17}" text-anchor="${p.anchor}">${p.text}</text>`;
   const sel = histView.sel ?? N - 1;
   if (histView.sel !== null) out += `<line class="cross" x1="${f1(xs(sel))}" x2="${f1(xs(sel))}" y1="${topPad}" y2="${topPad + ph}"/>`;
   if (spec.kind === 'stack') {
