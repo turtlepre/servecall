@@ -283,12 +283,20 @@ function renderNight() {
   renderNightNote(lightNow());
 }
 
-// The line under the switch: what judges now, and the shutter.
+// The line under the switch: what judges now, and the shutter. (Written
+// only when it changes: it is read out then. The shutter, "약 1/110초",
+// stays on one line in a narrow panel.)
 function renderNightNote(light) {
   const el = $('#nightNote');
   if (!el) return;
   const text = nightNote(light, state.cam, settings.night, state.source || 'camera');
-  if (el.textContent !== text) el.textContent = text; // (it is read out when it changes)
+  if (el.textContent === text) return;
+  const m = text.match(/(약 )?(1\/\d+|[\d.]+)초/);
+  if (!m) { el.textContent = text; return; }
+  const value = document.createElement('span');
+  value.className = 'nowrap';
+  value.textContent = m[0];
+  el.replaceChildren(text.slice(0, m.index), value, text.slice(m.index + m[0].length));
 }
 
 function bindNight() {
