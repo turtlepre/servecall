@@ -1023,6 +1023,103 @@ async function runLoupePanel(browser, mode, { width, height }) {
   return ok;
 }
 
+// Leaving the app and coming back. The picture changes size for a moment
+// (the screen turns upright while the home screen shows; the camera restarts)
+// and the corners placed, or the court being judged, must survive it: they
+// used to be wiped at the first odd frame, leaving an empty corner screen.
+// The size is changed here by overriding the video's size and firing its
+// resize event, the camera stop by stopping the track and firing 'ended'.
+async function runResume(browser, mode) {
+  const ctx = await browser.newContext({ viewport: { width: 900, height: 420 }, deviceScaleFactor: 1 });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.click(`#modeSeg [data-mode="${mode}"]`);
+  await page.click('#startCam');
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  const toScreen = await screenMap(page);
+  const T = mode === 'stroke' ? strokeTruth.corners : truth.corners;
+  const real = await page.evaluate(() => [document.querySelector('#video').videoWidth, document.querySelector('#video').videoHeight]);
+  const setSize = (wh) => page.evaluate((sz) => {
+    const v = document.querySelector('#video');
+    if (sz) {
+      Object.defineProperty(v, 'videoWidth', { get: () => sz[0], configurable: true });
+      Object.defineProperty(v, 'videoHeight', { get: () => sz[1], configurable: true });
+    } else { delete v.videoWidth; delete v.videoHeight; }
+    v.dispatchEvent(new Event('resize'));
+  }, wh);
+  const settle = () => page.waitForTimeout(1700);
+  const look = () => page.evaluate(() => {
+    const S = window.__servecall.state, c = window.__servecall.pipe.calib;
+    return {
+      screen: S.screen, running: S.running, pts: S.pts.map((p) => (p ? p.slice() : null)), held: S.heldPts ? S.heldPts.pts.filter(Boolean).length : 0,
+      calib: c ? { w: c.frameW, h: c.frameH, pts: c.points.map((p) => p.slice()) } : null,
+      toast: document.querySelector('#toast').textContent, alert: document.querySelector('#alertBar').hidden ? '' : document.querySelector('#alertBar').textContent,
+      said: window.__servecall.voice.spoken.map((x) => x.text), live: !!S.track && S.track.readyState === 'live',
+    };
+  });
+  const samePts = (a, b, tol = 0.01) => a.length === b.length && a.every((p, i) => (!p && !b[i]) || (p && b[i] && Math.hypot(p[0] - b[i][0], p[1] - b[i][1]) < tol));
+  const turned = [real[1], real[0]];
+  const res = {};
+  // corner screen: two corners placed
+  for (const c of T.slice(0, 2)) await page.mouse.click(...toScreen(c));
+  const two = (await look()).pts;
+  // a. upright for a moment, then back
+  await setSize(turned); await page.waitForTimeout(300); await setSize(null); await settle();
+  res.calibBlip = samePts((await look()).pts, two);
+  // b. upright and left so: the corners wait aside; turned back: they return
+  await setSize(turned); await settle();
+  const away = await look();
+  await setSize(null); await settle();
+  const backAgain = await look();
+  res.calibTurn = away.pts.every((p) => !p) && away.held === 2 && away.toast.includes('원래 방향') && samePts(backAgain.pts, two) && backAgain.held === 0 && backAgain.toast.includes('되살렸습니다');
+  // c. the camera stops while the app is away: it opens again, corners kept
+  await page.evaluate(() => { const t = window.__servecall.state.track; t.stop(); t.dispatchEvent(new Event('ended')); });
+  await page.waitForTimeout(2500);
+  const reopened = await look();
+  res.calibCamera = reopened.live && samePts(reopened.pts, two);
+  // judge screen
+  for (const c of T.slice(2)) await page.mouse.click(...toScreen(c));
+  if (!(await page.isEnabled('#calibDone'))) {
+    console.log(`[앱을 나갔다 돌아올 때: ${mode === 'stroke' ? '스트로크' : '서브'}] 모서리 화면에서 찍어 둔 점이 사라져 네 점이 모이지 않음 (잠깐 세로 ${res.calibBlip ? '유지' : '사라짐'}, 세로로 둔 뒤 가로 ${res.calibTurn ? '되살아남' : '안 됨'}, 카메라 꺼짐 뒤 ${res.calibCamera ? '유지' : '사라짐'})  ✗`);
+    await ctx.close();
+    return false;
+  }
+  await page.click('#calibDone');
+  await page.waitForSelector('#judge:not([hidden])');
+  const cal = (await look()).calib;
+  const said0 = (await look()).said.length;
+  // d. upright for a moment, then back: judging pauses and goes on, same court
+  await setSize(turned); await page.waitForTimeout(300);
+  const paused = await look();
+  await setSize(null); await settle();
+  const resumed = await look();
+  res.judgeBlip = !paused.running && paused.alert.includes('잠시 멈췄습니다') && resumed.screen === 'judge' && resumed.running && !resumed.alert
+    && samePts(resumed.calib.pts, cal.pts) && resumed.said.slice(said0).includes('다시 판정합니다');
+  // e. another resolution of the same shape: the court is scaled, and back
+  const big = [Math.round(real[0] * 4 / 3), Math.round(real[1] * 4 / 3)];
+  await setSize(big); await settle();
+  const scaled = await look();
+  await setSize(null); await settle();
+  const unscaled = await look();
+  res.judgeScale = scaled.screen === 'judge' && scaled.running && scaled.calib.w === big[0] && samePts(scaled.calib.pts, cal.pts.map((p) => [p[0] * big[0] / real[0], p[1] * big[0] / real[0]]), 0.05)
+    && unscaled.running && unscaled.calib.w === real[0] && samePts(unscaled.calib.pts, cal.pts, 0.05);
+  // f. upright and left so while judging: to the corner screen with the
+  //    court kept aside; turned back, the corners return for one [완료]
+  await setSize(turned); await settle();
+  const toCalib = await look();
+  await setSize(null); await settle();
+  const restored = await look();
+  res.judgeTurn = toCalib.screen === 'calib' && toCalib.held === 4 && toCalib.pts.every((p) => !p) && restored.screen === 'calib' && samePts(restored.pts, cal.pts, 0.05);
+  const ok = !errors.length && Object.values(res).every(Boolean);
+  const yes = (b) => (b ? '유지' : '사라짐');
+  console.log(`[앱을 나갔다 돌아올 때: ${mode === 'stroke' ? '스트로크' : '서브'}] 모서리 화면: 잠깐 세로 ${yes(res.calibBlip)} · 세로로 둔 뒤 가로 ${res.calibTurn ? '되살아남' : '안 됨'} · 카메라 꺼짐 뒤 ${yes(res.calibCamera)} | 판정 화면: 잠깐 세로 ${res.judgeBlip ? '멈췄다 같은 구역으로 이어 판정' : '안 됨'} · 해상도만 바뀜 ${res.judgeScale ? '구역 비율대로 옮김' : '안 됨'} · 세로로 둔 뒤 가로 ${res.judgeTurn ? '모서리 되살아남' : '안 됨'}${errors.length ? ` · 오류 ${errors.join(' | ')}` : ''}${ok ? '' : '  ✗'}`);
+  await ctx.close();
+  return ok;
+}
+
 // The button bar grows when the fourth corner goes down ([이름 돌리기] and
 // the others appear), which lifts a loupe in a bottom corner: it must not
 // come down onto that corner or onto the finger holding it, also while the
@@ -1212,6 +1309,8 @@ const RUNS = [
   ['stroke-loupe-narrow', () => runLoupe(strokeBrowser, 'stroke', { width: 400, height: 780 })],
   ['serve-loupe', () => runLoupe(browser, 'serve')],
   ['serve-loupe-bar', () => runLoupeBar(browser)],
+  ['stroke-resume', () => runResume(strokeBrowser, 'stroke')],
+  ['serve-resume', () => runResume(browser, 'serve')],
   ['stroke-loupe-panel-640x360', () => runLoupePanel(strokeBrowser, 'stroke', { width: 640, height: 360 })],
   ['stroke-loupe-panel-780x360', () => runLoupePanel(strokeBrowser, 'stroke', { width: 780, height: 360 })],
   ['stroke-loupe-panel-900x420', () => runLoupePanel(strokeBrowser, 'stroke', { width: 900, height: 420 })],

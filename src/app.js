@@ -57,6 +57,7 @@ const state = {
   loupeSpot: null, // the loupe's corner on the corner screen ('tr' | 'bl' | 'br'; placeLoupe)
   loupeOverPanel: false, // the loupe lies over the instruction panel, which then fades
   loupeFor: null, // the corner the loupe last showed
+  heldPts: null, // { pts, size }: corners of a picture of another shape, kept for when it turns back
   snapResult: null,
   running: false,
   vfc: 0,
@@ -278,8 +279,9 @@ async function openCamera(deviceId, { keepZoom = false } = {}) {
   state.source = 'camera';
   const track = state.track;
   track.addEventListener('ended', () => {
-    // while judging the watchdog deals with it; here the picture just freezes
-    if (state.track === track && state.screen === 'calib') toast('카메라가 꺼졌습니다. [뒤로]를 누르고 다시 시작해 주세요.', 8000);
+    // while judging the watchdog deals with it; on the corner screen the
+    // camera opens again (now, or when the page shows again), corners kept
+    if (state.track === track && state.screen === 'calib' && document.visibilityState === 'visible') reopenForCalib();
   });
   state.deviceId = state.track.getSettings?.().deviceId || deviceId || null;
   if (keepZoom && state.zoom !== null) {
@@ -361,8 +363,12 @@ function savedCalib() {
   return saved;
 }
 
-function startCalibration({ keepPoints = false } = {}) {
+function startCalibration({ keepPoints = false, keepHeld = false } = {}) {
   stopLoop();
+  clearTimeout(sizeWatch.timer);
+  sizeWatch.timer = 0;
+  sizeWatch.paused = false;
+  if (!keepHeld) state.heldPts = null;
   // The pipeline runs the mode chosen on the home screen; the corners mean
   // other lines in each mode, so this comes before any of them is placed.
   usePipeMode(settings.mode);
@@ -533,6 +539,7 @@ function bindCalibration() {
 
   $('#calibReset').onclick = () => {
     state.pts = [null, null, null, null];
+    state.heldPts = null;
     state.active = 0;
     updateCalibUI();
   };
@@ -616,6 +623,7 @@ function snapRadius() {
 
 function finishCalibration() {
   const M = pipe.mode, stroke = M.key === 'stroke';
+  state.heldPts = null;
   let pts = state.pts.map((p) => [...p]);
   state.snapResult = null;
   if (settings.snap) {
@@ -1685,7 +1693,139 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   // The lock is dropped whenever the page is hidden; take it again.
   if (state.screen === 'judge' || !$('#soundtest').hidden) keepAwake();
+  // (the corner screen: a camera stopped meanwhile opens again, corners kept;
+  // a size that changed meanwhile settles now)
+  if (state.screen === 'calib' && state.source === 'camera' && (!state.track || state.track.readyState === 'ended')) reopenForCalib();
+  else if (sizeWatch.timer || sizeWatch.paused) scheduleSizeSettle();
 });
+
+// ----------------------------------------------------------- picture size --
+// The picture can change size for a moment: leaving the app and coming back
+// turns the screen upright while the home screen shows and restarts the
+// camera, and its first frames can come at another size. The corners placed,
+// or the court being judged, are never thrown away for that (they used to
+// be, at the first odd frame): judging pauses, and once the size has held
+// for a moment the corners are carried over - as they were if the picture is
+// back to its size, scaled if only the resolution changed. A picture of
+// another shape (the phone turned upright and left so) cannot take them:
+// they are kept aside and come back when the picture turns back.
+const SIZE_SETTLE_MS = 1200;
+const sizeWatch = { timer: 0, paused: false };
+const PAUSED_TEXT = '카메라 화면 크기가 바뀌어 판정을 잠시 멈췄습니다. 그대로 두면 곧 이어서 판정합니다.';
+
+// Points placed on a picture of size `from`, on one of size `to`; null when
+// the shape differs.
+function mapPoints(pts, from, to) {
+  if (!pts || !from || !to) return null;
+  if (from[0] === to[0] && from[1] === to[1]) return pts.map((p) => (p ? [...p] : null));
+  const a = from[0] / from[1], b = to[0] / to[1];
+  if (!(Math.abs(a - b) <= 0.01 * b)) return null;
+  const k = to[0] / from[0];
+  return pts.map((p) => (p ? [p[0] * k, p[1] * k] : null));
+}
+
+function onVideoSize() {
+  if (!video.videoWidth) return;
+  const size = [video.videoWidth, video.videoHeight];
+  if (state.screen === 'judge' && pipe.calib) {
+    const same = size[0] === pipe.calib.frameW && size[1] === pipe.calib.frameH;
+    if (!same && state.running) {
+      stopLoop();
+      sizeWatch.paused = true;
+      showAlert(PAUSED_TEXT);
+    }
+    if (!same || sizeWatch.paused) scheduleSizeSettle();
+  } else if (state.screen === 'calib' && state.calibSize) {
+    if (size[0] !== state.calibSize[0] || size[1] !== state.calibSize[1]) scheduleSizeSettle();
+  }
+}
+
+function scheduleSizeSettle() {
+  clearTimeout(sizeWatch.timer);
+  sizeWatch.timer = setTimeout(settleSize, SIZE_SETTLE_MS);
+}
+
+function settleSize() {
+  sizeWatch.timer = 0;
+  if (!video.videoWidth) return;
+  // (hidden: the picture is not settled until the page shows again)
+  if (document.visibilityState !== 'visible') { scheduleSizeSettle(); return; }
+  const size = [video.videoWidth, video.videoHeight];
+  if (state.screen === 'judge' && pipe.calib) {
+    const c = pipe.calib, from = [c.frameW, c.frameH];
+    const mapped = mapPoints(c.points, from, size);
+    if (mapped) {
+      if (size[0] !== from[0] || size[1] !== from[1]) {
+        try {
+          if (pipe.mode.key === 'stroke') pipe.setCalibration(mapped, size[0], size[1], { cameraEnd: c.cameraEnd || settings.cameraEnd });
+          else pipe.setCalibration(mapped, size[0], size[1]);
+        } catch {
+          sizeWatch.paused = false;
+          state.heldPts = { pts: c.points.map((p) => [...p]), size: from };
+          startCalibration({ keepHeld: true });
+          state.pts = mapped;
+          updateCalibUI();
+          callForAttention('카메라 화면이 바뀌어서 판정이 멈췄어요. 휴대폰에서 모서리를 확인해 주세요');
+          return;
+        }
+      }
+      if (sizeWatch.paused || !state.running) {
+        sizeWatch.paused = false;
+        showAlert('');
+        startLoop();
+        voice.hush();
+        voice.say('다시 판정합니다');
+      }
+      return;
+    }
+    // another shape: to the corner screen, the corners kept aside
+    sizeWatch.paused = false;
+    state.heldPts = { pts: c.points.map((p) => [...p]), size: from };
+    startCalibration({ keepHeld: true });
+    toast('화면 방향이 바뀌어 판정을 멈췄습니다. 폰을 원래 방향으로 돌리면 찍어 둔 모서리가 돌아옵니다.', 8000);
+    callForAttention('카메라 화면이 바뀌어서 판정이 멈췄어요. 휴대폰을 확인해 주세요');
+    return;
+  }
+  if (state.screen === 'calib' && state.calibSize) {
+    const from = state.calibSize;
+    const now = mapPoints(state.pts, from, size);
+    if (now) {
+      state.pts = now;
+      state.calibSize = size;
+      updateCalibUI();
+      return;
+    }
+    // another shape: these corners wait aside, and those kept from the shape
+    // the picture has now come back
+    const aside = state.pts.some(Boolean) ? { pts: state.pts.map((p) => (p ? [...p] : null)), size: [...from] } : null;
+    const back = state.heldPts ? mapPoints(state.heldPts.pts, state.heldPts.size, size) : null;
+    state.pts = back || [null, null, null, null];
+    state.heldPts = aside || (back ? null : state.heldPts);
+    state.calibSize = size;
+    const missing = state.pts.findIndex((q) => !q);
+    state.active = back ? (missing >= 0 ? Math.max(0, missing - 1) : 3) : 0;
+    updateCalibUI();
+    if (back) toast('찍어 두었던 모서리를 되살렸습니다.', 4000);
+    else if (aside) toast('화면 방향이 바뀌었습니다. 폰을 원래 방향으로 돌리면 찍어 둔 모서리가 돌아옵니다.', 6000);
+  }
+}
+
+// The camera stopped while the corner screen was in the background: open
+// it again with the same view, keeping the corners placed.
+async function reopenForCalib() {
+  if (watch.reopening) return;
+  watch.reopening = true;
+  try {
+    await openCamera(state.deviceId, { keepZoom: true });
+    if (state.screen === 'home') { stopStream(); video.pause(); return; }
+    onVideoSize();
+    updateCalibUI();
+  } catch {
+    toast('카메라를 다시 켜지 못했습니다. [뒤로]를 누르고 다시 시작해 주세요.', 8000);
+  } finally {
+    watch.reopening = false;
+  }
+}
 
 // ------------------------------------------------------------- attention --
 // Judging has stopped and only the player can put it right, but the player
@@ -1780,9 +1920,12 @@ async function reopenCamera() {
       voice.hush(); // the warning may not have been spoken yet; the news is better now
       voice.say('카메라가 다시 켜졌어요. 카메라가 움직였으면 모서리를 다시 맞추세요');
     } else {
-      toast('카메라가 다시 켜졌지만 화면 크기가 달라져 모서리를 다시 맞춰야 합니다.', 6000);
-      startCalibration();
-      callForAttention('카메라 화면이 바뀌어서 판정이 멈췄어요. 휴대폰에서 모서리를 다시 맞춰 주세요');
+      // another size, perhaps only while the screen turns back: judging waits
+      // for it to settle and carries the corners over (settleSize)
+      stopLoop();
+      sizeWatch.paused = true;
+      showAlert(PAUSED_TEXT);
+      scheduleSizeSettle();
     }
   } catch { /* still not available; the next check tries again */ } finally {
     watch.reopening = false;
@@ -1878,21 +2021,7 @@ function bindJudge() {
   $('#rateSel').onchange = (e) => { video.playbackRate = Number(e.target.value); };
   video.addEventListener('seeking', () => pipe.resetState());
   video.addEventListener('ended', () => { if (state.source === 'file') toast('영상이 끝났습니다.'); });
-  video.addEventListener('resize', () => {
-    if (!video.videoWidth) return;
-    if (state.screen === 'judge' && pipe.calib && (video.videoWidth !== pipe.calib.frameW || video.videoHeight !== pipe.calib.frameH)) {
-      const away = state.source === 'camera';
-      toast('화면 방향이나 해상도가 바뀌어 모서리를 다시 맞춰야 합니다.', 5000);
-      startCalibration();
-      // the player is at the other end of the court and would hear nothing more
-      if (away) callForAttention('카메라 화면이 바뀌어서 판정이 멈췄어요. 휴대폰에서 모서리를 다시 맞춰 주세요');
-    } else if (state.screen === 'calib' && state.calibSize && (video.videoWidth !== state.calibSize[0] || video.videoHeight !== state.calibSize[1])) {
-      // the points placed so far belong to the old picture
-      const had = state.pts.some(Boolean);
-      startCalibration();
-      if (had) toast('화면 방향이나 해상도가 바뀌어 모서리를 지웠습니다. 다시 맞춰 주세요.', 5000);
-    }
-  });
+  video.addEventListener('resize', onVideoSize);
   window.addEventListener('resize', () => requestAnimationFrame(drawOverlay));
 }
 
