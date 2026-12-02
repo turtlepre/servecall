@@ -492,7 +492,10 @@ const SHUTTER_SETTLE_MS = 3000;
 const SHUTTER_FROZEN_OK_MS = 1500;
 const SHUTTER_ASK_MS = 1500; // the camera answers the constraint within this, or the copy is not renewed
 let shutterTimer = 0;
-const withTimeout = (p, ms) => Promise.race([p, new Promise((_, no) => { setTimeout(() => no(new Error('timeout')), ms); })]);
+const withTimeout = (p, ms) => {
+  let timer = 0;
+  return Promise.race([p, new Promise((_, no) => { timer = setTimeout(() => no(new Error('timeout')), ms); })]).finally(() => clearTimeout(timer));
+};
 
 function scheduleShutter() {
   clearTimeout(shutterTimer);
