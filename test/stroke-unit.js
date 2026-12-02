@@ -1323,5 +1323,32 @@ function makeDoublesStrokes(n, seed, cam) {
     JSON.stringify({ oursCalled, oursRight, theirsCalled, unsure }));
 }
 
+// --- wide balls of ours struck across the court from 3-6 m inside the
+// baseline, from our singles sideline or alley on the camera's side, landing
+// beyond the far doubles sideline: called (out wide). Their ground track
+// meets the hitter's baseline beyond the camera's doubles sideline, for most
+// of them more than 2 m beyond it, which says nothing about the side they
+// landed on (pipeline.js _struckBeside counts only that side).
+{
+  const r = rng(73), ours = [];
+  const cam = camera('FENCE30');
+  const seen = (P) => { const q = cam.project(P); return !!q && q[0] > 30 && q[0] < W - 30 && q[1] > 30 && q[1] < H - 30; };
+  let far = 0; // (their ground track more than 2 m beyond the camera's doubles sideline at the baseline)
+  for (let g = 0; ours.length < 10 && g < 4000; g++) {
+    const X = -r.range(5.7, 7.0), v = r.range(5, 9.5), start = [r.range(4.1, 5.4), r.range(3, 6), 0.95];
+    const mine = aimStroke({ start, X, Y: NET_Y + v, speed: r.range(20, 28), spin: r.range(0, 15), tMax: 3.5 });
+    if (!mine || !mine.contact) continue;
+    if (![-0.15, 0, 0.15].every((dt) => seen(ballAt(mine, mine.contact.t + dt)))) continue;
+    ours.push({ traj: mine, u: X, v, gap: strokeTruth(mine.contact, 'doubles').gap, depth: null });
+    if (X - (X - start[0]) / (NET_Y + v - start[1]) * (NET_Y + v) > 5.485 + 2) far++;
+  }
+  const res = runStrokes({ strokes: ours, gap: 4, settings: { mode: DBL } });
+  const called = res.calls.filter(Boolean).length, right = res.calls.filter((e) => e && !e.call.in && e.call.dir === 'wide').length;
+  const unsure = res.events.filter((e) => e.type === 'unsure').length;
+  console.log(`doubles cross-court wide balls of ours struck 3-6 m inside the baseline: called ${called}/${ours.length} (out wide ${right}), "not judged" ${unsure}; ground track more than 2 m beyond the other doubles line at the baseline ${far}`);
+  check('doubles: wide cross-court balls of ours struck from inside the baseline are called', ours.length === 10 && called === 10 && right === 10 && unsure === 0 && far >= 5,
+    JSON.stringify({ called, right, unsure, far }));
+}
+
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

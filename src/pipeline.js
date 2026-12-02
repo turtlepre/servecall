@@ -965,31 +965,44 @@ export class Pipeline {
   // the court, where the court next door is (mode.flags.fromBeside)? With the
   // doubles lines, balls of this court are judged up to 2 m beyond the
   // doubles sidelines, and the next court's doubles line can be 3 m from
-  // ours: that court's wide balls land there too, and are its balls. Where a
-  // ball was struck is where its ground track, followed back from the bounce
-  // along the arc's velocity there (arc: the proof of _arcOf), meets the
-  // hitter's baseline (as far before the net as the far baseline is past
-  // it). The track is straight: drag slows a ball, and gravity and topspin
-  // bend it within its vertical plane. In simulation (ideal detections, 0.5 px
-  // of noise, 30 and 60 fps, five spots) that point came within 0.1 m of the
-  // racket for half of the balls, within 0.3-0.6 m for 90 % and 3 m at worst
-  // (from the net side). A ball struck more than STRUCK_BESIDE (2 m) beyond
-  // the doubles sideline is the next court's: wide balls of ours struck from
-  // up to 1 m outside our doubles line were put at 7.15 m from the centre at
-  // most from the back-fence corner (7.54 m once from the net side, of 20-25
-  // balls per spot), and the next court's put within 7.485 m were 6 of 153 of
-  // balls struck on its doubles line 3 m from ours, 12 of 142 struck 0.5 m
-  // outside it, and 9 of 146 struck 1 m outside a line 3.66 m away. (The
-  // edge of this court's lane, 8.5 m, let most of those through.) Balls
-  // struck from 1.5 m outside our doubles line were put beyond it 0-3 times
-  // in 17-25.
+  // ours: that court's wide balls land there too, and are its balls. A ball
+  // beside one sideline can only be the next court's on that side, and came
+  // from further out on that side. Where it was struck is taken where its
+  // ground track, followed back from the bounce along the arc's velocity
+  // there (arc: the proof of _arcOf), meets the hitter's baseline (as far
+  // before the net as the far baseline is past it); it is that court's when
+  // that point lies more than STRUCK_BESIDE (2 m) beyond the sideline it
+  // landed beside. The track is straight: drag slows a ball, and gravity and
+  // topspin bend it within its vertical plane. In simulation (ideal
+  // detections, 0.5 px of noise, 30 and 60 fps, five spots), for hitters at
+  // the baseline, that point came within 0.1 m of the racket for half of the
+  // balls, within 0.3-0.6 m for 90 % and 3 m at worst (from the net side).
+  // Wide balls of ours struck from up to 1 m outside our doubles line were
+  // put at 7.15 m from the centre at most from the back-fence corner (7.54 m
+  // once from the net side, of 20-25 balls per spot), and the next court's
+  // put within 7.485 m were 6 of 153 of balls struck on its doubles line 3 m
+  // from ours, 12 of 142 struck 0.5 m outside it, and 9 of 146 struck 1 m
+  // outside a line 3.66 m away. (The edge of this court's lane, 8.5 m, let
+  // most of those through.) Balls struck from 1.5 m outside our doubles line
+  // were put beyond it 0-3 times in 17-25. From a hitter inside the
+  // baseline the point lies further along the track than the racket: for a
+  // ball from beside the court, further out on its own side, which errs
+  // towards the next court (its net player's wide volleys: read nearer the
+  // racket, where the flight followed back past its top was 1 m high, the
+  // next court's balls struck 2-6 m inside its baseline 1 m outside its
+  // doubles line 3 m from ours were called 10 times in 16 instead of 4);
+  // for a ball struck across the court, beyond the other sideline, which
+  // tells nothing about the side it landed on. (When either side counted,
+  // our wide cross-court balls struck from inside the baseline passed in
+  // silence: near our doubles sideline most of them from 3-4 m inside it,
+  // near our singles sideline most from 5 m, and all from 6 m.)
   _struckBeside(court, arc) {
     const Z = this.mode.zone;
     if (court.u >= Z.uMin && court.u <= Z.uMax) return false;
     const [vu, vv] = arc.v;
     if (!(vv > 0)) return false;
     const u = court.u - (vu / vv) * (court.v + Z.vMax);
-    return u < Z.uMin - STRUCK_BESIDE || u > Z.uMax + STRUCK_BESIDE;
+    return court.u < Z.uMin ? u < Z.uMin - STRUCK_BESIDE : u > Z.uMax + STRUCK_BESIDE;
   }
 
   // process() with several balls in play, from the tracker's bounces of this

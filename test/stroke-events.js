@@ -458,6 +458,25 @@ function main() {
         }
         return out;
       };
+      // Wide balls of ours struck across the court from 2-6 m inside the
+      // baseline (an approach, a ball taken early), from our singles sideline
+      // or our alley on the camera's side, landing 0.15-1.5 m beyond the
+      // doubles sideline away from the camera. Followed back to the hitter's
+      // baseline, their ground track lies beyond the other doubles sideline,
+      // often more than 2 m: only the side a ball landed beside may count for
+      // the next court. Checked: every one judged.
+      const across = (r) => {
+        for (let k = 0; k < 6; k++) {
+          const traj = aimStroke({ start: [r.range(3.9, 5.45), r.range(2, 6), r.range(0.7, 1.1)], X: -r.range(5.65, 7.0), Y: NET_Y + r.range(4.5, 10), speed: r.range(20, 30), spin: r.range(0, 18), e: r.range(0.72, 0.84), mu: r.range(0.6, 0.72), tauC: 0.0045, tMax: 4.5 });
+          if (traj && traj.contact && traj.netZ) return { traj, role: 'stroke' };
+        }
+        return null;
+      };
+      const rc = rng(900), crossing = [];
+      for (let guard = 0; crossing.length < (quick ? 12 : 24) && guard < 400; guard++) {
+        const b = across(rc);
+        if (b) crossing.push(b);
+      }
       const reported = [];
       for (const [cfg, fps] of quick ? [['FENCE30', 30]] : [['FENCE30', 30], ['FENCE25', 60]]) {
         for (const gap of quick ? [3] : [3, 3.66]) {
@@ -477,6 +496,10 @@ function main() {
           const where = `wide balls of ours struck ${out} m outside our doubles line (on the side away from the camera)`;
           if (out <= 1.0) check(`doubles: ${where}, ${cfg} ${fps} fps`, o.ok === o.view && o.falseCalls === 0 && o.wrongClear === 0, show(o) + detail(o));
           else reported.push(`${where}, ${cfg} ${fps} fps: ${show(o)}`);
+        }
+        {
+          const o = runD(spaced(crossing, 3), { cfg, fps });
+          check(`doubles: wide cross-court balls of ours struck 2-6 m inside the baseline from our singles sideline or alley, ${cfg} ${fps} fps`, o.ok === o.view && o.falseCalls === 0 && o.wrongClear === 0, show(o) + detail(o));
         }
       }
       for (const line of reported) console.log(`     (reported) doubles: ${line}`);
