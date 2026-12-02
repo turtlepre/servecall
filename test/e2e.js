@@ -507,6 +507,12 @@ async function screenMap(page) {
   });
   return ([x, y]) => [f.left + f.ox + x * f.s, f.top + f.oy + y * f.s];
 }
+// [끝내기], and the card that follows a run of 5 balls or more put away
+// (it takes the next tap).
+async function stopJudging(page) {
+  await page.click('#stopBtn');
+  if (await page.isVisible('#runCard')) await page.click('#runCard');
+}
 // Is it drawn (on the screen showing now)?
 const drawn = (page, sel) => page.evaluate((q) => { const el = document.querySelector(q); return !!el && el.getClientRects().length > 0; }, sel);
 const homeState = (page) => page.evaluate(() => ({
@@ -637,7 +643,7 @@ async function runStrokeCamera(browser) {
 
   // Each mode keeps its own corners and stats, across a reload. (A serve
   // call kept from before there were modes has no mode: it is a serve.)
-  await page.click('#stopBtn');
+  await stopJudging(page);
   await page.evaluate((pts) => {
     localStorage.setItem('servecall.calib.v1', JSON.stringify({ vw: 960, vh: 540, pts, at: Date.now() }));
     const calls = JSON.parse(localStorage.getItem('servecall.calls.v1') || '[]');
@@ -657,7 +663,7 @@ async function runStrokeCamera(browser) {
   await page.waitForSelector('#judge:not([hidden])');
   await page.click('#clearStats');
   const cleared = await page.textContent('#sTotal');
-  await page.click('#stopBtn');
+  await stopJudging(page);
   await page.click('#modeSeg [data-mode="serve"]');
   // (the judging screen is not showing: the attribute says what it will show)
   const serveStats = await page.evaluate(() => ({ serve: document.querySelector('#statTotal').textContent, strokeShown: !document.querySelector('#sTotal').closest('.stats-col').hasAttribute('hidden') }));
@@ -781,7 +787,7 @@ async function runStrokeTouch(browser) {
   // The camera end chosen does not match the spot: refused, and the end
   // named first as the thing to check, before the lines, and no renumbering
   // suggested (with the wrong end, taps turned half round would be taken).
-  await page.click('#stopBtn');
+  await stopJudging(page);
   await page.click('#endSeg [data-end="net"]');
   await page.click('#startCam');
   await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
@@ -1216,7 +1222,7 @@ async function runStrokeSlow(browser) {
   // Each mode keeps its own processing size: serve practice in the same page
   // starts at its own size, not at stroke's lowered one, and stroke gets its
   // own back.
-  await page.click('#stopBtn');
+  await stopJudging(page);
   await page.click('#modeSeg [data-mode="serve"]');
   const inServe = await page.evaluate(() => window.__servecall.pipe.s.maxPixels);
   await page.click('#modeSeg [data-mode="stroke"]');
