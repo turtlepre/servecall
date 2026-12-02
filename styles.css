@@ -218,6 +218,8 @@ body > video { display: none; }
 .corner-map circle { fill: #2a3a32; stroke: var(--chalk); stroke-width: 0.08; }
 .corner-map circle.placed { fill: #5b6b62; }
 .corner-map circle.active { fill: var(--ball); stroke: var(--ball); }
+/* the corner to touch next, while the one just placed is still current */
+.corner-map circle.next { stroke: var(--ball); stroke-width: 0.14; stroke-dasharray: 0.18 0.12; }
 .cm-n { font-size: 0.5px; font-weight: 800; text-anchor: middle; fill: #ffffff; pointer-events: none; }
 .map-note { margin: 4px 0 0; font-size: 11px; opacity: 0.7; }
 /* stroke: the picture a camera at the back-fence corner shows */

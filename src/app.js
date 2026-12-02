@@ -431,7 +431,11 @@ function updateCalibUI() {
   $('#stepText').textContent = M.corners[i].label;
   const hints = stroke ? STROKE_HINTS : SERVE_HINTS;
   const error = calibErrorText();
-  const hint = hints[placed === 0 ? 0 : placed < 4 ? 1 : 2];
+  // (a corner placed while others are missing: what comes next)
+  const next = state.pts.findIndex((q) => !q);
+  const hint = placed === 0 ? hints[0] : placed === 4 ? hints[2]
+    : state.pts[i] && next >= 0 ? `${CIRCLED[i]} 모서리를 찍었습니다. 다음은 ${CIRCLED[next]} ${M.corners[next].label} 모서리입니다. 조금 어긋나도 자동 맞춤이 보정하고, 찍은 점은 끌어서 고칠 수 있습니다(천천히 움직입니다).`
+    : hints[1];
   $('#stepHint').textContent = error || (stroke && isPortrait() ? `${portraitText()} ${hint}` : hint);
   $('#stepHint').classList.toggle('error', !!error);
   $('#calibDone').disabled = placed < 4;
@@ -448,6 +452,7 @@ function updateCalibUI() {
     for (const dot of document.querySelectorAll(`.corner-map [data-corner="${k}"]`)) {
       dot.classList.toggle('active', k === i);
       dot.classList.toggle('placed', !!state.pts[k]);
+      dot.classList.toggle('next', k === next && k !== i);
     }
   }
   requestAnimationFrame(drawOverlay);
@@ -516,10 +521,11 @@ function bindCalibration() {
     const d = state.drag;
     if (!d || d.id !== e.pointerId) return;
     state.drag = null;
-    if (!d.fine) {
-      const next = state.pts.findIndex((q) => !q);
-      if (next >= 0) state.active = next;
-    }
+    // A corner just placed stays the current one, with its name, its hint
+    // and the loupe, so that it can be checked and dragged into place; the
+    // next touch away from it places the next corner (pointerdown). (Going
+    // on to the next corner here put the name of a corner not yet touched on
+    // the panel while the player was still on the one before.)
     updateCalibUI();
   };
   canvas.addEventListener('pointerup', end);

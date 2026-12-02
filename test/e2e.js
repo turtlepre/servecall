@@ -693,14 +693,19 @@ async function runStrokeTouch(browser) {
   const offsets = [[3, -2], [-3, 2], [2, 3], [-2, -3]];
   // (a phone held sideways: nothing about turning it)
   const sideways = !(await page.textContent('#stepHint')).includes('세로');
-  const labels = [];
+  // The panel names the corner just touched (it stays the current one, to
+  // be checked and dragged), and its hint names the corner to touch next.
+  const labels = [], hints = [];
+  const first = await page.textContent('#stepText');
   for (let i = 0; i < 4; i++) {
-    labels.push(await page.textContent('#stepText'));
     const [x, y] = toScreen([T[i][0] + offsets[i][0], T[i][1] + offsets[i][1]]);
     await page.mouse.click(x, y);
+    labels.push(await page.textContent('#stepText'));
+    hints.push(await page.textContent('#stepHint'));
   }
   const order = nearPts(await ptsNow(page), T, [0, 1, 2, 3], 8);
-  const labelsOk = labels.every((l, i) => l === STROKE_CORNERS[i].label);
+  const labelsOk = first === STROKE_CORNERS[0].label && labels.every((l, i) => l === STROKE_CORNERS[i].label)
+    && hints.slice(0, 3).every((h, i) => h.includes(`다음은 ${'②③④'[i]} ${STROKE_CORNERS[i + 1].label}`));
   const buttons = (await page.isVisible('#rotateNames')) && (await page.isHidden('#flipNames'));
   // [이름 돌리기]: once moves every number one corner on; four times is the start
   await page.click('#rotateNames');
