@@ -802,7 +802,8 @@ export function aimStroke({
 }
 
 // Truth for a stroke's first bounce, by the rules of stroke mode: the ball is
-// in when any disc of its contact mark touches the far singles court.
+// in when any disc of its contact mark touches the far singles court (lines
+// 'doubles': the far doubles court; only the sidelines differ).
 //   u, v:  the virtual vertex (what the app's landing point estimates)
 //   gap:   metres between the mark and the court (<= 0: in; for an in-ball,
 //          minus the distance of its innermost point from the nearest line)
@@ -811,10 +812,12 @@ export function aimStroke({
 //          the service line's back edge
 //   dir:   'long' | 'wide' | 'net' for outs (the larger miss), else null
 //   side:  'left' | 'right' (hitter's view), as the app reports it
-export function strokeTruth(contact) {
+export function strokeTruth(contact, lines = 'singles') {
   const C = STROKE_COURT;
+  if (lines !== 'singles' && lines !== 'doubles') throw new Error(`unknown lines ${lines}`);
+  const half = C[lines];
   const rect = (u, v) => {
-    const du = Math.max(-C.singles - u, u - C.singles), dv = Math.max(-v, v - C.baseline);
+    const du = Math.max(-half - u, u - half), dv = Math.max(-v, v - C.baseline);
     if (du <= 0 && dv <= 0) return Math.max(du, dv);
     return Math.hypot(Math.max(du, 0), Math.max(dv, 0));
   };
@@ -829,7 +832,7 @@ export function strokeTruth(contact) {
   const isIn = gap <= 0;
   let dir = null;
   if (!isIn) {
-    const miss = { long: at[1] - C.baseline, wide: Math.max(at[0] - C.singles, -C.singles - at[0]), net: -at[1] };
+    const miss = { long: at[1] - C.baseline, wide: Math.max(at[0] - half, -half - at[0]), net: -at[1] };
     dir = Object.keys(miss).reduce((x, y) => (miss[y] > miss[x] ? y : x));
   }
   const su = dir === 'wide' ? at[0] : u;

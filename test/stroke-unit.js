@@ -5,7 +5,11 @@
 // gives a wrong court (and the camera end that decides the half turn), view
 // coverage, the two ceilings of the past-the-net test, and a handful of ideal
 // groundstrokes (projected ball positions instead of the detector) through
-// the pipeline in stroke mode, with and without the flight fit.
+// the pipeline in stroke mode, with and without the flight fit. Then the
+// doubles lines: the profile and its checks, the judgement and words of
+// alley balls and wide doubles outs, the doubles coverage of the camera
+// spots, ideal strokes on both lines, and next-court balls landing between
+// the courts.
 //
 // Stroke coordinates: u = world X of test/sim.js (positive to the hitter's
 // right), v = Y - NET_Y (metres past the net).
@@ -15,13 +19,14 @@ import { MODES, MODE_KEYS, getMode } from '../src/modes.js';
 import {
   judgeStroke, judgeStrokePoint, phraseStroke, labelStroke, depthWords, resolveStrokeCorners, quadSignedArea,
   strokeCameraProblem, STROKE_CORNERS, STROKE_ZONE, STROKE_MID, CAMERA_ENDS, BASELINE, SERVICE_LINE,
+  STROKE_LINES, STROKE_DOUBLES_ZONE, STROKE_DOUBLES_VIEW_ZONE, STROKE_DEPTH_MARKS, STROKE_DOUBLES_DEPTH_MARKS, DOUBLES_HALF,
 } from '../src/stroke.js';
 import { CORNERS, GUIDE_LINES, NEAR_BAND, BOX_W, BOX_L, CONTACT_RADIUS, judgeMark, phrase, label, rectSignedDistance } from '../src/court.js';
 import { contactMark, nominalMark, NOMINAL_SERVE } from '../src/bounce.js';
 import { applyH, homography } from '../src/geometry.js';
 import { arcBack, arcBackSpin } from '../src/refine.js';
 import { Detector } from '../src/detector.js';
-import { makeCamera, aimServe, aimStroke, ballAt, rng, boxToWorld, NET_Y, BALL_R } from './sim.js';
+import { makeCamera, aimServe, aimStroke, ballAt, rng, boxToWorld, strokeTruth, NET_Y, BALL_R } from './sim.js';
 import { makeServes } from './accuracy.js';
 import { makeStrokes as makeStrokeMix } from './stroke-accuracy.js';
 
@@ -472,32 +477,32 @@ const inOrder = (taps, o) => o.idx.map((i) => taps[i]);
 }
 
 // --- view coverage
+// the same definitions, worked out with the simulated camera instead of the homography
+function expected(cam, mode) {
+  const inFrame = (u, v) => {
+    const q = cam.project([...(mode.key === 'serve' ? boxToWorld(u, v) : strokeToWorld(u, v)), 0]);
+    return !!q && q[0] >= 0 && q[0] <= W && q[1] >= 0 && q[1] <= H;
+  };
+  const V = mode.viewZone, Z = mode.zone;
+  const nu = Math.round((V.uMax - V.uMin) / 0.1), nv = Math.round((V.vMax - V.vMin) / 0.1);
+  let n = 0;
+  for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) if (inFrame(V.uMin + (V.uMax - V.uMin) * (i + 0.5) / nu, V.vMin + (V.vMax - V.vMin) * (j + 0.5) / nv)) n++;
+  const reach = (fits, max) => {
+    if (!fits(0)) return 0;
+    let lo = 0, hi = max;
+    if (fits(max)) return max;
+    for (let k = 0; k < 40; k++) { const m = (lo + hi) / 2; if (fits(m)) lo = m; else hi = m; }
+    return lo;
+  };
+  const [a, b] = mode.cover.wideV;
+  return {
+    frac: n / (nu * nv),
+    behind: reach((d) => inFrame(Z.uMin, Z.vMax + d) && inFrame(Z.uMax, Z.vMax + d), 4),
+    wideL: reach((w) => inFrame(Z.uMin - w, a) && inFrame(Z.uMin - w, b), 2),
+    wideR: reach((w) => inFrame(Z.uMax + w, a) && inFrame(Z.uMax + w, b), 2),
+  };
+}
 {
-  // the same definitions, worked out with the simulated camera instead of the homography
-  function expected(cam, mode) {
-    const inFrame = (u, v) => {
-      const q = cam.project([...(mode.key === 'serve' ? boxToWorld(u, v) : strokeToWorld(u, v)), 0]);
-      return !!q && q[0] >= 0 && q[0] <= W && q[1] >= 0 && q[1] <= H;
-    };
-    const V = mode.viewZone, Z = mode.zone;
-    const nu = Math.round((V.uMax - V.uMin) / 0.1), nv = Math.round((V.vMax - V.vMin) / 0.1);
-    let n = 0;
-    for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) if (inFrame(V.uMin + (V.uMax - V.uMin) * (i + 0.5) / nu, V.vMin + (V.vMax - V.vMin) * (j + 0.5) / nv)) n++;
-    const reach = (fits, max) => {
-      if (!fits(0)) return 0;
-      let lo = 0, hi = max;
-      if (fits(max)) return max;
-      for (let k = 0; k < 40; k++) { const m = (lo + hi) / 2; if (fits(m)) lo = m; else hi = m; }
-      return lo;
-    };
-    const [a, b] = mode.cover.wideV;
-    return {
-      frac: n / (nu * nv),
-      behind: reach((d) => inFrame(Z.uMin, Z.vMax + d) && inFrame(Z.uMax, Z.vMax + d), 4),
-      wideL: reach((w) => inFrame(Z.uMin - w, a) && inFrame(Z.uMin - w, b), 2),
-      wideR: reach((w) => inFrame(Z.uMax + w, a) && inFrame(Z.uMax + w, b), 2),
-    };
-  }
   const got = {};
   for (const [spot, mirror] of [['FENCE30', 1], ['FENCE30', -1], ['FENCE16', 1], ['SIDEBASE30', 1], ['A25', 1], ['NETSIDE30', 1], ['BACKC30', 1]]) {
     const cam = camera(spot, mirror);
@@ -1040,6 +1045,237 @@ for (const [spot, mirror, fps] of [['FENCE30', 1, 30], ['FENCE30', -1, 60], ['FE
     check(`hop after an unseen bounce just behind the net never called, ${spot} ${fps} fps`, balls.length === 24 && now.calls === 0 && now.unsure === balls.length && before.calls > 0,
       `calls ${now.calls}, "not judged" ${now.unsure} of ${balls.length}; with the line 0.5 m past the net: calls ${before.calls}`);
   }
+}
+
+// ===== The doubles lines (getMode('stroke', { lines: 'doubles' })) =====
+// Only the side boundary moves, out to the doubles sidelines (the alleys
+// are in); the corners, the words, the timers and the rules are those of
+// singles. What the camera must see, and the lane where balls of this court
+// may land, widen with it; a ball landing beyond the doubles sidelines that
+// was struck beside the court is the next court's (pipeline.js _struckBeside).
+const DBL = getMode('stroke', { lines: 'doubles' });
+const throwsTypeD = (f) => { try { f(); return false; } catch (e) { return e instanceof TypeError; } };
+{
+  const S = MODES.stroke;
+  check('doubles: the lines choice', same(STROKE_LINES, ['singles', 'doubles']) && DBL.key === 'stroke' && DBL.lines === 'doubles' && S.lines === 'singles');
+  check('doubles: singles is the default', getMode('stroke') === S && getMode('stroke', { lines: 'singles' }) === S && getMode('stroke', { lines: null }) === S && getMode('stroke', {}) === S && getMode('stroke', null) === S && getMode('stroke', { lines: 'doubles' }) === DBL);
+  check('doubles: serve ignores the lines', getMode('serve', { lines: 'doubles' }) === MODES.serve && getMode('serve', { lines: 'triple' }) === MODES.serve && getMode('rally', { lines: 'doubles' }) === MODES.serve && !('lines' in MODES.serve));
+  check('doubles: other lines are a programming error', throwsTypeD(() => getMode('stroke', { lines: 'triple' })) && throwsTypeD(() => getMode('stroke', { lines: 'Doubles' })) && throwsTypeD(() => getMode('stroke', { lines: 'toString' }))
+    && throwsTypeD(() => new Pipeline({ mode: 'stroke', lines: 2 })) && throwsTypeD(() => new Pipeline().setMode('stroke', { lines: 'mixed' })));
+  check('doubles: the options are an object ({ lines }), not the lines alone', throwsTypeD(() => getMode('stroke', 'doubles')) && throwsTypeD(() => new Pipeline().setMode('stroke', 'doubles'))
+    && throwsTypeD(() => getMode('serve', 'doubles')) && getMode('stroke', undefined) === S && new Pipeline().setMode('stroke', undefined) === S);
+  check('doubles: zone (doubles sidelines; baseline as singles)', same(DBL.zone, { uMin: -5.485, uMax: 5.485, vMin: 0, vMax: 11.885 }) && DBL.zone === STROKE_DOUBLES_ZONE && DOUBLES_HALF === 5.485);
+  check('doubles: view zone, the alleys and a metre beyond them', same(DBL.viewZone, { uMin: -6.5, uMax: 6.5, vMin: 5.0, vMax: 14.885 }) && DBL.viewZone === STROKE_DOUBLES_VIEW_ZONE && DBL.viewZone.vMin === S.viewZone.vMin && DBL.viewZone.vMax === S.viewZone.vMax);
+  const marks = (m) => [...new Set(m.map((s) => `${+((s[0][0] + s[1][0]) / 2).toFixed(3)}@${+(s[0][1] - BASELINE).toFixed(3)}`))].sort();
+  check('doubles: depth marks 1, 2 and 3 m past the baseline at the doubles sidelines and the centre', DBL.depthMarks === STROKE_DOUBLES_DEPTH_MARKS && S.depthMarks === STROKE_DEPTH_MARKS
+    && same(marks(DBL.depthMarks), ['-5.485@1', '-5.485@2', '-5.485@3', '0@1', '0@2', '0@3', '5.485@1', '5.485@2', '5.485@3']) && DBL.depthMarks.every((s) => near(s[1][0] - s[0][0], 0.5, 1e-9) && s[0][1] === s[1][1]), JSON.stringify(marks(DBL.depthMarks)));
+  check('doubles: lane and watched volume 2 m beyond the doubles sidelines', same(DBL.plausible, { uMin: -7.5, uMax: 7.5, vMin: -0.3, vMax: 16.0 }) && same(DBL.roi, { uMin: -7.5, uMax: 7.5, vMin: -2.5, vMax: 15.9, height: 4.0 })
+    && same(DBL.flags, { ...S.flags, fromBeside: true }) && same(S.flags, { perBall: true, arcSpin: true, sizeInFrame: true, sizePast: true }));
+  const sameAsSingles = ['name', 'corners', 'edgeNames', 'guideLines', 'nearBand', 'phrase', 'label', 'resolveCorners', 'unsure', 'tracker', 'detector', 'bounce', 'cover', 'checkCamera'];
+  check('doubles: everything else as singles', sameAsSingles.every((k) => DBL[k] === S[k]) && same(Object.keys(DBL).sort(), Object.keys(S).sort()) && DBL.judge !== S.judge);
+  check('doubles: frozen', Object.isFrozen(DBL) && Object.isFrozen(DBL.zone) && Object.isFrozen(DBL.viewZone) && Object.isFrozen(DBL.plausible) && Object.isFrozen(DBL.roi) && Object.isFrozen(DBL.flags) && Object.isFrozen(DBL.depthMarks[0][0]));
+  // profile objects and variants
+  const dv = getMode({ ...DBL, nearBand: 0.15 });
+  const nmk = [{ u: 5.4, v: 9, a: CONTACT_RADIUS }];
+  check('doubles: a variant of the doubles profile judges on its lines with its own band', dv !== DBL && dv.lines === 'doubles' && dv.zone.uMax === 5.485 && dv.judge(nmk, { u: 5.4, v: 9 }).near && !DBL.judge(nmk, { u: 5.4, v: 9 }).near && Object.isFrozen(dv.flags));
+  check('doubles: a profile object and the lines given with it must agree', getMode(DBL) === DBL && getMode(DBL, { lines: 'doubles' }) === DBL && getMode(S, { lines: 'singles' }) === S
+    && throwsTypeD(() => getMode(DBL, { lines: 'singles' })) && throwsTypeD(() => getMode(S, { lines: 'doubles' })) && throwsTypeD(() => getMode(dv, { lines: 'singles' })) && getMode(MODES.serve, { lines: 'doubles' }) === MODES.serve);
+  check('doubles: a stroke variant must say its lines, a serve one must not', throwsTypeD(() => getMode({ ...S, lines: undefined })) && throwsTypeD(() => getMode({ ...S, lines: 'triple' })) && throwsTypeD(() => getMode({ ...MODES.serve, lines: 'doubles' }))
+    && throwsTypeD(() => getMode({ ...DBL, flags: S.flags })));
+  // the pipeline
+  const p = new Pipeline({ mode: 'stroke', lines: 'doubles' });
+  check('doubles: pipeline option', p.mode === DBL && p.mode.lines === 'doubles' && p.s.lines === undefined && p.s.mode === undefined && p.detector.maxCands === 20 && p.tracker.o.refractory === 0.7 && p.tracker.o.keep === 0.9);
+  check('doubles: a serve pipeline given lines is serve', new Pipeline({ mode: 'serve', lines: 'doubles' }).mode === MODES.serve && new Pipeline({ lines: 'doubles' }).mode === MODES.serve);
+  check('doubles: a pipeline runs a doubles variant', new Pipeline({ mode: dv }).mode.nearBand === 0.15 && new Pipeline({ mode: dv, lines: 'doubles' }).mode.lines === 'doubles' && throwsTypeD(() => new Pipeline({ mode: dv, lines: 'singles' })));
+  p.setCalibration(tapsFor(camera('FENCE30'), 1), W, H);
+  p.tracker.update(1, [{ x: 100, y: 100, area: 4 }]);
+  Object.assign(p, { pendingLost: { t: 1, due: 2 }, lostHigh: { t: 1 }, lastEventT: 1, losses: [{ t: 1 }], highs: [{ t: 1 }], holds: [{ until: 9 }], recent: [{}], live: new Set([{}]) });
+  const cleared = (q) => q.calib === null && q.tracker.tracks.length === 0 && q.pendingLost === null && q.lostHigh === null && q.lastEventT === -Infinity && q.losses.length === 0 && q.highs.length === 0 && q.holds.length === 0 && q.recent.length === 0 && q.live.size === 0;
+  const m1 = p.setMode('stroke');
+  check('doubles: setMode to the singles lines clears the calibration and every ball', m1 === S && p.mode === S && p.mode.lines === 'singles' && cleared(p));
+  p.setCalibration(tapsFor(camera('FENCE30'), 1), W, H);
+  const m2 = p.setMode('stroke', { lines: 'doubles' });
+  check('doubles: ... and back to the doubles lines', m2 === DBL && p.mode === DBL && cleared(p));
+  check('doubles: calibration as for singles (same corners, camera checks and court)', (() => {
+    const cam = camera('FENCE30');
+    const a = new Pipeline({ mode: 'stroke' }), b = new Pipeline({ mode: 'stroke', lines: 'doubles' });
+    a.setCalibration(tapsFor(cam, 1), W, H); b.setCalibration(tapsFor(cam, 1), W, H);
+    return same(a.calib.H, b.calib.H) && same(a.calib.cam.C, b.calib.cam.C) && a.calib.side === b.calib.side && a.calib.wSign === b.calib.wSign
+      && !!tryCalib(new Pipeline({ mode: 'stroke', lines: 'doubles' }), rotate(tapsFor(cam, 1), 1));
+  })());
+}
+
+// --- doubles judgement and words
+{
+  const S = MODES.stroke;
+  const disc = (u, v, a = CONTACT_RADIUS) => [{ u, v, a }];
+  const jd = (u, v) => DBL.judge(disc(u, v), { u, v }), js = (u, v) => S.judge(disc(u, v), { u, v });
+  const a = jd(5.0, 9), as = js(5.0, 9);
+  check('doubles: a ball in the alley is in, with its depth', a.in && a.dir === null && near(a.gap, -(5.485 - 5.0) - CONTACT_RADIUS, 1e-9) && near(a.depth, BASELINE - 9 - CONTACT_RADIUS, 1e-9) && !a.short && !a.near && a.side === 'right', JSON.stringify(a));
+  check('doubles: ... out wide on the singles lines', !as.in && as.dir === 'wide' && near(as.gap, 5.0 - 4.115 - CONTACT_RADIUS, 1e-9) && as.side === 'right' && as.depth === null, JSON.stringify(as));
+  check('doubles: alley ball words', DBL.phrase(a) === '인. 2미터 90 안쪽' && same(DBL.label(a), { main: 'IN', sub: '베이스라인 2.9m 안쪽' }) && S.phrase(as) === '아웃. 옆으로 85센티' && same(S.label(as), { main: 'OUT', sub: '옆으로 85cm' }),
+    `${DBL.phrase(a)} / ${S.phrase(as)}`);
+  check('doubles: the left alley', jd(-5.0, 9).in && jd(-5.0, 9).side === 'left' && !js(-5.0, 9).in && js(-5.0, 9).side === 'left');
+  check('doubles: call fields as for singles', same(Object.keys(a).sort(), Object.keys(as).sort()) && same(Object.keys(a).sort(), ['depth', 'dir', 'gap', 'in', 'near', 'short', 'side', 'u', 'v']));
+  const touch = jd(5.485 + 0.02, 9), out5 = jd(5.485 + 0.05 + CONTACT_RADIUS, 9), wide = jd(-5.485 - 1.32 - CONTACT_RADIUS, 8);
+  check('doubles: touching the doubles sideline is in, close', touch.in && touch.near && DBL.phrase(touch) === '인. 라인 근처', JSON.stringify(touch));
+  check('doubles: 5 cm beyond it is out wide, close', !out5.in && out5.dir === 'wide' && out5.near && near(out5.gap, 0.05, 1e-9) && DBL.phrase(out5) === '아웃. 옆으로 5센티');
+  check('doubles: 1.3 m beyond it', !wide.in && wide.dir === 'wide' && wide.side === 'left' && near(wide.gap, 1.32, 1e-9) && DBL.phrase(wide) === '아웃. 옆으로 1미터 30' && same(DBL.label(wide), { main: 'OUT', sub: '옆으로 1.3m' }), DBL.phrase(wide));
+  check('doubles: close inside the singles sideline is not close on the doubles lines', js(4.05, 8).near && !jd(4.05, 8).near && jd(5.43, 8).near && !js(5.43, 8).in);
+  check('doubles: out both ways, the larger miss names it', jd(5.485 + 0.30, BASELINE + 0.31).dir === 'long' && jd(5.485 + 0.31, BASELINE + 0.30).dir === 'wide' && jd(-5.485 - 0.31, BASELINE + 0.30).dir === 'wide');
+  const sh = jd(5.0, 5.0), lng = jd(-5.2, BASELINE + 0.37 + CONTACT_RADIUS);
+  check('doubles: short in the alley; long behind it', sh.in && sh.short && DBL.phrase(sh) === '인. 짧아요' && !lng.in && lng.dir === 'long' && lng.side === 'left' && near(lng.gap, 0.37, 1e-9) && DBL.phrase(lng) === '아웃. 길게 35센티', DBL.phrase(lng));
+  check('doubles: judgeStroke and judgeStrokePoint with the doubles zone', same(judgeStroke(disc(5, 9), { u: 5, v: 9 }, 0.10, STROKE_DOUBLES_ZONE), a) && judgeStrokePoint(5, 9, STROKE_DOUBLES_ZONE).in && !judgeStrokePoint(5, 9).in);
+  const { judge } = DBL;
+  check('doubles: the judge called on its own keeps the doubles zone', judge(disc(5, 9), { u: 5, v: 9 }).in && !S.judge.call(undefined, disc(5, 9), { u: 5, v: 9 }).in);
+  // contact marks anywhere: the gap is the mark's signed distance from the
+  // doubles court; inside the singles court in/depth/short/side are singles'
+  const r = rng(41);
+  let bad = '';
+  for (let k = 0; k < 400 && !bad; k++) {
+    const mk = contactMark(r.range(-8, 8), r.range(-0.4, 15), [r.range(-4, 4), r.range(12, 30), -r.range(3, 9)], [r.range(-3, 3), r.range(8, 20), r.range(2, 6)]);
+    const ref = mk[mk.length >> 1];
+    const d = DBL.judge(mk, ref), s = S.judge(mk, ref);
+    const g = Math.min(...mk.map((x) => rectSignedDistance(x.u, x.v, STROKE_DOUBLES_ZONE) - x.a));
+    if (!near(d.gap, g, 1e-12) || d.in !== (g <= 0)) bad = `gap ${JSON.stringify(d)}`;
+    else if (mk.every((x) => Math.abs(x.u) < 4.115 - 0.3) && (d.in !== s.in || d.depth !== s.depth || d.short !== s.short || d.side !== s.side || d.dir !== s.dir)) bad = `inside singles ${JSON.stringify([d, s])}`;
+    else if (s.in && !d.in) bad = `in on singles, out on doubles ${JSON.stringify([d, s])}`;
+  }
+  check('doubles: judgement of any mark', !bad, bad);
+}
+
+// --- doubles coverage: alleys and a metre beyond the doubles sidelines
+{
+  const S = MODES.stroke;
+  const got = {};
+  for (const [spot, mirror] of [['FENCE30', 1], ['FENCE30', -1], ['FENCE25', 1], ['FENCE16', 1], ['SIDEBASE30', 1], ['NETSIDE30', 1], ['A25', 1], ['BACKC30', 1]]) {
+    const cam = camera(spot, mirror);
+    const pd = new Pipeline({ mode: 'stroke', lines: 'doubles' }), ps = new Pipeline({ mode: 'stroke' });
+    pd.setCalibration(tapsFor(cam, mirror), W, H, { cameraEnd: endOf(spot) });
+    ps.setCalibration(tapsFor(cam, mirror), W, H, { cameraEnd: endOf(spot) });
+    const cov = pd.calib.coverage, e = expected(cam, DBL);
+    const label = `${spot}${mirror < 0 ? ' mirrored' : ''}`;
+    got[label] = { d: cov, s: ps.calib.coverage };
+    check(`doubles coverage matches the camera, ${label}`, same(Object.keys(cov).sort(), ['behind', 'frac', 'ok', 'wideL', 'wideR']) && near(cov.frac, e.frac, 0.002) && near(cov.behind, e.behind, 0.01) && near(cov.wideL, e.wideL, 0.01) && near(cov.wideR, e.wideR, 0.01),
+      `${JSON.stringify(cov)} vs ${JSON.stringify(e)}`);
+    check(`doubles coverage ok rule, ${label}`, cov.ok === (cov.frac >= 0.98 && cov.behind >= 2.5));
+  }
+  const r2 = (x) => +x.toFixed(3);
+  console.log(`doubles coverage: ${Object.entries(got).map(([k, { d }]) => `${k} frac ${r2(d.frac)} behind ${r2(d.behind)} wideL ${r2(d.wideL)} wideR ${r2(d.wideR)}${d.ok ? ' ok' : ' NOT ok'}`).join(' | ')}`);
+  // From the recommended back-fence corner, aimed as for singles: it passes,
+  // but only just. The near doubles sideline is seen 0.25-0.4 m beyond (the
+  // frame's edge that limits the singles sideline at 1.6-1.8 m), the far one
+  // 2 m beyond, and 3.2-4 m behind the baseline across the alleys too.
+  for (const spot of ['FENCE30', 'FENCE25', 'FENCE16']) {
+    const { d, s } = got[spot];
+    check(`doubles coverage from the recommended corner, aimed as for singles, passes only just, ${spot}`, d.ok && d.frac >= 0.98 && d.frac < 0.99 && d.behind >= 3.0 && d.wideL === 2 && d.wideR > 0.2 && d.wideR < 0.45 && near(d.wideR, s.wideR - 1.37, 0.005),
+      `${JSON.stringify(d)} (singles wideR ${s.wideR.toFixed(3)})`);
+  }
+  const f = got.FENCE30.d, fm = got['FENCE30 mirrored'].d;
+  check('doubles coverage: mirrored camera, left and right swapped', near(fm.frac, f.frac, 1e-9) && near(fm.behind, f.behind, 1e-6) && near(fm.wideL, f.wideR, 1e-3) && near(fm.wideR, f.wideL, 1e-3));
+  // From beside the court the near alley behind the baseline is out of the
+  // picture: these spots do not pass for doubles (they do for singles).
+  for (const spot of ['SIDEBASE30', 'NETSIDE30']) {
+    const { d, s } = got[spot];
+    check(`doubles coverage: ${spot} misses the near alley behind the baseline`, !d.ok && d.behind < 2.5 && s.ok, `${JSON.stringify(d)}`);
+  }
+  check('doubles coverage: spot A and behind the centre fail as for singles', !got.A25.d.ok && !got.BACKC30.d.ok && !got.A25.s.ok && !got.BACKC30.s.ok);
+  // The same corner turned about 4 degrees towards the near side (aimed at
+  // the far half's point 2 m from the centre line, 0.7 m behind the service
+  // line, instead of 3.5 m): the near doubles sideline is seen a metre and
+  // more beyond, the view zone all but whole, and the singles check passes too.
+  for (const [h, label] of [[3.0, '3.0 m'], [2.5, '2.5 m'], [1.6, '1.6 m']]) {
+    const cam = makeCamera({ pos: [9.0, 29.8, h], target: [-2.0, 19, -1], W, H, hfov: 66 });
+    const pd = new Pipeline({ mode: 'stroke', lines: 'doubles' }), ps = new Pipeline({ mode: 'stroke' });
+    const ed = tryCalib(pd, tapsFor(cam, 1)), es = tryCalib(ps, tapsFor(cam, 1));
+    const d = pd.calib && pd.calib.coverage, s = ps.calib && ps.calib.coverage;
+    check(`doubles coverage, the corner turned towards the near side, ${label}`, !ed && !es && d.ok && d.frac >= 0.995 && d.wideR >= 1.0 && d.wideL === 2 && d.behind >= 3.0 && s.ok && s.frac >= 0.999,
+      `${why(ed)} ${JSON.stringify(d)} singles ${JSON.stringify(s)}`);
+  }
+}
+
+// --- ideal strokes through the pipeline on the doubles lines: alley balls,
+// wide outs up to 1.9 m beyond the doubles sidelines (beyond the singles
+// lane), long balls behind the alleys; every one called once and right. The
+// same balls on the singles lines: an alley ball is out wide.
+function makeDoublesStrokes(n, seed, cam) {
+  const r = rng(seed), out = [];
+  const seen = (P) => { const q = cam.project(P); return !!q && q[0] > 30 && q[0] < W - 30 && q[1] > 30 && q[1] < H - 30; };
+  const KINDS = ['alley', 'beyond', 'court', 'long'];
+  for (let guard = 0; out.length < n && guard < 400 * n; guard++) {
+    const kind = KINDS[out.length % 4], side = r() < 0.5 ? -1 : 1;
+    let u, v;
+    if (kind === 'alley') { u = side * r.range(4.3, 5.3); v = r.range(6.6, 11.5); }
+    else if (kind === 'beyond') { u = side * r.range(5.75, 7.35); v = r.range(6.6, 11.5); }
+    else if (kind === 'court') { u = r.range(-4, 4); v = r.range(6.6, 11.5); }
+    else { u = r.range(-5.3, 5.3); v = r.range(12.1, 14.2); }
+    const traj = aimStroke({ start: [r.range(-3, 3), r.range(-1, 0), r.range(0.8, 1.05)], X: u, Y: NET_Y + v, speed: r.range(22, 32), spin: r.range(0, 20), e: 0.78, mu: 0.65, tauC: 0.0045, tMax: 3.5 });
+    if (!traj || !traj.contact) continue;
+    const c = traj.contact;
+    if (![-0.15, 0, 0.15].every((dt) => seen(ballAt(traj, c.t + dt)))) continue;
+    const d = strokeTruth(c, 'doubles');
+    out.push({ traj, kind, u: d.u, v: d.v, gap: d.gap, depth: d.depth, singles: strokeTruth(c) });
+  }
+  return out;
+}
+{
+  for (const [spot, mirror, fps] of [['FENCE30', 1, 30], ['FENCE30', -1, 60], ['FENCE25', 1, 60]]) {
+    const cam = camera(spot, mirror);
+    const set = makeDoublesStrokes(24, 61 + fps, cam);
+    const label = `${spot}${mirror < 0 ? ' mirrored' : ''} ${fps} fps`;
+    const res = runStrokes({ spot, mirror, fps, strokes: set, settings: { lines: 'doubles' } });
+    const o = summarize(set, res);
+    const of = (k) => set.map((s, i) => [s, res.calls[i]]).filter(([s]) => s.kind === k);
+    const alleyIn = of('alley').every(([s, e]) => e && e.call.in === (s.gap <= 0) && (Math.abs(s.gap) < 0.15 || e.call.in));
+    const beyondOut = of('beyond').every(([s, e]) => e && !e.call.in && e.call.dir === 'wide');
+    console.log(`doubles e2e ${label}: ${show(o)}`);
+    check(`doubles: every stroke called once, at its first bounce, ${label}`, set.length === 24 && o.called === o.n && o.unsure === 0 && o.extra === 0 && o.modeOk && res.events.every((e) => e.lines === 'doubles'), show(o));
+    check(`doubles: calls right, alley balls in, beyond the doubles lines out wide, ${label}`, o.wrongClear === 0 && o.sideWrong === 0 && alleyIn && beyondOut, show(o));
+    check(`doubles: landing spot and depth, ${label}`, o.median < 0.03 && o.max < 0.10 && o.depthMax < 0.10, show(o));
+    check(`doubles: the alley balls are worded as in, ${label}`, of('alley').filter(([s]) => s.gap < -0.15).every(([, e]) => /^인\. /.test(DBL.phrase(e.call))));
+    // the same balls judged on the singles lines
+    const rs = runStrokes({ spot, mirror, fps, strokes: set });
+    const setS = set.map((s) => ({ ...s, gap: s.singles.gap, depth: s.singles.depth }));
+    const os = summarize(setS, rs);
+    const alleyOut = of('alley').map(([s]) => [s, rs.calls[set.indexOf(s)]]).every(([s, e]) => e && (s.singles.gap < 0.15 || (!e.call.in && e.call.dir === 'wide')));
+    // (beyond the singles lane, 6.5 m from the centre, nothing is called)
+    const beyondLane = set.map((s, i) => [s, rs.calls[i]]).filter(([s]) => Math.abs(s.u) > 6.5 + 0.1).every(([, e]) => !e);
+    check(`doubles: the same balls on the singles lines, alley balls out wide, ${label}`, os.wrongClear === 0 && os.extra === 0 && alleyOut && beyondLane && rs.events.every((e) => e.lines === 'singles'), show(os));
+  }
+}
+
+// --- a ball of the court next door (3 m from our doubles line to its own,
+// played as doubles) that lands between the courts, beyond our doubles
+// sideline: never called, nor announced; a ball of ours landing on the very
+// same spot is called (out wide). Without the struck-beside rule the doubles
+// lane took the next court's ball for ours.
+{
+  const r = rng(71), ours = [], theirs = [];
+  const cam = camera('FENCE30');
+  const seen = (P) => { const q = cam.project(P); return !!q && q[0] > 30 && q[0] < W - 30 && q[1] > 30 && q[1] < H - 30; };
+  for (let g = 0; theirs.length < 10 && g < 4000; g++) {
+    const X = -r.range(6.0, 7.4), v = r.range(6.6, 11.0);
+    const mine = aimStroke({ start: [r.range(-3, 3), r.range(-1, 0), 0.95], X, Y: NET_Y + v, speed: r.range(22, 30), spin: r.range(0, 15), tMax: 3.5 });
+    const next = aimStroke({ start: [-13.97 + r.range(-3, 3), r.range(-1, 0), 0.95], X, Y: NET_Y + v, speed: r.range(22, 30), spin: r.range(0, 15), tMax: 3.5 });
+    if (!mine || !next || !mine.contact || !next.contact) continue;
+    if (![mine, next].every((s) => [-0.15, 0, 0.15].every((dt) => seen(ballAt(s, s.contact.t + dt))))) continue;
+    ours.push({ traj: mine, u: X, v, gap: strokeTruth(mine.contact, 'doubles').gap, depth: null });
+    theirs.push({ traj: next, u: X, v, gap: strokeTruth(next.contact, 'doubles').gap, depth: null });
+  }
+  const mixd = ours.flatMap((s, i) => [s, theirs[i]]);
+  const run = (mode) => runStrokes({ strokes: mixd, gap: 4, settings: { mode } });
+  const tally = (res) => {
+    const o = { oursCalled: 0, oursRight: 0, theirsCalled: 0, unsure: res.events.filter((e) => e.type === 'unsure').length };
+    mixd.forEach((s, i) => {
+      const e = res.calls[i];
+      if (i % 2 === 0) { if (e) { o.oursCalled++; if (!e.call.in && e.call.dir === 'wide') o.oursRight++; } } else if (e) o.theirsCalled++;
+    });
+    return o;
+  };
+  const now = tally(run(DBL)), without = tally(run({ ...DBL, flags: { ...DBL.flags, fromBeside: false } }));
+  console.log(`doubles next-court balls between the courts: ours called ${now.oursCalled}/${ours.length} (out wide ${now.oursRight}), theirs called ${now.theirsCalled}/${theirs.length}, "not judged" ${now.unsure}; without the rule theirs called ${without.theirsCalled}`);
+  check('doubles: a next-court ball landing between the courts is never called; ours on the same spot is', ours.length === 10 && now.oursCalled === 10 && now.oursRight === 10 && now.theirsCalled === 0 && now.unsure === 0 && without.theirsCalled > 0,
+    JSON.stringify({ now, without }));
 }
 
 console.log(`${passed} passed, ${failed} failed`);

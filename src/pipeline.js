@@ -25,11 +25,14 @@ export { FrameClock, TimeSource } from './timing.js';
 //           baseline; serve: the service line) over which the zone's whole
 //           width stays in the frame, up to 4 (0 when that edge itself is cut)
 //   wideL, wideR: metres beyond the zone's -u and +u side lines (stroke: the
-//           hitter's left and right singles sidelines; serve: the centre line
-//           and the singles sideline) that stay in the frame along
-//           mode.cover.wideV, up to 2
+//           hitter's left and right singles sidelines, or doubles sidelines
+//           for the doubles lines; serve: the centre line and the singles
+//           sideline) that stay in the frame along mode.cover.wideV, up to 2
 //   ok:     stroke: frac >= 0.98 and behind >= 2.5; serve: the whole view
 //           zone (the box plus 1 m) is in the frame
+// (With the doubles lines the zone is the doubles court, so behind is taken
+// across the alleys too, and the view zone runs a metre beyond the doubles
+// sidelines: modes.js.)
 export function viewCoverage(H, W, Hh, mode, uv) {
   const cu = uv.reduce((a, p) => a + p[0], 0) / uv.length, cv = uv.reduce((a, p) => a + p[1], 0) / uv.length;
   const front = Math.sign(H[6] * cu + H[7] * cv + H[8]);
@@ -142,8 +145,10 @@ export const DEFAULT_SETTINGS = {
 
 export class Pipeline {
   // settings.mode: 'serve' (default) or 'stroke' (or a profile, see
-  // getMode); the active profile is this.mode, not part of this.s.
-  constructor({ mode, ...settings } = {}) {
+  // getMode); settings.lines (stroke): 'singles' (default) or 'doubles'. The
+  // active profile is this.mode (this.mode.lines: the stroke lines), neither
+  // is part of this.s.
+  constructor({ mode, lines, ...settings } = {}) {
     this.s = { ...DEFAULT_SETTINGS, ...settings };
     this.detector = new Detector();
     this.tracker = new Tracker();
@@ -151,7 +156,7 @@ export class Pipeline {
     this.lastCands = [];
     this.stats = { frames: 0, skipped: 0 };
     this.clock = new FrameClock();
-    this.mode = getMode(mode); // the active profile
+    this.mode = getMode(mode, { lines }); // the active profile
     this._applyMode();
   }
 
@@ -163,11 +168,12 @@ export class Pipeline {
     this.tracker.configure({ keep: TRACKER_DEFAULTS.keep, ...this.mode.tracker });
   }
 
-  // Switches the practice mode. The corners mean other lines in the other
-  // mode, so the calibration is dropped, and with it everything that was
-  // being followed.
-  setMode(key) {
-    this.mode = getMode(key);
+  // Switches the practice mode (opts.lines: the stroke lines, as for
+  // getMode). The corners mean other lines in the other mode, so the
+  // calibration is dropped, and with it everything that was being followed;
+  // so it is when only the lines change (the court to watch is another).
+  setMode(key, opts) {
+    this.mode = getMode(key, opts);
     this.calib = null;
     this._applyMode();
     this.resetState();
@@ -948,10 +954,35 @@ export class Pipeline {
     return court.v >= this.mode.plausible.vMin && !this._beside(court);
   }
 
+  // Was the ball of a bounce beyond the judged zone's sidelines struck beside
+  // the court, where the court next door is (mode.flags.fromBeside)? With the
+  // doubles lines, balls of this court are judged up to 2 m beyond the
+  // doubles sidelines, and the next court's doubles line can be 3 m from
+  // ours: that court's wide balls land there too, and are its balls. Where a
+  // ball was struck is where its ground track, followed back from the bounce
+  // along the arc's velocity there (arc: the proof of _arcOf), meets the
+  // hitter's baseline (as far before the net as the far baseline is past
+  // it). The track is straight: drag slows a ball, and gravity and topspin
+  // bend it within its vertical plane. In simulation (ideal detections, 0.5 px
+  // of noise, 30 and 60 fps, five spots) that point came within 0.1 m of the
+  // racket for half of the balls, within 0.3-0.6 m for 90 % and 3 m at worst
+  // (from the net side), at most 5.9 m from the centre; the next court's
+  // balls landing between the courts came from 9.9 m or more.
+  _struckBeside(court, arc) {
+    const Z = this.mode.zone;
+    if (court.u >= Z.uMin && court.u <= Z.uMax) return false;
+    const [vu, vv] = arc.v;
+    if (!(vv > 0)) return false;
+    return this._beside({ u: court.u - (vu / vv) * (court.v + Z.vMax) });
+  }
+
   // process() with several balls in play, from the tracker's bounces of this
   // frame (time t) on. Returns the events.
   _perBall(t, bounces) {
     const mode = this.mode, U = mode.unsure, PL = mode.plausible;
+    // (every event says which practice it belongs to; a stroke one also
+    // which lines its ball was judged on)
+    const tag = mode.lines ? { mode: mode.key, lines: mode.lines } : { mode: mode.key };
     const events = [];
     this.holds = this.holds.filter((h) => t < h.until);
     this.landings = this.landings.filter((L) => t - L.t <= U.hopping + this.tracker.o.keep);
@@ -1029,6 +1060,9 @@ export class Pipeline {
       // pass for a ball that came over it)
       const fromFar = !!proof && court.v - proof.near < U.arcFrom;
       if (arc && arc.far <= 0) tr.foreign = true;
+      // (a ball that landed beyond the sidelines, struck on the court next
+      // door: that court's, called never and not announced either)
+      if (mode.flags.fromBeside && proof && this._struckBeside(court, proof)) { tr.foreign = true; tr.done = false; continue; }
       // a ball lost a moment ago, picked up again by this track
       const lost = this._lostAs(this.losses, tr, U.sameBall);
       const own = !!lost || (!tr.foreign && !this._bornPast(tr));
@@ -1059,7 +1093,7 @@ export class Pipeline {
       const call = mode.judge(mark, court);
       if (method === '2d') call.near = Math.abs(call.gap) < 2 * mode.nearBand;
       const { track, ...rest } = b;
-      calls.push({ e: { type: 'bounce', ...rest, mode: mode.key, court, flat, method, fit3d, mark, zVertex, call }, tr, lost });
+      calls.push({ e: { type: 'bounce', ...rest, ...tag, court, flat, method, fit3d, mark, zVertex, call }, tr, lost });
     }
     // Two tracks can follow one ball (a stray blob beside it): calls on
     // spots close together in one frame are one ball, called once, from the
@@ -1080,7 +1114,7 @@ export class Pipeline {
     }
     // Balls that were followed but cannot be judged ("놓쳤어요"), once each.
     const flag = (tEvent, why, tr, also = null) => {
-      events.push({ type: 'unsure', t: tEvent, why, mode: mode.key });
+      events.push({ type: 'unsure', t: tEvent, why, ...tag });
       this._report(tEvent, tr);
       if (also) also.claim = tr.claim;
     };
