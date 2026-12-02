@@ -540,6 +540,7 @@ body.file-mode .file-only { display: inline-flex; }
 .count { font-size: 64px; font-weight: 850; font-variant-numeric: tabular-nums; color: var(--accent); }
 /* the card when judging ends: a tap anywhere puts it away */
 .run-card { cursor: pointer; z-index: 25; }
+.run-card:focus { outline: none; }
 .run-card .modal-card { width: min(480px, 100%); max-height: calc(100% - 32px); overflow-y: auto; text-align: left; gap: 10px; }
 .run-card h2 { font-size: 22px; font-weight: 800; }
 .run-card .run-sub { margin-top: -6px; }

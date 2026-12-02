@@ -2235,6 +2235,7 @@ function showRunCard(run) {
   toasts.length = 0;
   showToasts();
   card.hidden = false;
+  card.focus({ preventScroll: true }); // (read out first; Escape puts it away too)
 }
 
 // -------------------------------------------------------- history screen --
@@ -2566,6 +2567,7 @@ function bindHistory() {
   seg('#histRange', 'range', (x) => { if (x === '4w' || x === 'all') histView.range = x; });
   $('#histCsv')?.addEventListener('click', saveHistoryCSV);
   $('#runCard')?.addEventListener('click', () => { $('#runCard').hidden = true; });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#runCard') && !$('#runCard').hidden) $('#runCard').hidden = true; });
 }
 
 // ------------------------------------------------------------------ wiring --
