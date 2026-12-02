@@ -125,6 +125,12 @@ const HOP_MAX = 30;
 // by at most half its size on a bright day.)
 const NEAR_AREA = 4, NEAR_MIN = 20;
 
+// m beyond the judged zone's sideline (with the doubles lines: beyond the
+// doubles sideline) from which a ball was struck on the court next door
+// (_struckBeside): 2 m, halfway to a next court 4 m away, so 7.485 m from
+// the centre line.
+const STRUCK_BESIDE = 2.0;
+
 // Pixel jitter of a run of samples, per axis: the spread of their third
 // differences, which a flight's steady bending in the picture cancels
 // (median based, so a kink in the run does not count).
@@ -967,14 +973,23 @@ export class Pipeline {
   // bend it within its vertical plane. In simulation (ideal detections, 0.5 px
   // of noise, 30 and 60 fps, five spots) that point came within 0.1 m of the
   // racket for half of the balls, within 0.3-0.6 m for 90 % and 3 m at worst
-  // (from the net side), at most 5.9 m from the centre; the next court's
-  // balls landing between the courts came from 9.9 m or more.
+  // (from the net side). A ball struck more than STRUCK_BESIDE (2 m) beyond
+  // the doubles sideline is the next court's: wide balls of ours struck from
+  // up to 1 m outside our doubles line were put at 7.15 m from the centre at
+  // most from the back-fence corner (7.54 m once from the net side, of 20-25
+  // balls per spot), and the next court's put within 7.485 m were 6 of 153 of
+  // balls struck on its doubles line 3 m from ours, 12 of 142 struck 0.5 m
+  // outside it, and 9 of 146 struck 1 m outside a line 3.66 m away. (The
+  // edge of this court's lane, 8.5 m, let most of those through.) Balls
+  // struck from 1.5 m outside our doubles line were put beyond it 0-3 times
+  // in 17-25.
   _struckBeside(court, arc) {
     const Z = this.mode.zone;
     if (court.u >= Z.uMin && court.u <= Z.uMax) return false;
     const [vu, vv] = arc.v;
     if (!(vv > 0)) return false;
-    return this._beside({ u: court.u - (vu / vv) * (court.v + Z.vMax) });
+    const u = court.u - (vu / vv) * (court.v + Z.vMax);
+    return u < Z.uMin - STRUCK_BESIDE || u > Z.uMax + STRUCK_BESIDE;
   }
 
   // process() with several balls in play, from the tracker's bounces of this

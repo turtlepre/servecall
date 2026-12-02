@@ -1293,5 +1293,35 @@ function makeDoublesStrokes(n, seed, cam) {
     JSON.stringify({ now, without }));
 }
 
+// --- the same where the two hitters come nearest: the next court's on its
+// own doubles sideline (3 m from ours, 8.485 m from our centre line), ours
+// 1 m outside our doubles sideline (6.485 m). The rule's line lies between,
+// 2 m beyond our doubles sideline (the edge of our lane, 8.5 m, did not).
+{
+  const r = rng(72), ours = [], theirs = [];
+  const cam = camera('FENCE30');
+  const seen = (P) => { const q = cam.project(P); return !!q && q[0] > 30 && q[0] < W - 30 && q[1] > 30 && q[1] < H - 30; };
+  for (let g = 0; theirs.length < 10 && g < 4000; g++) {
+    const X = -r.range(6.0, 7.4), v = r.range(6.6, 11.0);
+    const mine = aimStroke({ start: [-6.485 + r.range(-0.3, 0.3), r.range(-1, 0), 0.95], X, Y: NET_Y + v, speed: r.range(22, 30), spin: r.range(0, 15), tMax: 3.5 });
+    const next = aimStroke({ start: [-8.485 + r.range(-0.3, 0.3), r.range(-1, 0), 0.95], X, Y: NET_Y + v, speed: r.range(22, 30), spin: r.range(0, 15), tMax: 3.5 });
+    if (!mine || !next || !mine.contact || !next.contact) continue;
+    if (![mine, next].every((s) => [-0.15, 0, 0.15].every((dt) => seen(ballAt(s, s.contact.t + dt))))) continue;
+    ours.push({ traj: mine, u: X, v, gap: strokeTruth(mine.contact, 'doubles').gap, depth: null });
+    theirs.push({ traj: next, u: X, v, gap: strokeTruth(next.contact, 'doubles').gap, depth: null });
+  }
+  const mixd = ours.flatMap((s, i) => [s, theirs[i]]);
+  const res = runStrokes({ strokes: mixd, gap: 4, settings: { mode: DBL } });
+  let oursCalled = 0, oursRight = 0, theirsCalled = 0;
+  mixd.forEach((s, i) => {
+    const e = res.calls[i];
+    if (i % 2 === 0) { if (e) { oursCalled++; if (!e.call.in && e.call.dir === 'wide') oursRight++; } } else if (e) theirsCalled++;
+  });
+  const unsure = res.events.filter((e) => e.type === 'unsure').length;
+  console.log(`doubles next-court hitter on its doubles line, ours 1 m outside ours: ours called ${oursCalled}/${ours.length} (out wide ${oursRight}), theirs called ${theirsCalled}/${theirs.length}, "not judged" ${unsure}`);
+  check('doubles: struck on the next court\'s doubles line, never called; ours struck 1 m outside our doubles line, called', ours.length === 10 && oursCalled === 10 && oursRight === 10 && theirsCalled === 0 && unsure === 0,
+    JSON.stringify({ oursCalled, oursRight, theirsCalled, unsure }));
+}
+
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

@@ -431,6 +431,56 @@ function main() {
           show(both) + asSingles + detail(both));
       }
     }
+    // The next court's hitter in its alley, on its doubles sideline or
+    // outside it (on the side nearest us, away from the camera), and the
+    // ball wide our way, landing between the courts 0.15-1.9 m beyond our
+    // doubles sideline; and wide balls of ours struck from as far outside
+    // our doubles line. Only where a ball was struck tells the two apart
+    // (pipeline.js _struckBeside: more than 2 m beyond our doubles sideline
+    // is the next court). Checked: the next court's from its alley, its line
+    // and 0.5 m outside it, at most one in twelve called; ours from up to
+    // 1 m outside our line, every one judged. Reported: from further out,
+    // where the two meet (with the courts 3 m apart, the next court's
+    // hitter 1 m outside its line stands 1.5 m from ours).
+    {
+      const beside = (r, hitter, role) => {
+        for (let k = 0; k < 6; k++) {
+          const traj = aimStroke({ start: [hitter + r.range(-0.3, 0.3), r.range(-1.3, 0.2), r.range(0.7, 1.1)], X: -r.range(5.65, 7.4), Y: NET_Y + r.range(6.6, 11.6), speed: r.range(22, 32), spin: r.range(0, 18), e: r.range(0.72, 0.84), mu: r.range(0.6, 0.72), tauC: 0.0045, tMax: 4.5 });
+          if (traj && traj.contact && traj.netZ) return role === 'next' ? { traj: { ...traj, contact: null }, role } : { traj, role };
+        }
+        return null;
+      };
+      const make = (seed, hitter, role) => {
+        const r = rng(seed), out = [];
+        for (let guard = 0; out.length < (quick ? 12 : 24) && guard < 400; guard++) {
+          const b = beside(r, hitter, role);
+          if (b) out.push(b);
+        }
+        return out;
+      };
+      const reported = [];
+      for (const [cfg, fps] of quick ? [['FENCE30', 30]] : [['FENCE30', 30], ['FENCE25', 60]]) {
+        for (const gap of quick ? [3] : [3, 3.66]) {
+          for (const out of quick ? [-0.7, 0] : [-0.7, 0, 0.5, 1.0, 1.5]) {
+            // (out: metres outside the next court's doubles line, towards us)
+            const hitter = -(2 * 5.485 + gap - 5.485 - out);
+            const balls = make(Math.round(700 + gap * 100 + out * 10), hitter, 'next');
+            const o = runD(spaced(balls, 3), { cfg, fps });
+            const where = `the next court ${gap} m away, struck ${out < 0 ? `in its alley (${-out} m inside its doubles line)` : out ? `${out} m outside its doubles line` : 'on its doubles line'}, ${Math.abs(hitter).toFixed(2)} m from our centre line`;
+            if (out <= 0.5) check(`doubles: ${where}, ${cfg} ${fps} fps`, o.falseCalls <= Math.max(1, Math.floor(balls.length / 12)) && o.stray <= 1, `calls ${o.falseCalls}, "놓쳤어요" ${o.stray} of ${balls.length}` + detail(o));
+            else reported.push(`${where}, ${cfg} ${fps} fps: called ${o.falseCalls} of ${balls.length}`);
+          }
+        }
+        for (const out of quick ? [1.0] : [0.5, 1.0, 1.5]) {
+          const hitter = -(5.485 + out), balls = make(Math.round(800 + out * 10), hitter, 'stroke');
+          const o = runD(spaced(balls, 3), { cfg, fps });
+          const where = `wide balls of ours struck ${out} m outside our doubles line (on the side away from the camera)`;
+          if (out <= 1.0) check(`doubles: ${where}, ${cfg} ${fps} fps`, o.ok === o.view && o.falseCalls === 0 && o.wrongClear === 0, show(o) + detail(o));
+          else reported.push(`${where}, ${cfg} ${fps} fps: ${show(o)}`);
+        }
+      }
+      for (const line of reported) console.log(`     (reported) doubles: ${line}`);
+    }
     {
       const r = rng(404), rallies = [];
       for (let guard = 0; rallies.length < (quick ? 24 : 96) && guard < 5000; guard++) {
