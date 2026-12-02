@@ -2132,9 +2132,10 @@ function stopSetWatch() {
 }
 
 // Judging is going on and could see a ball come: frames are processed (not
-// paused for a new picture size or the corner screen), the page shows, and
-// the camera has no problem (watchdog).
-const judgingLive = () => state.running && state.screen === 'judge' && !sizeWatch.paused && !watch.problem && document.visibilityState === 'visible';
+// paused for a new picture size or the corner screen), the page shows, the
+// camera has no problem (watchdog), and a video file is still playing.
+const judgingLive = () => state.running && state.screen === 'judge' && !sizeWatch.paused && !watch.problem && document.visibilityState === 'visible'
+  && !(state.source === 'file' && (video.paused || video.ended));
 
 function checkSet() {
   const s = state.set;

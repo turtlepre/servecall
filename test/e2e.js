@@ -1557,8 +1557,14 @@ const TEN = ['in', 'in', 'in', 'in', 'in', 'long', 'long', 'wide', 'center', 'un
 // run under 5 balls; this run, today and the change since the day before
 // for a longer one, on the screen only, put away by a tap; and [기록 지우기]
 // takes the day's serves out of the history too.
+// (The page's clock runs - the voice waits on it - in a time zone where it is
+// about noon now, so that the balls of this test and "today" are one day.)
+const noonZone = () => {
+  const off = 12 - new Date().getUTCHours(); // -11 .. 12 hours from UTC
+  return off === 0 ? 'Etc/GMT' : `Etc/GMT${off > 0 ? '-' : '+'}${Math.abs(off)}`; // (the sign of these names is the other way round)
+};
 async function runSetSummary(browser) {
-  const ctx = await browser.newContext({ viewport: { width: 900, height: 420 }, deviceScaleFactor: 1, timezoneId: 'Asia/Seoul' });
+  const ctx = await browser.newContext({ viewport: { width: 900, height: 420 }, deviceScaleFactor: 1, timezoneId: noonZone() });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -1800,6 +1806,18 @@ async function runStrokeDoubles(browser) {
   if (shotsDir) await page.screenshot({ path: join(shotsDir, 'judge-stroke-doubles.png') });
   const covOk = judged.covMade.includes('가까운 복식 라인 바깥 0.4m까지만 보입니다') && judged.covMade.includes('[단식]')
     && judged.covSingles.includes('가까운 사이드라인 바깥 0.4m') && !judged.covSingles.includes('복식');
+  // The video has ended: no ball can come, so a set is not summed up (10
+  // more balls are given and the quiet time shortened, to make sure; the
+  // voice would wait 3 s after the last of them, the panel not at all).
+  const endedSets = await page.evaluate(async () => {
+    const a = window.__servecall, from = a.voice.spoken.length, note = document.querySelector('#setNote');
+    note.textContent = '';
+    a.setIdle(300);
+    for (let i = 0; i < 10; i++) a.emit({ type: 'unsure', t: 1000 + i, why: 'lost', mode: 'stroke' });
+    await new Promise((r) => setTimeout(r, 4000));
+    a.setIdle(20000);
+    return a.voice.spoken.slice(from).filter((x) => x.text.startsWith('이번 세트')).length + (note.textContent ? 1 : 0);
+  });
   // the card at the end: the run with its long outs; no day before to compare
   await page.click('#stopBtn');
   await page.waitForSelector('#runCard:not([hidden])', { timeout: 2000 }).catch(() => {});
@@ -1812,8 +1830,8 @@ async function runStrokeDoubles(browser) {
   if (shotsDir) await page.screenshot({ path: join(shotsDir, 'run-card-stroke.png') });
   await ctx.close();
   const cardOk = card.run.join() === '공,인,길게 아웃,평균 깊이' && card.today.join() === '공,인,길게 아웃' && card.compare.includes('비교하지 않습니다');
-  const uiOk = ui && camInfo.includes('복식') && covOk && cardOk;
-  console.log(`\n[스트로크: 복식 (화면)] 홈 화면 기본 ${h0.lines}, 단식↔복식 저장 ${h1.saved}→${h2.saved}, 파이프라인에 ${JSON.stringify(h2.lastMode)} · 카메라 안내에 앨리 ${h0.guide.includes('앨리') ? '있음' : '없음'}, 그림 ${h0.alleysDrawn ? '복식 코트' : '단식 코트'} · 모서리 화면 "${camInfo}" · 보기 범위 경고 "${judged.covMade.split('.')[0]}" · 끝낼 때 카드 ${card.run.join(',')}${uiOk ? '' : '  ✗'}`);
+  const uiOk = ui && camInfo.includes('복식') && covOk && cardOk && endedSets === 0;
+  console.log(`\n[스트로크: 복식 (화면)] 홈 화면 기본 ${h0.lines}, 단식↔복식 저장 ${h1.saved}→${h2.saved}, 파이프라인에 ${JSON.stringify(h2.lastMode)} · 카메라 안내에 앨리 ${h0.guide.includes('앨리') ? '있음' : '없음'}, 그림 ${h0.alleysDrawn ? '복식 코트' : '단식 코트'} · 모서리 화면 "${camInfo}" · 보기 범위 경고 "${judged.covMade.split('.')[0]}" · 영상이 끝난 뒤 세트 요약 ${endedSets}번 · 끝낼 때 카드 ${card.run.join(',')}${uiOk ? '' : '  ✗'}`);
   // (the engine's part)
   const callsOk = compareStrokes('스트로크: 복식 코트, 영상 파일 (1배속) [엔진의 복식이 필요]', events, spoken, doublesTruth());
   const engineOk = engineHome && callsOk && judged.stored.length === strokeTruth.strokes.length && judged.stored.every((l) => l === 'doubles')
