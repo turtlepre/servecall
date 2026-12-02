@@ -1,0 +1,254 @@
+// Practice history: what the calls came to, day by day, kept for good.
+//
+// The calls themselves are kept for two weeks only (app.js), too short to
+// see a trend. So every call is also counted into a small entry for its
+// calendar day (the phone's local time) and its practice - serve, or stroke
+// practice on the singles or on the doubles court - and those entries stay:
+// a few hundred bytes a day. Serves and then strokes on one day simply fill
+// two entries of that day.
+//
+// Stored (HISTORY_KEY) as { v: 1, days: { 'YYYY-MM-DD': { [entry key]: entry } } }.
+// The history screen draws the entries, the summary at the end of judging
+// compares the day with the one before, and the set summary and the
+// summary of a judging run are counted the same way (count).
+
+import { depthWords } from './stroke.js';
+
+export const HISTORY_KEY = 'servecall.history.v1';
+
+// Stroke practice is judged on the doubles court (the alleys count as in)
+// or on the singles court. Calls kept from before there was a choice were
+// judged on the singles court.
+export const LINES = Object.freeze(['doubles', 'singles']);
+export const COURT_NAMES = Object.freeze({ doubles: '복식', singles: '단식' });
+
+// The entry a call belongs to: 'serve', 'stroke.singles' or 'stroke.doubles'.
+export const entryKey = (mode, lines) => (mode === 'stroke' ? `stroke.${lines === 'doubles' ? 'doubles' : 'singles'}` : 'serve');
+// ... of a stored call (one from before there were modes is a serve)
+export const keyOf = (rec) => entryKey(rec && rec.mode === 'stroke' ? 'stroke' : 'serve', rec && rec.lines);
+export const modeOfKey = (key) => (String(key).startsWith('stroke') ? 'stroke' : 'serve');
+export const linesOfKey = (key) => (key === 'stroke.doubles' ? 'doubles' : key === 'stroke.singles' ? 'singles' : null);
+export const keyName = (key) => (modeOfKey(key) === 'stroke' ? `스트로크 · ${COURT_NAMES[linesOfKey(key)]}` : '서브');
+
+// ------------------------------------------------------------------ days --
+
+const pad = (n) => String(n).padStart(2, '0');
+// The calendar day of a time (ms since 1970), in local time, as 'YYYY-MM-DD'
+// (which sorts as the days do).
+export function dayKey(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+// Local midnight at the start of the day of `ms`.
+export const dayStart = (ms) => new Date(ms).setHours(0, 0, 0, 0);
+const dateOf = (day) => {
+  const [y, m, d] = String(day).split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+// `n` calendar days before `day` (a day key).
+export function daysBefore(day, n) {
+  const t = dateOf(day);
+  t.setDate(t.getDate() - n);
+  return dayKey(t.getTime());
+}
+const WEEKDAYS = '일월화수목금토';
+export const dayLabel = (day) => { const t = dateOf(day); return `${t.getMonth() + 1}월 ${t.getDate()}일 (${WEEKDAYS[t.getDay()]})`; };
+export const shortDay = (day) => { const t = dateOf(day); return `${t.getMonth() + 1}.${t.getDate()}`; };
+export const yearOf = (day) => Number(String(day).slice(0, 4));
+// For a table row: "12.2 (수)", with the year when it is not `thisYear`.
+export const rowDay = (day, thisYear) => `${yearOf(day) === thisYear ? '' : `${yearOf(day)}.`}${shortDay(day)} (${WEEKDAYS[dateOf(day).getDay()]})`;
+
+// --------------------------------------------------------------- entries --
+
+// Stroke depth bands, far to near, as the judging screen's histogram shows
+// them. Depth is binned as the voice says it (tenths of a metre).
+const tenths = (m) => Math.round((m ?? 0) * 10) / 10;
+export const STROKE_BANDS = Object.freeze([
+  { label: '길게 아웃', cls: 'out', test: (c) => !c.in && c.dir === 'long' },
+  { label: '0~1m', cls: 'in', test: (c) => c.in && !c.short && tenths(c.depth) < 1 },
+  { label: '1~2m', cls: 'in', test: (c) => c.in && !c.short && tenths(c.depth) >= 1 && tenths(c.depth) < 2 },
+  { label: '2~3m', cls: 'in', test: (c) => c.in && !c.short && tenths(c.depth) >= 2 && tenths(c.depth) < 3 },
+  { label: '3m~서비스라인', cls: 'in', test: (c) => c.in && !c.short && tenths(c.depth) >= 3 },
+  { label: '짧음', cls: 'in short', test: (c) => c.in && c.short },
+  { label: '옆으로 아웃', cls: 'out', test: (c) => !c.in && c.dir === 'wide' },
+].map((b) => Object.freeze(b)));
+
+// Ways out (the call's dir).
+const DIRS = ['long', 'wide', 'center', 'net'];
+
+// The counts of one day of one practice:
+//   n       balls judged (calls; "놓쳤어요" is unsure)
+//   in      of them in; near: in-balls called "라인 근처"
+//   long, wide, center (serve), net: outs that way
+//   unsure  "놓쳤어요"
+// stroke also:
+//   short   in-balls before the service line
+//   depthSum, depthN: depth of the in-balls (m), for their average (as the
+//           judging screen's 평균 깊이: every in-ball with a depth)
+//   hist    the judging screen's depth histogram (STROKE_BANDS)
+export function emptyEntry(mode) {
+  return mode === 'stroke'
+    ? { n: 0, in: 0, near: 0, short: 0, long: 0, wide: 0, net: 0, unsure: 0, depthSum: 0, depthN: 0, hist: STROKE_BANDS.map(() => 0) }
+    : { n: 0, in: 0, near: 0, long: 0, wide: 0, center: 0, net: 0, unsure: 0 };
+}
+
+const round3 = (x) => Math.round(x * 1000) / 1000;
+
+// Counts one stored call (app.js record: { in, dir, near, depth, short } or
+// { unsure: true }) into an entry; sign -1 takes it out again.
+export function count(e, rec, sign = 1) {
+  if (rec.unsure) { e.unsure += sign; return e; }
+  e.n += sign;
+  if (rec.in) {
+    e.in += sign;
+    if (rec.near) e.near += sign;
+  } else if (DIRS.includes(rec.dir) && rec.dir in e) e[rec.dir] += sign;
+  if (e.hist) {
+    if (rec.in && rec.short) e.short += sign;
+    if (rec.in && Number.isFinite(rec.depth)) {
+      e.depthSum = round3(e.depthSum + sign * rec.depth);
+      e.depthN += sign;
+    }
+    const b = STROKE_BANDS.findIndex((x) => x.test(rec));
+    if (b >= 0) e.hist[b] += sign;
+  }
+  return e;
+}
+
+// Several entries of one practice added up.
+export function sumEntries(entries, mode) {
+  const s = emptyEntry(mode);
+  for (const e of entries) {
+    for (const k of Object.keys(s)) {
+      if (k === 'hist') s.hist = s.hist.map((x, i) => x + ((e.hist && e.hist[i]) || 0));
+      else s[k] += Number(e[k]) || 0;
+    }
+  }
+  if (mode === 'stroke') s.depthSum = round3(s.depthSum);
+  return s;
+}
+
+export const balls = (e) => e.n + e.unsure;
+// Percent of the balls judged, or null when none was.
+export const share = (k, n) => (n > 0 ? (100 * k) / n : null);
+export const avgDepth = (e) => (e.depthN > 0 ? e.depthSum / e.depthN : null);
+// As shown: whole percent; changes in percentage points, worked out from
+// the whole percents shown, so that the change matches the figures beside it.
+export const pctText = (p) => (p === null ? '-' : `${Math.round(p)}%`);
+export function deltaPoints(now, before) {
+  if (now === null || before === null) return null;
+  return Math.round(now) - Math.round(before);
+}
+export const deltaText = (d) => `${d > 0 ? '+' : d < 0 ? '−' : '±'}${Math.abs(d)}%p`;
+export const depthText = (m) => (m === null ? '-' : `${(Math.round(m * 10) / 10).toFixed(1)}m`);
+
+// --------------------------------------------------------------- history --
+
+export const emptyHistory = () => ({ v: 1, days: {} });
+export const isHistory = (h) => !!h && h.v === 1 && !!h.days && typeof h.days === 'object' && !Array.isArray(h.days);
+const isEmpty = (e) => !(e.n > 0) && !(e.unsure > 0);
+
+// Counts a stored call into the history (sign -1 takes it out again; an
+// entry left with nothing in it goes, and so does a day left empty).
+export function countInto(h, rec, sign = 1) {
+  if (!rec || !Number.isFinite(rec.at)) return;
+  const day = dayKey(rec.at), key = keyOf(rec);
+  const d = h.days[day] || (h.days[day] = {});
+  const e = d[key] || (d[key] = emptyEntry(modeOfKey(key)));
+  count(e, rec, sign);
+  if (isEmpty(e)) {
+    delete d[key];
+    if (!Object.keys(d).length) delete h.days[day];
+  }
+}
+
+// The history as the stored calls give it, for the first start of a version
+// that keeps one. Calls taken off the day's stats with [기록 지우기] (since:
+// the time of the last clearing, per entry key) are left out, as they are
+// taken out of the history now; only the last clearing is known, so only
+// calls of its day before it.
+export function buildHistory(calls, since = {}) {
+  const h = emptyHistory();
+  for (const c of calls || []) {
+    if (!c || typeof c !== 'object' || !Number.isFinite(c.at)) continue;
+    const s = Number(since[keyOf(c)]) || 0;
+    if (c.at < s && dayKey(c.at) === dayKey(s)) continue;
+    countInto(h, c);
+  }
+  return h;
+}
+
+// The days with balls under `key`, oldest first, from day `from` on (and
+// up to day `to`): [{ day, e }].
+export function daysOf(h, key, from = '', to = '9999-99-99') {
+  return Object.keys(h.days).sort()
+    .filter((d) => d >= from && d <= to && h.days[d][key] && !isEmpty(h.days[d][key]))
+    .map((day) => ({ day, e: h.days[day][key] }));
+}
+
+// The last day before `day` on which balls were judged under `key`.
+export function dayBefore(h, key, day) {
+  const list = daysOf(h, key, '', daysBefore(day, 1)).filter((x) => x.e.n > 0);
+  return list.length ? list[list.length - 1] : null;
+}
+
+// --------------------------------------------------------------- summary --
+
+const DIR_SAY = { long: '길게', wide: '옆으로', center: '센터 쪽', net: '네트 앞' };
+
+// The set summary: one short sentence, spoken between sets and shown.
+//   serve:  "이번 세트 서브 32개, 인 22개, 길게 6개, 옆으로 3개" (the ways
+//           out that came up, at most two, the most first)
+//   stroke: "이번 세트 40개, 인 29개, 길게 아웃 6개, 평균 1미터 80 안쪽"
+//           (depth in the words of the calls)
+// The count is of every ball seen, "놓쳤어요" included.
+export function setSentence(mode, e) {
+  if (mode === 'stroke') {
+    const parts = [`이번 세트 ${balls(e)}개`, `인 ${e.in}개`];
+    if (e.long > 0) parts.push(`길게 아웃 ${e.long}개`);
+    const d = avgDepth(e);
+    if (d !== null) parts.push(`평균 ${depthWords(d)} 안쪽`);
+    return parts.join(', ');
+  }
+  const outs = DIRS.map((d) => [d, e[d] || 0]).filter(([, k]) => k > 0)
+    .sort((a, b) => b[1] - a[1]).slice(0, 2); // (a stable sort: ties keep long, wide, centre)
+  return [`이번 세트 서브 ${balls(e)}개`, `인 ${e.in}개`, ...outs.map(([d, k]) => `${DIR_SAY[d]} ${k}개`)].join(', ');
+}
+
+// How the outs of an entry went, for the screen: "길게 6 · 옆으로 3".
+export function outsText(e) {
+  return DIRS.filter((d) => d in e && e[d] > 0).map((d) => `${DIR_SAY[d]} ${e[d]}`).join(' · ');
+}
+
+// ------------------------------------------------------------------- CSV --
+
+const CSV_HEAD = ['날짜', '연습', '코트', '공', '인', '인 %', '라인 근처', '길게 아웃', '옆으로 아웃', '센터 쪽 아웃', '네트 앞 아웃',
+  '짧음', '놓쳤어요', '길게 아웃 %', '평균 깊이(m)', '깊이 0~1m', '깊이 1~2m', '깊이 2~3m', '깊이 3m~서비스라인'];
+const KEY_ORDER = ['serve', 'stroke.doubles', 'stroke.singles'];
+const cell = (x) => {
+  const s = x === null || x === undefined ? '' : String(x);
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+const fixed1 = (p) => (p === null ? '' : (Math.round(p * 10) / 10).toFixed(1));
+
+// Every day entry as CSV, a row per day and practice, oldest first. With a
+// byte-order mark and CRLF line ends, so that spreadsheet programs read the
+// Korean headers as they are.
+export function historyCSV(h) {
+  const rows = [CSV_HEAD];
+  for (const day of Object.keys(h.days).sort()) {
+    const d = h.days[day];
+    const keys = Object.keys(d).sort((a, b) => (KEY_ORDER.indexOf(a) + 1 || 9) - (KEY_ORDER.indexOf(b) + 1 || 9));
+    for (const key of keys) {
+      const e = d[key], stroke = modeOfKey(key) === 'stroke';
+      if (isEmpty(e)) continue;
+      rows.push([
+        day, stroke ? '스트로크' : '서브', stroke ? COURT_NAMES[linesOfKey(key)] : '', e.n, e.in, fixed1(share(e.in, e.n)), e.near, e.long, e.wide,
+        stroke ? '' : e.center, e.net, stroke ? e.short : '', e.unsure, fixed1(share(e.long, e.n)),
+        stroke ? (avgDepth(e) === null ? '' : avgDepth(e).toFixed(2)) : '',
+        ...(stroke ? e.hist.slice(1, 5) : ['', '', '', '']),
+      ]);
+    }
+  }
+  return `﻿${rows.map((r) => r.map(cell).join(',')).join('\r\n')}\r\n`;
+}
