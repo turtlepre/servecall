@@ -8,11 +8,12 @@
 // ball at its first bounce, "놓쳤어요" instead of silence, nothing for a net
 // ball, a ball-machine feed, a ball on the next court or one rolling back from
 // the fence, at a practice pace where the next ball is already in flight when
-// the last one is reported. (How well the ball is found in a picture is for
-// stroke-accuracy.js.)
+// the last one is reported; then the same on the doubles lines, with the
+// alleys in and the next court's wide balls landing between the courts.
+// (How well the ball is found in a picture is for stroke-accuracy.js.)
 
 import { Pipeline } from '../src/pipeline.js';
-import { MODES } from '../src/modes.js';
+import { getMode } from '../src/modes.js';
 import { rng, ballAt, cutAtNet, strokeTruth, aimStroke, NET_Y, BALL_R } from './sim.js';
 import { CONFIGS, makeStrokes, strokeCamera, strokeTaps, machineRally, nextCourtBall, looseBall, intoNet } from './stroke-accuracy.js';
 
@@ -69,9 +70,10 @@ export function scene({ cfg = 'FENCE30', fps = 30, sigma = 0.5, pmiss = 0, drop 
 // Where a ball's first bounce over the net is, in scene time, and whether it
 // is in the frame (the camera may be mirrored).
 // (In view: in the frame, and inside the region the app judges, not a wild
-// ball 2 m beyond the doubles line or one hitting the back fence.)
-function landing(b, cam, mirror) {
-  const c = b.traj.contact, PL = MODES.stroke.plausible;
+// ball 2 m beyond the doubles line or one hitting the back fence; on the
+// doubles lines, not one 2 m beyond them.)
+function landing(b, cam, mirror, lines = 'singles') {
+  const c = b.traj.contact, PL = getMode('stroke', { lines }).plausible;
   const q = cam.project([mirror ? -c.X : c.X, c.Y, BALL_R]);
   const inView = !!q && q[0] >= 4 && q[0] <= W - 4 && q[1] >= 4 && q[1] <= H - 4 && c.X >= PL.uMin && c.X <= PL.uMax && c.Y - NET_Y <= PL.vMax;
   return { t: b.t0 + c.t, u: c.X, v: c.Y - NET_Y, inView };
@@ -80,12 +82,14 @@ function landing(b, cam, mirror) {
 // What was announced for each ball. Calls are matched to the stroke whose
 // first bounce they name (within 0.12 s and 0.5 m); every other call is false.
 // A "놓쳤어요" belongs to the uncalled stroke whose flight it falls in.
-export function tally(balls, ev, { cfg = 'FENCE30', mirror = false } = {}) {
+// lines: the lines the balls are judged on ('doubles': in/out on the doubles
+// court, and in view as far out as that profile judges).
+export function tally(balls, ev, { cfg = 'FENCE30', mirror = false, lines = 'singles' } = {}) {
   const cam = strokeCamera(CONFIGS[cfg]);
-  const strokes = balls.filter((b) => b.role === 'stroke').map((b) => ({ b, land: landing(b, cam, mirror), calls: [], unsure: [] }));
+  const strokes = balls.filter((b) => b.role === 'stroke').map((b) => ({ b, land: landing(b, cam, mirror, lines), calls: [], unsure: [] }));
   const o = {
     n: strokes.length, view: 0, ok: 0, unsure: 0, silent: 0, falseCalls: 0, many: 0, both: 0, stray: 0, far: 0,
-    wrongClear: 0, outView: 0, outViewCalled: 0, whyFalse: [], whyStray: [], err: [], lateUnsure: 0,
+    wrongClear: 0, outView: 0, outViewCalled: 0, whyFalse: [], whyStray: [], err: [], lateUnsure: 0, wrongLines: 0,
   };
   for (const e of ev.filter((x) => x.type === 'bounce')) {
     let best = null;
@@ -131,8 +135,9 @@ export function tally(balls, ev, { cfg = 'FENCE30', mirror = false } = {}) {
       o.ok++;
       const c = calls[0];
       o.err.push(Math.hypot(c.court.u - land.u, c.court.v - land.v));
-      const truth = strokeTruth(s.b.traj.contact);
+      const truth = strokeTruth(s.b.traj.contact, lines);
       if (Math.abs(truth.gap) > 0.15 && c.call.in !== truth.in) o.wrongClear++;
+      if (c.lines !== lines) o.wrongLines++;
     } else if (unsure.length) {
       o.unsure++;
       o.lateUnsure = Math.max(o.lateUnsure, unsure[0].at - land.t);
@@ -374,6 +379,82 @@ function main() {
       // (at 30 fps two frames in a row missing at the bounce leave it too
       // loosely pinned to call: about one ball in six)
       check(`${pmiss ? `${pmiss * 100} % of detections missing` : `${sigma} px noise`}, ${cfg} ${fps} fps`, o.falseCalls === 0 && o.wrongClear === 0 && o.silent <= Math.max(1, 0.02 * o.view) && o.ok >= (pmiss && fps === 30 ? 0.8 : 0.9) * o.view, show(o) + detail(o));
+    }
+  }
+
+  // ===== The doubles lines (lines 'doubles': the alleys are in) =====
+  // The doubles mix (stroke-accuracy.js DOUBLES_KINDS: aimed over the doubles
+  // court, wide balls in the alleys or up to 1.9 m beyond the doubles
+  // sidelines), judged on the doubles court, and the balls that must still
+  // never be called on that wider lane: the next court's, a ball machine's
+  // feeds, balls rolling about. The next court's doubles line is 3.66 m from
+  // ours (14.63 m between the centres), or 3 or 4 m; played as singles or as
+  // doubles, whose wide balls then land between the courts, where ours are
+  // judged too (pipeline.js _struckBeside tells them apart).
+  {
+    const lines = 'doubles';
+    const runD = (balls, { cfg, fps, ...more }) => tally(balls, scene({ cfg, fps, balls, tEnd: lastT(balls), settings: { lines }, ...more }), { cfg, lines });
+    const dmix = makeStrokes(quick ? 60 : 240, 101, { tMax: 4.5, lines });
+    for (const [cfg, fps] of quick ? [['FENCE30', 30]] : [['FENCE30', 30], ['FENCE30', 60], ['FENCE25', 30], ['FENCE25', 60]]) {
+      for (const gap of quick ? [3] : [2, 3]) {
+        const o = runD(spaced(dmix, gap), { cfg, fps });
+        check(`doubles: ball mix, ${cfg} ${fps} fps, one every ${gap} s`, pass(o, gap, cfg) && o.wrongLines === 0, show(o) + detail(o));
+      }
+    }
+    const dscenes = quick ? [['FENCE30', 30]] : scenes;
+    for (const [centre, nl] of quick ? [[13.97, 'doubles']] : [[14.63, 'singles'], [14.63, 'doubles'], [13.97, 'singles'], [13.97, 'doubles'], [14.97, 'doubles']]) {
+      const r = rng(505), next = [];
+      for (let guard = 0; next.length < (quick ? 30 : 120) && guard < 5000; guard++) {
+        const b = nextCourtBall(r, { centre, lines: nl });
+        if (b) next.push(b);
+      }
+      const ours = makeStrokes(next.length, 506, { tMax: 4.5, lines });
+      const where = `the next court ${(centre - 2 * 5.485).toFixed(2)} m away, played as ${nl}`;
+      for (const [cfg, fps] of dscenes) {
+        const alone = runD(spaced(next, 2), { cfg, fps });
+        check(`doubles: balls on ${where} only, ${cfg} ${fps} fps`, alone.falseCalls === 0 && alone.stray <= Math.max(1, 0.02 * next.length), `calls ${alone.falseCalls}, "놓쳤어요" ${alone.stray} of ${next.length}` + detail(alone));
+        // Silent balls of ours: at most one in a hundred, or no more than the
+        // same balls leave silent on the singles lines. (A ball landing at
+        // the frame's edge, or one whose track had followed a ball of the
+        // next court and then took ours up, which is then that court's: with
+        // the court 4 m away, from FENCE25 at 60 fps, one of each, on either
+        // lines and with the pipeline from before the doubles lines.)
+        const mixed = [...spaced(ours, 3), ...spaced(next, 3, 1.7)];
+        const both = runD(mixed, { cfg, fps });
+        let fewSilent = both.silent <= Math.max(1, 0.01 * both.view), asSingles = '';
+        if (!fewSilent) {
+          const s = runBalls(mixed, { cfg, fps });
+          fewSilent = both.silent <= s.silent;
+          asSingles = `, on the singles lines silent ${s.silent}`;
+        }
+        check(`doubles: balls on ${where} between ours, ${cfg} ${fps} fps`, both.falseCalls === 0 && both.wrongClear === 0 && both.stray <= Math.max(1, 0.02 * next.length) && fewSilent && both.ok >= 0.95 * both.view,
+          show(both) + asSingles + detail(both));
+      }
+    }
+    {
+      const r = rng(404), rallies = [];
+      for (let guard = 0; rallies.length < (quick ? 24 : 96) && guard < 5000; guard++) {
+        const m = machineRally(r, { corner: rallies.length % 2 === 1, lines });
+        if (m) rallies.push(m);
+      }
+      const balls = [];
+      rallies.forEach(([f, st], i) => {
+        balls.push({ ...f, t0: 0.5 + i * 3 });
+        balls.push({ ...st, t0: 0.5 + i * 3 + st.dt });
+      });
+      for (const [cfg, fps] of dscenes) {
+        const o = runD(balls, { cfg, fps });
+        check(`doubles: ball machine feeds, ${cfg} ${fps} fps, a feed every 3 s`, o.falseCalls === 0 && o.wrongClear === 0 && o.both === 0 && o.stray <= 1 && o.silent <= Math.max(1, 0.01 * o.view) && o.ok >= 0.95 * o.view, show(o) + detail(o));
+      }
+    }
+    {
+      const r = rng(606), loose = [];
+      while (loose.length < (quick ? 40 : 160)) loose.push(looseBall(r));
+      const ours = makeStrokes(loose.length / 2, 607, { tMax: 4.5, lines });
+      for (const [cfg, fps] of dscenes) {
+        const o = runD([...spaced(ours, 3), ...spaced(loose, 1.5, 0.9)], { cfg, fps });
+        check(`doubles: loose balls rolling about, ${cfg} ${fps} fps`, o.falseCalls === 0 && o.wrongClear === 0 && o.stray <= 1 && o.silent <= Math.max(1, 0.01 * o.view) && o.ok >= 0.95 * o.view, show(o) + detail(o));
+      }
     }
   }
 

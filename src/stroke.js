@@ -2,16 +2,18 @@
 //
 // The player hits from their own baseline (self-feed or a ball machine). Every
 // ball that comes over the net is judged at its first bounce against the far
-// singles court, and the voice says how deep it landed (distance inside the
-// far baseline) or how far out it was.
+// singles court (or, with the doubles lines chosen, the far doubles court),
+// and the voice says how deep it landed (distance inside the far baseline) or
+// how far out it was.
 //
 // Stroke coordinates (metres): u across the court, positive to the hitter's
 // RIGHT as they face the net; v along the court from the net (0) to the far
 // baseline. A ball touching a line is in, so the judged zone runs to the outer
-// edges of the singles sidelines (u = +-4.115) and of the baseline
-// (v = 11.885). v means what it means for the serve box (metres past the net,
-// growing away from the hitter), so the first-bounce proof, the past-the-net
-// test and the flight model work unchanged.
+// edges of the singles sidelines (u = +-4.115; doubles: of the doubles
+// sidelines, u = +-5.485) and of the baseline (v = 11.885). v means what it
+// means for the serve box (metres past the net, growing away from the
+// hitter), so the first-bounce proof, the past-the-net test and the flight
+// model work unchanged.
 
 import { distanceWords, rectSignedDistance, CONTACT_RADIUS } from './court.js';
 
@@ -33,6 +35,26 @@ export const STROKE_ZONE = Object.freeze({ uMin: -SINGLES_HALF, uMax: SINGLES_HA
 // What the camera has to see: from 1.4 m before the service line to 3 m past
 // the baseline, and a metre beyond each sideline (where outs land).
 export const STROKE_VIEW_ZONE = Object.freeze({ uMin: -5.1, uMax: 5.1, vMin: 5.0, vMax: 14.885 });
+
+// Which lines the far court is judged on (modes.js getMode('stroke', { lines })).
+// Doubles moves only the side boundary, out to the doubles sidelines: the
+// alleys are in. Length, depth, short, the words and the tapped corners (on
+// the singles lines) stay as they are.
+export const STROKE_LINES = Object.freeze(['singles', 'doubles']);
+export const STROKE_DOUBLES_ZONE = Object.freeze({ uMin: -DOUBLES_HALF, uMax: DOUBLES_HALF, vMin: 0, vMax: BASELINE });
+// The alleys and, as for singles, a metre beyond the sidelines (here the
+// doubles sidelines). Measured with the coverage check (pipeline.js
+// viewCoverage) from the recommended back-fence corner, 1.6-3 m high, 66
+// degree lens: aimed as for singles, 98.2-98.5 % of this zone is in the
+// frame, so it passes, but the near doubles sideline is seen only 0.25-0.4 m
+// beyond, and of the aims within 2 degrees of it 60 % pass; turned about 4
+// degrees towards the near side (at the far half's point 2 m from the
+// centre line, 0.7 m behind the service line, instead of 3.5 m) it shows
+// 1.0-1.3 m beyond the near doubles sideline and 99.9-100 % of the zone, and
+// every aim within 2 degrees passes. A 1.5 m margin fails the singles aim at
+// every height, 2 m nearly every aim; a 60 degree lens fails 1 m with nearly
+// every aim (3 of 3,849).
+export const STROKE_DOUBLES_VIEW_ZONE = Object.freeze({ uMin: -6.5, uMax: 6.5, vMin: 5.0, vMax: 14.885 });
 
 // Tap order, written for a camera on the hitter's right (+u); "near" and
 // "far" are as seen from the camera. resolveStrokeCorners mirrors every u
@@ -65,12 +87,18 @@ export const STROKE_GUIDE_LINES = Object.freeze([
 
 // Short dashes 1, 2 and 3 m past the baseline (at both sideline extensions
 // and the centre), so the player can see whether long balls stay in frame.
-export const STROKE_DEPTH_MARKS = Object.freeze([1, 2, 3].flatMap((d) => [-SINGLES_HALF, 0, SINGLES_HALF].map((u) => Object.freeze([
+// (Doubles: at the doubles sidelines' extensions, where the long balls of the
+// alleys land.)
+const depthMarks = (half) => Object.freeze([1, 2, 3].flatMap((d) => [-half, 0, half].map((u) => Object.freeze([
   Object.freeze([u - 0.25, BASELINE + d]), Object.freeze([u + 0.25, BASELINE + d]),
 ]))));
+export const STROKE_DEPTH_MARKS = depthMarks(SINGLES_HALF);
+export const STROKE_DOUBLES_DEPTH_MARKS = depthMarks(DOUBLES_HALF);
 
 // Judges a contact mark, given as discs { u, v, a } (centre and radius, m),
-// against the far singles court. The ball is in when any disc touches it.
+// against the far court: the singles court, or the zone given (doubles:
+// STROKE_DOUBLES_ZONE, whose sidelines alone differ). The ball is in when any
+// disc touches it.
 // Returns { in, dir, gap, near, u, v, depth, short, side }:
 //   gap:   metres between the mark and the court (> 0 = out by that much;
 //          for an in-ball, minus the distance of its innermost point from
@@ -86,8 +114,8 @@ export const STROKE_DEPTH_MARKS = Object.freeze([1, 2, 3].flatMap((d) => [-SINGL
 //          for every other call the half of the court the reference point is
 //          on (null on the centre line itself)
 //   u, v:  the reference point passed in (where the call is drawn)
-export function judgeStroke(mark, ref = mark[mark.length >> 1], nearBand = STROKE_NEAR_BAND) {
-  const Z = STROKE_ZONE;
+export function judgeStroke(mark, ref = mark[mark.length >> 1], nearBand = STROKE_NEAR_BAND, zone = STROKE_ZONE) {
+  const Z = zone;
   let gap = Infinity, at = mark[0], reach = -Infinity;
   for (const m of mark) {
     const g = rectSignedDistance(m.u, m.v, Z) - m.a;
@@ -115,9 +143,9 @@ export function judgeStroke(mark, ref = mark[mark.length >> 1], nearBand = STROK
   };
 }
 
-// Judges a single landing point.
-export function judgeStrokePoint(u, v) {
-  return judgeStroke([{ u, v, a: CONTACT_RADIUS }]);
+// Judges a single landing point (zone: as for judgeStroke).
+export function judgeStrokePoint(u, v, zone = STROKE_ZONE) {
+  return judgeStroke([{ u, v, a: CONTACT_RADIUS }], undefined, STROKE_NEAR_BAND, zone);
 }
 
 // How deep inside the baseline a ball landed, as spoken: tens of centimetres

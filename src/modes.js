@@ -7,7 +7,9 @@
 //   names the edge from corner i to corner i + 1), guideLines and depthMarks
 //   (dashed overlay segments in mode coordinates), zone (judged rectangle),
 //   viewZone (what the camera should see), nearBand, judge(mark, ref) -> call,
-//   phrase(call), label(call), resolveCorners(points) -> { uv, side }.
+//   phrase(call), label(call), resolveCorners(points) -> { uv, side },
+//   lines (stroke only: 'singles' | 'doubles', the lines the far court is
+//   judged on; see getMode).
 // Engine-only fields (the screens must not depend on them): roi, plausible,
 // unsure, tracker, detector, bounce, cover, checkCamera, flags.
 //
@@ -20,7 +22,7 @@ import { NOMINAL_SERVE } from './bounce.js';
 import {
   STROKE_CORNERS, STROKE_EDGE_NAMES, STROKE_GUIDE_LINES, STROKE_DEPTH_MARKS, STROKE_ZONE, STROKE_VIEW_ZONE,
   STROKE_NEAR_BAND, SERVICE_LINE, BASELINE, judgeStroke, phraseStroke, labelStroke, resolveStrokeCorners,
-  strokeCameraProblem,
+  strokeCameraProblem, STROKE_LINES, STROKE_DOUBLES_ZONE, STROKE_DOUBLES_VIEW_ZONE, STROKE_DOUBLES_DEPTH_MARKS,
 } from './stroke.js';
 
 function deepFreeze(o) {
@@ -91,9 +93,16 @@ const serve = {
   flags: {},
 };
 
+// A stroke profile judges against its own zone with its own near band (a
+// tuning variant's too); called on its own, against the zone it was made for.
+const strokeJudge = (zone) => function judge(mark, ref) {
+  return judgeStroke(mark, ref, this ? this.nearBand : STROKE_NEAR_BAND, this ? this.zone : zone);
+};
+
 const stroke = {
   key: 'stroke',
   name: '스트로크',
+  lines: 'singles',
   corners: STROKE_CORNERS,
   edgeNames: STROKE_EDGE_NAMES,
   guideLines: STROKE_GUIDE_LINES,
@@ -101,7 +110,7 @@ const stroke = {
   zone: STROKE_ZONE,
   viewZone: STROKE_VIEW_ZONE,
   nearBand: STROKE_NEAR_BAND,
-  judge(mark, ref) { return judgeStroke(mark, ref, this ? this.nearBand : STROKE_NEAR_BAND); },
+  judge: strokeJudge(STROKE_ZONE),
   phrase: phraseStroke,
   label: labelStroke,
   resolveCorners: resolveStrokeCorners,
@@ -174,8 +183,34 @@ const stroke = {
   flags: { perBall: true, arcSpin: true, sizeInFrame: true, sizePast: true },
 };
 
+// Stroke practice judged on the doubles lines: the same practice, the same
+// corners, timers and rules; the far court is 2.74 m wider (the alleys are
+// in), so the side boundary, what the camera must see and where balls of
+// this court can land move out with it.
+const strokeDoubles = {
+  ...stroke,
+  lines: 'doubles',
+  depthMarks: STROKE_DOUBLES_DEPTH_MARKS,
+  zone: STROKE_DOUBLES_ZONE,
+  viewZone: STROKE_DOUBLES_VIEW_ZONE,
+  judge: strokeJudge(STROKE_DOUBLES_ZONE),
+  // Wide outs land up to about 2 m beyond the doubles sidelines and are
+  // judged there, as singles ones are up to 2.4 m beyond the singles
+  // sidelines; a bounce further out is no ball of this court (pipeline.js:
+  // up to a metre further, announced as not judged; beyond that, the court
+  // next door, whose doubles line is 3-4 m from ours).
+  roi: { ...stroke.roi, uMin: -7.5, uMax: 7.5 },
+  plausible: { ...stroke.plausible, uMin: -7.5, uMax: 7.5 },
+  // fromBeside: the next court's wide balls land there too, beyond the
+  // doubles sidelines, and are told apart by where they were struck
+  // (pipeline.js _struckBeside).
+  flags: { ...stroke.flags, fromBeside: true },
+};
+
 export const MODE_KEYS = Object.freeze(['serve', 'stroke']);
 export const MODES = Object.freeze({ serve: deepFreeze(serve), stroke: deepFreeze(stroke) });
+// The stroke profile for each choice of lines (MODES.stroke is singles).
+const STROKE_BY_LINES = Object.freeze({ singles: MODES.stroke, doubles: deepFreeze(strokeDoubles) });
 
 // Throws unless `value` has exactly the shape of `like`: the same keys at
 // every level, arrays of the same length, numbers that are finite, and
@@ -199,19 +234,37 @@ function checkShape(like, value, path) {
 // A copy of plain objects and arrays (functions are kept as they are).
 const copy = (o) => (Array.isArray(o) ? o.map(copy) : o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, copy(v)])) : o);
 
+const linesError = (lines) => new TypeError(`stroke lines must be one of ${STROKE_LINES.join(', ')}, not ${lines}`);
+
 // The profile for a mode key ('serve' | 'stroke'); any other key is serve.
+// opts.lines (stroke): 'singles' (the default, also for null) or 'doubles',
+// the lines the far court is judged on; serve ignores it (the box is the same
+// in doubles). Any other value is a programming error (TypeError), and so is
+// opts that is not an object (getMode('stroke', 'doubles') would otherwise
+// judge on the singles lines without a word).
 // A profile object is accepted too: a built-in one as it is, or a variant
-// of one for tuning in simulation (e.g. { ...MODES.stroke, nearBand: 0.15 }),
-// which must have every field of the built-in profile of its key and
+// of one for tuning in simulation (e.g. { ...MODES.stroke, nearBand: 0.15 },
+// or { ...getMode('stroke', { lines: 'doubles' }), nearBand: 0.15 }), which
+// must have every field of the built-in profile of its key and lines and
 // nothing else (checkShape); it is used as a frozen copy. Any other object
 // throws, so that a variant with a missing or misspelt field never runs on
-// the built-in values unnoticed.
-export function getMode(key) {
+// the built-in values unnoticed. A profile object says which lines it judges
+// on: opts.lines, if given with it, must say the same.
+export function getMode(key, opts = {}) {
+  if (opts != null && typeof opts !== 'object') throw new TypeError(`mode options must be an object such as { lines: 'doubles' }, not ${opts}`);
+  const lines = opts ? opts.lines : undefined;
   if (key && typeof key === 'object') {
-    if (key === MODES.serve || key === MODES.stroke) return key;
     if (!MODE_KEYS.includes(key.key)) throw new TypeError(`mode profile key must be one of ${MODE_KEYS.join(', ')}`);
-    checkShape(MODES[key.key], key, key.key);
+    if (key.key === 'stroke') {
+      if (!STROKE_LINES.includes(key.lines)) throw linesError(key.lines);
+      if (lines != null && lines !== key.lines) throw new TypeError(`a ${key.lines} stroke profile was given with lines ${lines}`);
+    }
+    if (key === MODES.serve || key === STROKE_BY_LINES.singles || key === STROKE_BY_LINES.doubles) return key;
+    checkShape(key.key === 'stroke' ? STROKE_BY_LINES[key.lines] : MODES.serve, key, key.key);
     return deepFreeze(copy(key));
   }
-  return MODE_KEYS.includes(key) ? MODES[key] : MODES.serve;
+  if (key !== 'stroke') return MODE_KEYS.includes(key) ? MODES[key] : MODES.serve;
+  if (lines == null) return MODES.stroke;
+  if (!STROKE_LINES.includes(lines)) throw linesError(lines);
+  return STROKE_BY_LINES[lines];
 }

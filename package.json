@@ -5,8 +5,8 @@
   "type": "module",
   "description": "Serve in/out caller for solo tennis practice (browser, phone camera)",
   "scripts": {
-    "test": "node test/unit.js && node test/events.js && node test/snap-check.js && node test/scenarios.js && node test/accuracy.js --quick && node test/stroke-unit.js && node test/stroke-snap-check.js --quick && node test/stroke-events.js --quick && node test/stroke-accuracy.js --quick",
-    "test:stroke": "node test/stroke-unit.js && node test/stroke-snap-check.js && node test/stroke-events.js && node test/stroke-accuracy.js --check",
+    "test": "node test/unit.js && node test/events.js && node test/snap-check.js && node test/scenarios.js && node test/accuracy.js --quick && node test/stroke-unit.js && node test/stroke-snap-check.js --quick && node test/stroke-events.js --quick && node test/stroke-accuracy.js --quick && node test/stroke-accuracy.js --quick --lines doubles",
+    "test:stroke": "node test/stroke-unit.js && node test/stroke-snap-check.js && node test/stroke-events.js && node test/stroke-accuracy.js --check && node test/stroke-accuracy.js --check --lines doubles",
     "accuracy:stroke": "node test/stroke-accuracy.js",
     "accuracy": "node test/accuracy.js",
     "video": "node test/make-video.js",

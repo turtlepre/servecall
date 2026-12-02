@@ -1,12 +1,15 @@
 // Stroke mode accuracy: simulated groundstrokes rendered for several camera
 // spots and frame rates, found by the real detector, and judged on the far
-// singles court. Reports how many balls were judged, announced as not judged
-// ("놓쳤어요") or passed in silence, false calls, in/out correctness, and the
-// landing-point and depth errors.
+// singles court (--lines doubles: the far doubles court). Reports how many
+// balls were judged, announced as not judged ("놓쳤어요") or passed in
+// silence, false calls, in/out correctness, and the landing-point and depth
+// errors.
 //
 //   node test/stroke-accuracy.js                 all spots, 30 and 60 fps
 //   node test/stroke-accuracy.js --quick         a short check (used by npm test)
 //   node test/stroke-accuracy.js --only FENCE30 --fps 60 --n 200 --click 1.5 --snap --jitter 1 --drop 0.05
+//   node test/stroke-accuracy.js --lines doubles --only FENCE30,FENCE25   judged on the doubles lines,
+//                                                with the doubles mix (DOUBLES_KINDS: alleys and beyond)
 //
 // Corners are tapped in the stroke order with a finger's error (--click px
 // per axis) and, with --snap, corrected by snapBackCourt as the app does.
@@ -14,7 +17,7 @@
 // (a ball every 3.5-5 s); the next ball comes after a pause.
 
 import { Pipeline } from '../src/pipeline.js';
-import { MODES } from '../src/modes.js';
+import { getMode } from '../src/modes.js';
 import { STROKE_CORNERS, resolveStrokeCorners } from '../src/stroke.js';
 import { snapBackCourt } from '../src/snap.js';
 import {
@@ -48,6 +51,13 @@ export const CONFIGS = {
   // near the net are then out of the picture until they land; nearer the
   // net fewer are, but taps are refused more often.)
   NETSIDE3M: { name: '옆 펜스, 네트 지나 3m, 높이 3.0m', pos: [9.0, 14.885, 3.0], target: [0.91, 20.76, 0.13], end: 'net' },
+  // the back-fence corner turned about 4 degrees towards the near side, for
+  // the doubles lines (aimed at the far half's point 2 m from the centre
+  // line, 0.7 m behind the service line, instead of 3.5 m): the near alley
+  // and a metre beyond it are in the picture (stroke-unit.js). Only run when
+  // named (--only).
+  FENCE30D: { name: '뒤 펜스 코너, 높이 3.0m, 복식 방향', pos: [9.0, 29.8, 3.0], target: [-2.0, 19, -1], named: true },
+  FENCE25D: { name: '뒤 펜스 코너, 높이 2.5m, 복식 방향', pos: [9.0, 29.8, 2.5], target: [-2.0, 19, -1], named: true },
 };
 
 const SINGLES = 4.115, BASE = 11.885;
@@ -75,12 +85,35 @@ export const KINDS = {
 // A practice mix.
 export const MIX = { drive: 24, topspin: 18, slice: 9, short: 8, long: 10, wide: 10, line: 12, lob: 6, mishit: 3 };
 
+// The same kinds for practice on the doubles lines (lines 'doubles'): aimed
+// over the doubles court, alleys included; wide balls land in the alleys
+// (in) or up to 1.9 m beyond the doubles sidelines (out), where wide doubles
+// outs land, and line balls by the doubles sidelines.
+const DOUBLES = 5.485;
+export const DOUBLES_KINDS = {
+  drive: (r) => ({ speed: r.range(25, 36), spin: r.range(0, 10), u: r.range(-5.3, 5.3), v: r.range(7, 11.7), maxNetZ: 3.0 }),
+  topspin: (r) => ({ speed: r.range(20, 30), spin: r.range(15, 35), u: r.range(-5.3, 5.3), v: r.range(6.5, 11.6) }),
+  slice: (r) => ({ speed: r.range(19, 28), spin: -r.range(3, 10), u: r.range(-5.3, 5.3), v: r.range(6, 11.5), maxNetZ: 3.2 }),
+  short: (r) => ({ speed: r.range(16, 24), spin: r.range(5, 30), u: r.range(-5.3, 5.3), v: r.range(2.0, 6.3) }),
+  long: (r) => ({ speed: r.range(24, 36), spin: r.range(0, 15), u: r.range(-5.8, 5.8), v: r.range(11.95, 14.9) }),
+  wide: (r) => ({ speed: r.range(20, 32), spin: r.range(0, 25), u: (r() < 0.5 ? -1 : 1) * r.range(4.17, 7.4), v: r.range(4.5, 11.8) }),
+  line: (r) => {
+    const k = r(), sp = r.range(20, 34), spin = r.range(0, 30);
+    if (k < 0.45) return { speed: sp, spin, u: r.range(-5.2, 5.2), v: BASE + r.range(-0.35, 0.35) };
+    if (k < 0.85) return { speed: sp, spin, u: (r() < 0.5 ? -1 : 1) * (DOUBLES + r.range(-0.35, 0.35)), v: r.range(5, 11.5) };
+    return { speed: sp, spin, u: (r() < 0.5 ? -1 : 1) * (DOUBLES + r.range(-0.3, 0.3)), v: BASE + r.range(-0.3, 0.3) };
+  },
+  lob: (r) => ({ elevation: r.range(28, 48), spin: r.range(0, 12), u: r.range(-5.0, 5.0), v: r.range(7, 12.8) }),
+  mishit: null,
+};
+
 // One stroke of the given kind from the hitter's baseline (racket contact
 // 0.6-1.15 m high), flown on through later bounces, the fences and rolling
 // (sim.js flyStroke). Returns null when that ball cannot be made (it would
 // not clear the net, or nothing lands on the far side). start: the racket
-// contact (world), else drawn at random.
-export function makeStroke(kind, r, { tauC = [0.0035, 0.0055], tMax = 4.5, start = null } = {}) {
+// contact (world), else drawn at random. lines: the court it is aimed at and
+// judged on ('doubles': DOUBLES_KINDS, truth on the doubles court).
+export function makeStroke(kind, r, { tauC = [0.0035, 0.0055], tMax = 4.5, start = null, lines = 'singles' } = {}) {
   start = start || [r.range(-3.2, 3.2), r.range(-1.3, 0.3), r.range(0.6, 1.15)];
   const e = r.range(0.7, 0.86), mu = r.range(0.55, 0.75), tc = r.range(tauC[0], tauC[1]);
   let traj, speed, spin;
@@ -93,14 +126,14 @@ export function makeStroke(kind, r, { tauC = [0.0035, 0.0055], tMax = 4.5, start
     traj = flyStroke(start, vel, { spin, e, mu, tauC: tc, tMax });
     if (traj.hitNet || traj.netClear === null || traj.netClear < 0.02) return null;
   } else {
-    const q = KINDS[kind](r);
+    const q = (lines === 'doubles' ? DOUBLES_KINDS : KINDS)[kind](r);
     speed = q.speed; spin = q.spin;
     traj = aimStroke({ start, X: q.u, Y: NET_Y + q.v, speed: q.speed, spin: q.spin, elevation: q.elevation ?? null, e, mu, tauC: tc, tMax });
     if (traj && q.maxNetZ && traj.netZ.z > q.maxNetZ) return null; // (a drive or slice that floats is another kind of ball)
     if (traj) speed = traj.speed;
   }
   if (!traj || !traj.contact || traj.contact.Y < NET_Y + 0.2) return null;
-  return { kind, traj, ...strokeTruth(traj.contact), speed, spin, tb: traj.contact.t, tNet: traj.netZ.t };
+  return { kind, traj, ...strokeTruth(traj.contact, lines), speed, spin, tb: traj.contact.t, tNet: traj.netZ.t };
 }
 
 export function makeStrokes(n, seed, { mix = MIX, ...opts } = {}) {
@@ -122,8 +155,9 @@ export function makeStrokes(n, seed, { mix = MIX, ...opts } = {}) {
 // A ball machine on the camera's side of the net (behind the far baseline:
 // centre, or near a corner) feeds a ball to the hitter, who hits it back
 // after its bounce. Returns [feed, stroke] (feed: role 'machine', cut where
-// it is struck; stroke: t0 relative to the feed) or null.
-export function machineRally(r, { corner = false, kind = null } = {}) {
+// it is struck; stroke: t0 relative to the feed) or null. lines: as for
+// makeStroke, for the stroke.
+export function machineRally(r, { corner = false, kind = null, lines = 'singles' } = {}) {
   const side = r() < 0.5 ? -1 : 1;
   const from = corner ? [side * r.range(2.5, 4.0), NET_Y + r.range(11.0, 12.3), r.range(0.8, 1.1)] : [r.range(-0.6, 0.6), NET_Y + r.range(11.0, 12.5), r.range(0.8, 1.1)];
   const feed = aimStroke({ start: from, X: r.range(-2.5, 2.5), Y: r.range(4.5, 8.0), speed: r.range(13, 22), spin: r.range(0, 20), e: r.range(0.72, 0.85), mu: r.range(0.6, 0.75), tauC: 0, tMax: 4 });
@@ -135,7 +169,7 @@ export function machineRally(r, { corner = false, kind = null } = {}) {
   const at = feed.P[k];
   if (at[2] < 0.35 || at[2] > 1.5) return null;
   const kinds = ['drive', 'drive', 'topspin', 'topspin', 'slice', 'short', 'long', 'wide', 'lob'];
-  const stroke = makeStroke(kind || kinds[Math.floor(r() * kinds.length)], r, { start: [...at] });
+  const stroke = makeStroke(kind || kinds[Math.floor(r() * kinds.length)], r, { start: [...at], lines });
   if (!stroke) return null;
   const cut = { T: feed.T.slice(0, k + 1), P: feed.P.slice(0, k + 1), contact: null, bounces: [], netZ: feed.netZ };
   return [{ traj: cut, role: 'machine', dt: 0 }, { ...stroke, role: 'stroke', dt: feed.T[k] }];
@@ -159,10 +193,14 @@ export function intoNet(s, r) {
 
 // Balls on the court next door (the next court's centre 14.6 m to the side:
 // on the side the camera looks across, or behind it), hit either way.
-export function nextCourtBall(r) {
-  const s = makeStroke(['drive', 'topspin', 'slice', 'lob', 'long', 'wide'][Math.floor(r() * 6)], r);
+// centre: metres from our centre to the next court's (14.63: the doubles
+// lines 3.66 m apart; 13.97 for 3 m, 14.97 for 4 m); lines: how they play
+// there ('doubles': their balls over their doubles court and their wide outs
+// up to 1.9 m beyond their doubles lines, towards us too).
+export function nextCourtBall(r, { centre = 14.63, lines = 'singles' } = {}) {
+  const s = makeStroke(['drive', 'topspin', 'slice', 'lob', 'long', 'wide'][Math.floor(r() * 6)], r, { lines });
   if (!s) return null;
-  const dx = r() < 0.75 ? -14.63 : 14.63, back = r() < 0.5;
+  const dx = r() < 0.75 ? -centre : centre, back = r() < 0.5;
   const P = s.traj.P.map(([x, y, z]) => [x + dx, back ? 2 * NET_Y - y : y, z]);
   return { traj: { ...s.traj, P, contact: null }, role: 'next' };
 }
@@ -239,10 +277,13 @@ function flipRows(rgba, w, h) {
 //   gap: instead of a slot per ball, one continuous stream with a ball hit
 //   every `gap` seconds, each flown on to its end (bounces, fence, rolling),
 //   so that several are in the picture at once (extras are not used).
+//   lines: the lines judged on ('doubles'; else the mode's own, singles for
+//   'stroke'); the strokes' truth must be for the same lines (makeStroke).
 export function runConfig(cfg, {
   fps, strokes, seed = 11, clickSigma = 1.0, exposure = 1 / 1000, W = 1280, H = 720, hfov = 66, jitter = 0, drop = 0,
   snap = false, snapRadius = 14, pre = 0.1, tail = 1.0, idle = 1.6, court = 'blue', noise = 2.5, mirror = false,
   staticBalls = 0, shake = 0, gap = 0, settings = {}, mode = 'stroke', onFrame = null, make = (o) => new Pipeline(o), stopAfter = Infinity,
+  lines = undefined,
 } = {}) {
   const cam = strokeCamera(cfg, { W, H, hfov });
   setCourt(court);
@@ -271,7 +312,7 @@ export function runConfig(cfg, {
     snapInfo = snapBackCourt(img, clicks, { uv: resolveStrokeCorners(clicks).uv, radius: snapRadius });
     clicks = snapInfo.pts;
   }
-  const pipe = make({ mode, ...settings });
+  const pipe = make({ mode, ...(lines ? { lines } : {}), ...settings });
   let calib = null, refused = null;
   try { calib = pipe.setCalibration(clicks, W, H, { cameraEnd: cfg.end || 'back' }); } catch (err) { refused = err; }
   const tapErr = clicks.map((p, i) => Math.hypot(p[0] - truePts[i][0], p[1] - truePts[i][1]));
@@ -284,7 +325,7 @@ export function runConfig(cfg, {
   // in view: landing in the frame, and inside the region the app judges
   // (a wild ball 2 m beyond the doubles line, or one that hits the back
   // fence, is not judged by design)
-  const PL = MODES.stroke.plausible;
+  const PL = pipe.mode.plausible;
   const landsInView = (s) => {
     const q = cam.project([...strokeToWorld(s.u, s.v), BALL_R]);
     return !!q && q[0] >= 4 && q[0] <= W - 4 && q[1] >= 4 && q[1] <= H - 4 && s.u >= PL.uMin && s.u <= PL.uMax && s.v <= PL.vMax;
@@ -377,8 +418,19 @@ export const BANDS = [
   ['길게 아웃', (t) => t.v > BASE && Math.abs(t.u) <= SINGLES + 0.3],
   ['옆으로 (|u|>4.4)', (t) => Math.abs(t.u) > SINGLES + 0.3],
 ];
+// ... on the doubles lines: the alleys are in the court.
+export const DOUBLES_BANDS = [
+  ['짧음 (v<6.4)', (t) => t.v < 6.4 && Math.abs(t.u) <= DOUBLES + 0.3],
+  ['중간 (6.4~9.5)', (t) => t.v >= 6.4 && t.v < 9.5 && Math.abs(t.u) <= DOUBLES + 0.3],
+  ['깊게 (9.5~11.9)', (t) => t.v >= 9.5 && t.v <= BASE && Math.abs(t.u) <= DOUBLES + 0.3],
+  ['길게 아웃', (t) => t.v > BASE && Math.abs(t.u) <= DOUBLES + 0.3],
+  ['옆으로 (|u|>5.8)', (t) => Math.abs(t.u) > DOUBLES + 0.3],
+];
 
-export function summarize(res, { nearBand = 0.15 } = {}) {
+// lines 'doubles': the doubles bands, and how the balls landing in the alleys
+// (in on these lines, out on the singles lines) and beyond the doubles
+// sidelines (out) fared: alley / beyond { n, judged, clearN, clearWrong }.
+export function summarize(res, { nearBand = 0.15, lines = 'singles' } = {}) {
   const R = res.results;
   const view = R.filter((x) => x.inView);
   const det = R.filter((x) => x.match);
@@ -395,12 +447,19 @@ export function summarize(res, { nearBand = 0.15 } = {}) {
   const closeOk = close.filter((x) => x.match.call.in === x.truth.in);
   const sideBad = det.filter((x) => Math.abs(x.truth.gap) > nearBand && Math.abs(x.truth.u) > 0.3 && x.match.call.side !== x.truth.side).length;
   const shortBad = det.filter((x) => x.match.call.in && x.truth.in && Math.abs(x.truth.v - 6.4) > 0.3 && x.match.call.short !== x.truth.short).length;
-  const bands = BANDS.map(([name, test]) => {
+  const bands = (lines === 'doubles' ? DOUBLES_BANDS : BANDS).map(([name, test]) => {
     const all = view.filter((x) => test(x.truth));
     const got = all.filter((x) => x.match);
     const e = got.map((x) => Math.hypot(x.match.court.u - x.truth.u, x.match.court.v - x.truth.v));
     return { name, n: all.length, judged: got.length, med: pct(e, 0.5), p90: pct(e, 0.9) };
   });
+  const fared = (test) => {
+    const all = view.filter((x) => test(x.truth)), got = all.filter((x) => x.match);
+    const clr = got.filter((x) => Math.abs(x.truth.gap) > nearBand);
+    return { n: all.length, judged: got.length, clearN: clr.length, clearWrong: clr.filter((x) => x.match.call.in !== x.truth.in).length };
+  };
+  const alley = lines === 'doubles' ? fared((t) => Math.abs(t.u) > SINGLES && Math.abs(t.u) <= DOUBLES && t.v <= BASE) : null;
+  const beyond = lines === 'doubles' ? fared((t) => Math.abs(t.u) > DOUBLES) : null;
   const kinds = {};
   for (const x of view) {
     const k = kinds[x.kind] || (kinds[x.kind] = { n: 0, judged: 0, unsure: 0, silent: 0 });
@@ -439,11 +498,16 @@ export function summarize(res, { nearBand = 0.15 } = {}) {
     shortBad,
     bands,
     kinds,
+    ...(alley ? { alley, beyond } : {}),
   };
 }
 
 const cm = (m) => (Number.isFinite(m) ? `${(m * 100).toFixed(1)}cm` : '-');
 const p1 = (a, b) => (b ? `${(100 * a / b).toFixed(1)}%` : '-');
+
+// The alley and beyond-the-doubles-line balls of a doubles summary.
+const faredText = (s) => `복식: 앨리 공 판정 ${s.alley.judged}/${s.alley.n} (15cm 밖 인/아웃 ${s.alley.clearN - s.alley.clearWrong}/${s.alley.clearN}) · ` +
+  `복식 라인 밖 공 판정 ${s.beyond.judged}/${s.beyond.n} (15cm 밖 인/아웃 ${s.beyond.clearN - s.beyond.clearWrong}/${s.beyond.clearN})`;
 
 export function report(key, fps, s, res) {
   const c = res.calib;
@@ -467,7 +531,7 @@ async function main() {
   const fpsList = opt('--fps', null) ? opt('--fps').split(',').map(Number) : [30, 60];
   const nFor = (fps) => Number(opt('--n', quick ? (fps >= 60 ? 8 : 14) : checkRun ? 30 : 100));
   const n = Math.max(...fpsList.map(nFor));
-  const keys = only ? only.split(',') : quick ? ['FENCE30'] : checkRun ? ['FENCE30', 'FENCE25'] : Object.keys(CONFIGS);
+  const keys = only ? only.split(',') : quick ? ['FENCE30'] : checkRun ? ['FENCE30', 'FENCE25'] : Object.keys(CONFIGS).filter((k) => !CONFIGS[k].named);
   const exposure = 1 / Number(opt('--shutter', 1000));
   const clickSigma = Number(opt('--click', gated ? 1.5 : 1.0));
   const jitter = Number(opt('--jitter', gated ? 1 : 0)) / 1000;
@@ -488,32 +552,41 @@ async function main() {
   const staticBalls = Number(opt('--balls', 0)); // balls lying about
   const shake = Number(opt('--shake', 0)); // camera tremble, px
   const gap = Number(opt('--gap', 0)); // a ball every `gap` s in one stream (several in the picture)
+  // the lines judged on (the mix is aimed for them: DOUBLES_KINDS), and the
+  // gap between our doubles line and the next court's (--extras next; that
+  // court plays on the same lines)
+  const lines = opt('--lines', 'singles');
+  if (!['singles', 'doubles'].includes(lines)) throw new Error(`--lines singles|doubles, not ${lines}`);
+  const nextGap = opt('--next-gap', null);
+  const nextCentre = nextGap === null ? 14.63 : 2 * DOUBLES + Number(nextGap);
   // tuning: a variant of the stroke profile (modes.js getMode)
+  const base = getMode('stroke', { lines });
   const shakeRadius = opt('--shake-radius', null), nearBand = opt('--near', null);
   const variant = (shakeRadius !== null || nearBand !== null) ? {
-    ...MODES.stroke,
+    ...base,
     ...(nearBand !== null ? { nearBand: Number(nearBand) } : {}),
-    ...(shakeRadius !== null ? { detector: { ...MODES.stroke.detector, shakeRadius: Number(shakeRadius) } } : {}),
+    ...(shakeRadius !== null ? { detector: { ...base.detector, shakeRadius: Number(shakeRadius) } } : {}),
   } : null;
   console.log(`공 ${n}개, 셔터 1/${Math.round(1 / exposure)}s, 터치 오차 ${clickSigma}px${snap ? ' + 라인 자동 맞춤' : ''}, 시각 흔들림 ${jitter * 1000}ms, 프레임 누락 ${drop * 100}%` +
     `${mirror ? ', 카메라 왼쪽(거울)' : ''}${court !== 'blue' ? `, ${court} 코트` : ''}${drag !== 1 ? `, 공기저항 x${drag}` : ''}${kinds ? `, 종류 ${kinds}` : ''}` +
-    `${ex.size ? `, 다른 공 ${[...ex].join('+')}` : ''}${staticBalls ? `, 놓인 공 ${staticBalls}개` : ''}${shake ? `, 카메라 떨림 ${shake}px` : ''}${gap ? `, ${gap}초마다 한 공 (이어서)` : ''}\n`);
+    `${ex.size ? `, 다른 공 ${[...ex].join('+')}` : ''}${staticBalls ? `, 놓인 공 ${staticBalls}개` : ''}${shake ? `, 카메라 떨림 ${shake}px` : ''}${gap ? `, ${gap}초마다 한 공 (이어서)` : ''}` +
+    `${lines === 'doubles' ? ', 복식 라인' : ''}${nextGap !== null ? `, 옆 코트 복식 라인까지 ${nextGap}m` : ''}\n`);
   setDragScale(drag);
   let all = [];
   if (ex.has('machine')) {
     const rm = rng(seed + 4);
     for (let g = 0; all.length < n && g < 100 * n; g++) {
-      const m = machineRally(rm, { corner: all.length % 2 === 1 });
+      const m = machineRally(rm, { corner: all.length % 2 === 1, lines });
       if (m) all.push({ ...m[1], extras: [{ traj: m[0].traj, dt: -m[1].dt }] });
     }
-  } else all = makeStrokes(n, seed + 3, { mix });
+  } else all = makeStrokes(n, seed + 3, { mix, lines });
   if (ex.has('roll') || ex.has('next')) {
     const rx = rng(seed + 6);
     all = all.map((st) => {
       const extras = [...(st.extras || [])];
       if (ex.has('roll')) extras.push({ traj: looseBall(rx).traj, dt: st.tb - rx.range(0.3, 1.5) });
       for (let g = 0; ex.has('next') && g < 30; g++) {
-        const b = nextCourtBall(rx);
+        const b = nextCourtBall(rx, { centre: nextCentre, lines });
         if (b) { extras.push({ traj: b.traj, dt: rx.range(-0.8, st.tb) }); break; }
       }
       return { ...st, extras };
@@ -526,17 +599,18 @@ async function main() {
     for (const fps of fpsList) {
       const t0 = Date.now();
       const strokes = (mirror ? all.map(mirrorStroke) : all).slice(0, nFor(fps));
-      const res = runConfig(cfg, { fps, strokes, seed, exposure, clickSigma, jitter, drop, snap, snapRadius, mirror, court, staticBalls, shake, gap, ...(variant ? { mode: variant } : {}) });
+      const res = runConfig(cfg, { fps, strokes, seed, exposure, clickSigma, jitter, drop, snap, snapRadius, mirror, court, staticBalls, shake, gap, lines, ...(variant ? { mode: variant } : {}) });
       if (!res.calib) {
         console.log(`${key.padEnd(10)} ${String(fps).padStart(2)}fps | 보정 거부: ${res.refused.code} ${res.refused.message}`);
         rows.push({ key, fps, refused: true });
         continue;
       }
-      const s = summarize(res);
+      const s = summarize(res, { lines });
       rows.push({ key, fps, s });
       console.log(`${report(key, fps, s, res)} ${((Date.now() - t0) / 1000).toFixed(0)}s`);
       console.log(`           구간별: ${s.bands.map((b) => `${b.name} ${b.judged}/${b.n} ${cm(b.med)}/${cm(b.p90)}`).join(' · ')}`);
       console.log(`           종류별: ${Object.entries(s.kinds).map(([k, v]) => `${k} ${v.judged}/${v.n}${v.unsure ? ` 놓침${v.unsure}` : ''}${v.silent ? ` 무반응${v.silent}` : ''}`).join(' · ')}`);
+      if (s.alley) console.log(`           ${faredText(s)}`);
       if (dump) {
         dumps.push({
           key, fps, mirror,
@@ -569,11 +643,12 @@ async function main() {
       { key: 'FENCE16', fps: 30, n: 24, drop: 0.05, gap: 2, judged: 0.85, label: '2초마다 이어서' },
     ]) {
       const t0 = Date.now();
-      const res = runConfig(CONFIGS[x.key], { fps: x.fps, strokes: all.slice(0, x.n), seed, exposure, clickSigma, jitter, drop: x.drop, snap, snapRadius, court, gap: x.gap || 0 });
+      const res = runConfig(CONFIGS[x.key], { fps: x.fps, strokes: all.slice(0, x.n), seed, exposure, clickSigma, jitter, drop: x.drop, snap, snapRadius, court, gap: x.gap || 0, lines });
       if (!res.calib) { rows.push({ key: x.key, fps: x.fps, refused: true }); continue; }
-      const s = summarize(res);
+      const s = summarize(res, { lines });
       rows.push({ key: x.key, fps: x.fps, s, judgedMin: x.judged, label: x.label });
       console.log(`${report(x.key, x.fps, s, res)} ${((Date.now() - t0) / 1000).toFixed(0)}s${x.label ? ` (${x.label})` : ''}`);
+      if (s.alley) console.log(`           ${faredText(s)}`);
     }
   }
   if (gated) {
