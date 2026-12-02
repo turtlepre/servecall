@@ -14,18 +14,27 @@ import { homography, applyH } from './geometry.js';
 import { snapCorners, snapBackCourt } from './snap.js';
 import { Voice } from './voice.js';
 import { loadJSON, saveJSON } from './store.js';
+import {
+  HISTORY_KEY, LINES, COURT_NAMES, STROKE_BANDS, entryKey, keyOf, modeOfKey, keyName, dayKey, dayStart, daysBefore, dayLabel, shortDay, yearOf, rowDay,
+  emptyEntry, count, sumEntries, balls, share, avgDepth, pctText, deltaPoints, deltaText, depthText, outsText,
+  isHistory, countInto, buildHistory, daysOf, dayBefore, setSentence, historyCSV,
+} from './history.js';
 
 const $ = (s) => document.querySelector(s);
 const setText = (sel, text) => { const el = $(sel); if (el) el.textContent = text; };
-const KEYS = { settings: 'servecall.settings.v1', calib: 'servecall.calib.v1', calls: 'servecall.calls.v1' };
+const KEYS = { settings: 'servecall.settings.v1', calib: 'servecall.calib.v1', calls: 'servecall.calls.v1', history: HISTORY_KEY };
 // Each mode keeps its own last corners (a serve box's corners make no sense
-// as the back court's) and its own point the day's stats count from. Serve
-// keeps the keys it always had.
+// as the back court's). Serve keeps the key it always had.
 const CALIB_KEYS = { serve: KEYS.calib, stroke: 'servecall.calib.stroke.v1' };
-const SINCE_KEYS = { serve: 'servecall.since.v1', stroke: 'servecall.since.stroke.v1' };
+// The point each practice's stats count from today ([기록 지우기]), by
+// history entry key: stroke practice keeps one per court, as the singles and
+// the doubles court judge the alleys differently. Serve and singles strokes
+// (all strokes were singles before) keep the keys they always had.
+const SINCE_KEYS = { serve: 'servecall.since.v1', 'stroke.singles': 'servecall.since.stroke.v1', 'stroke.doubles': 'servecall.since.stroke.doubles.v1' };
 // Calls kept (both modes together, oldest dropped first). An hour of stroke
 // practice, a ball every 2-3 s, makes well over a thousand. The stats count
-// today's calls only, so none older than CALLS_DAYS is kept either.
+// today's calls only, so none older than CALLS_DAYS is kept either. (What
+// they come to stays, day by day, in the practice history: history.js.)
 const MAX_CALLS = 5000;
 const CALLS_DAYS = 14;
 
@@ -33,15 +42,31 @@ const CALLS_DAYS = 14;
 // court the camera stands at, 'back' (behind the baseline or at a side fence
 // behind the middle of the back court) or 'net' (beside the net or the
 // service line). Four taps cannot tell the two apart (stroke.js).
-const DEFAULTS = { res: '720', fps: 60, voiceMode: 'both', keepAlive: true, rate: 1.1, snap: true, threshold: 30, mode: 'serve', cameraEnd: 'back' };
+// strokeLines: the court strokes are judged on, 'doubles' (the alleys are
+// in; most players play doubles) or 'singles'. setSummary: the set summary
+// is spoken (A2 below).
+const DEFAULTS = { res: '720', fps: 60, voiceMode: 'both', keepAlive: true, rate: 1.1, snap: true, threshold: 30, mode: 'serve', cameraEnd: 'back', strokeLines: 'doubles', setSummary: true };
 const settings = { ...DEFAULTS, ...loadJSON(KEYS.settings, {}) };
 if (!MODE_KEYS.includes(settings.mode)) settings.mode = DEFAULTS.mode;
 if (!CAMERA_ENDS.includes(settings.cameraEnd)) settings.cameraEnd = DEFAULTS.cameraEnd;
+if (!LINES.includes(settings.strokeLines)) settings.strokeLines = DEFAULTS.strokeLines;
+settings.setSummary = settings.setSummary !== false;
 const saveSettings = () => saveJSON(KEYS.settings, settings);
+
+// What the pipeline is set up with for a mode: stroke practice also takes
+// the court chosen on the home screen.
+const modeArgs = (key) => (key === 'stroke' ? { lines: settings.strokeLines } : undefined);
 
 const video = $('#video');
 const voice = new Voice({ mode: settings.voiceMode, rate: settings.rate, keepAlive: settings.keepAlive });
-const pipe = new Pipeline({ threshold: settings.threshold, mode: settings.mode });
+const pipe = new Pipeline({ threshold: settings.threshold, mode: settings.mode, ...modeArgs(settings.mode) });
+// The court strokes are judged on now ('singles' | 'doubles'), null for
+// serves: as the active profile has it, which is what the calls are judged
+// against. (A profile without the choice judges singles.)
+const judgedLines = (M = pipe.mode) => (M.key === 'stroke' ? (M.lines === 'doubles' ? 'doubles' : 'singles') : null);
+const isDoubles = (M = pipe.mode) => judgedLines(M) === 'doubles';
+// The history entry (history.js) of the practice being judged now.
+const activeKey = () => entryKey(pipe.mode.key, judgedLines());
 const proc = document.createElement('canvas');
 const pctx = proc.getContext('2d', { willReadFrequently: true });
 
@@ -76,7 +101,9 @@ const state = {
   events: [],
   unsureEvents: [],
   shutter: null,
-  since: { serve: loadJSON(SINCE_KEYS.serve, 0), stroke: loadJSON(SINCE_KEYS.stroke, 0) }, // per mode: stats count from here
+  since: Object.fromEntries(Object.entries(SINCE_KEYS).map(([k, sk]) => [k, Number(loadJSON(sk, 0)) || 0])), // per history entry key: stats count from here
+  run: null, // { key, start, e }: this judging run, for the card when it ends
+  set: null, // { key, e, quietSince }: the balls since the last pause (set summary)
   roughSince: 0,
   roughWarned: false,
   wakeSaid: false,
@@ -87,6 +114,16 @@ const state = {
   refusals: null, // { set, orders }: the numberings of these points refused so far (stroke)
   zoomWarned: false,
 };
+// The practice history (history.js), counted call by call as the calls are
+// stored. The first start of this version builds it from the calls kept
+// (before the old ones are pruned, so that they count too).
+const practice = (() => {
+  const h = loadJSON(KEYS.history, null);
+  if (isHistory(h)) return h;
+  const built = buildHistory(state.calls, state.since);
+  saveJSON(KEYS.history, built);
+  return built;
+})();
 pruneCalls();
 
 // ---------------------------------------------------------------- screens --
@@ -153,7 +190,7 @@ $('#toast').addEventListener('click', () => {
 
 function bindSettings() {
   const res = $('#setRes'), fps = $('#setFps'), mode = $('#setVoice'), rate = $('#setRate');
-  const keep = $('#setKeep'), snap = $('#setSnap');
+  const keep = $('#setKeep'), snap = $('#setSnap'), summary = $('#setSummary');
   res.value = settings.res;
   fps.value = String(settings.fps);
   mode.value = settings.voiceMode;
@@ -161,6 +198,10 @@ function bindSettings() {
   $('#rateOut').textContent = `${Number(settings.rate).toFixed(1)}배`;
   keep.checked = settings.keepAlive;
   snap.checked = settings.snap;
+  if (summary) {
+    summary.checked = settings.setSummary;
+    summary.onchange = () => { settings.setSummary = summary.checked; saveSettings(); };
+  }
   res.onchange = () => { settings.res = res.value; saveSettings(); };
   fps.onchange = () => { settings.fps = Number(fps.value); saveSettings(); };
   mode.onchange = () => { settings.voiceMode = mode.value; voice.mode = mode.value; saveSettings(); };
@@ -201,7 +242,10 @@ function applyModeUI() {
   for (const el of document.querySelectorAll('.stroke-only')) el.toggleAttribute('hidden', key !== 'stroke');
   for (const b of document.querySelectorAll('#modeSeg [data-mode]')) b.setAttribute('aria-checked', String(b.dataset.mode === key));
   for (const b of document.querySelectorAll('#endSeg [data-end]')) b.setAttribute('aria-checked', String(b.dataset.end === settings.cameraEnd));
-  setText('#endNote', `카메라: ${END_NAMES[settings.cameraEnd]}`);
+  for (const b of document.querySelectorAll('#linesSeg [data-lines]')) b.setAttribute('aria-checked', String(b.dataset.lines === settings.strokeLines));
+  // (the court drawn in the camera guide follows the choice: styles.css)
+  document.body.dataset.lines = settings.strokeLines;
+  setText('#endNote', `카메라: ${END_NAMES[settings.cameraEnd]} · ${COURT_NAMES[settings.strokeLines]}`);
   $('#court')?.setAttribute('aria-label', key === 'stroke' ? '최근 공이 떨어진 위치' : '최근 서브가 떨어진 위치');
 }
 
@@ -211,11 +255,20 @@ function applyModeUI() {
 // its floor, nor the other way round.
 const procPixels = { serve: pipe.s.maxPixels, stroke: pipe.s.maxPixels };
 
-// Puts the pipeline in this mode, at this mode's processing size.
+// The court the pipeline was last asked to judge strokes on (null: serve),
+// as asked: the profile may not have the choice (judgedLines).
+let pipeLines = modeArgs(pipe.mode.key)?.lines ?? null;
+
+// Puts the pipeline in this mode, at this mode's processing size; stroke
+// practice on the court chosen. (Like a new mode, another court drops the
+// calibration: the zone, the coverage and what is watched change with it.)
 function usePipeMode(key) {
-  if (pipe.mode.key === key) return;
+  const lines = modeArgs(key)?.lines ?? null;
+  if (pipe.mode.key === key && pipeLines === lines) return;
   procPixels[pipe.mode.key] = pipe.s.maxPixels;
-  pipe.setMode(key);
+  if (lines) pipe.setMode(key, { lines });
+  else pipe.setMode(key);
+  pipeLines = lines;
   pipe.setMaxPixels(procPixels[key]);
 }
 
@@ -245,6 +298,20 @@ function bindModes() {
     settings.cameraEnd = b.dataset.end;
     saveSettings();
     applyModeUI();
+  });
+  // The court strokes are judged on, also chosen on the home screen only
+  // (the stats and the map show one court's calls).
+  $('#linesSeg')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-lines]');
+    if (!b || !LINES.includes(b.dataset.lines) || state.screen !== 'home') return;
+    settings.strokeLines = b.dataset.lines;
+    saveSettings();
+    if (settings.mode === 'stroke') usePipeMode('stroke');
+    state.last = null; state.lastCall = null;
+    applyModeUI();
+    renderStats();
+    renderCourt();
+    renderVerdict(null);
   });
 }
 
@@ -389,7 +456,7 @@ function startCalibration({ keepPoints = false, keepHeld = false } = {}) {
   // against - the note under the corner map is hidden on a phone held
   // sideways)
   const stroke = pipe.mode.key === 'stroke';
-  $('#camInfo').textContent = `${state.source === 'file' ? '영상 파일' : cameraInfo()}${stroke ? ` · 카메라: ${END_NAMES[settings.cameraEnd]}` : ''}`;
+  $('#camInfo').textContent = `${state.source === 'file' ? '영상 파일' : cameraInfo()}${stroke ? ` · 카메라: ${END_NAMES[settings.cameraEnd]} · ${COURT_NAMES[settings.strokeLines]}` : ''}`;
   if (stroke && isPortrait()) toast(portraitText(), 8000);
   $('#scrubRow').hidden = state.source !== 'file';
   if (state.source === 'file') {
@@ -558,7 +625,8 @@ function bindCalibration() {
     }
   };
   $('#calibDone').onclick = finishCalibration;
-  $('#calibBack').onclick = () => { stopStream(); video.pause(); releaseWake(); state.last = null; state.lastCall = null; show('home'); };
+  // (back home from a [다시 맞추기]: the run ends here, as with [끝내기])
+  $('#calibBack').onclick = () => { stopStream(); video.pause(); releaseWake(); state.last = null; state.lastCall = null; show('home'); endRun(); };
   $('#camSelect').onchange = async (e) => {
     try {
       await openCamera(e.target.value);
@@ -653,7 +721,7 @@ function finishCalibration() {
   saveJSON(CALIB_KEYS[M.key] || KEYS.calib, saved);
   const c = pipe.calib;
   if (stroke) {
-    $('#calibInfo').textContent = `카메라 높이 약 ${c.cam.height.toFixed(1)}m · 백코트 가운데까지 약 ${distanceToBackCourt(c).toFixed(0)}m · ${behindText(c.coverage)}`;
+    $('#calibInfo').textContent = `카메라 높이 약 ${c.cam.height.toFixed(1)}m · 백코트 가운데까지 약 ${distanceToBackCourt(c).toFixed(0)}m · ${behindText(c.coverage)} · ${COURT_NAMES[judgedLines()]} 코트로 판정`;
     // What snapping did, then what is wrong with the camera's spot, if
     // anything: the player may carry on either way.
     const snapMsg = settings.snap ? strokeSnapMessage(state.snapResult) : '';
@@ -783,12 +851,20 @@ function behindText(cov) {
 
 // The far half court must be in the picture, with room past the baseline
 // and beside the sidelines (calib.coverage): balls landing outside it cannot
-// be judged. Judging goes on either way.
-function coverageWarning(c) {
+// be judged. Judging goes on either way. M: the profile the corners were
+// taken in (on the doubles court the room beside it is beyond the doubles
+// lines, and the alleys must be in the picture too).
+function coverageWarning(c, M = pipe.mode) {
   const cov = c.coverage;
-  // wideL / wideR are beyond the hitter's left and right sidelines; the
-  // player knows them as the far and near sideline from the camera.
+  const doubles = isDoubles(M);
+  // wideL / wideR are beyond the hitter's left and right sidelines (doubles
+  // lines on the doubles court); the player knows them as the far and near
+  // sideline from the camera.
   const nearW = c.side < 0 ? cov.wideL : cov.wideR, farW = c.side < 0 ? cov.wideR : cov.wideL;
+  // (the room the profile wants beside the court, less a few centimetres:
+  // 0.95 m of the singles court's 0.985 m)
+  const wantW = Math.max(0.2, M.viewZone.uMax - M.zone.uMax - 0.035);
+  const line = doubles ? '복식 라인' : '사이드라인';
   // (on screen in 합니다체, spoken in 해요체, as everywhere in the app)
   const parts = [];
   let say = '';
@@ -797,10 +873,12 @@ function coverageWarning(c) {
     say = '베이스라인 뒤가 화면에 다 들어오지 않아요. 길게 나간 공을 놓칠 수 있어요';
   }
   const sides = [];
-  if (nearW < 0.95) sides.push(`가까운 사이드라인 바깥 ${nearW.toFixed(1)}m`);
-  if (farW < 0.95) sides.push(`먼 사이드라인 바깥 ${farW.toFixed(1)}m`);
+  if (nearW < wantW) sides.push(`가까운 ${line} 바깥 ${nearW.toFixed(1)}m`);
+  if (farW < wantW) sides.push(`먼 ${line} 바깥 ${farW.toFixed(1)}m`);
   if (sides.length) {
     parts.push(`${sides.join(', ')}까지만 보입니다. 옆으로 나간 공을 놓칠 수 있습니다.`);
+    // (a doubles player who does not need the alleys has the singles court)
+    if (doubles) parts.push('복식은 양쪽 앨리와 복식 라인 바깥까지 화면에 들어와야 합니다. 앨리를 판정하지 않아도 되면 홈 화면에서 [단식]을 고르세요.');
     say = say || '코트 옆이 화면에 다 들어오지 않아요. 옆으로 나간 공을 놓칠 수 있어요';
   }
   if (!parts.length) {
@@ -871,6 +949,7 @@ function distanceToBox(c) {
 
 function startJudging() {
   show('judge');
+  beginRun();
   renderStats();
   renderCourt();
   renderVerdict(state.last);
@@ -1052,10 +1131,13 @@ function adaptSpeed() {
 // and at once when judging stops or the page is hidden.
 const CALLS_SAVE_MS = 10000;
 let callsTimer = 0;
+// (the history with the calls it was counted from: one is never written
+// without the other)
 function saveCalls() {
   clearTimeout(callsTimer);
   callsTimer = 0;
   saveJSON(KEYS.calls, state.calls);
+  saveJSON(KEYS.history, practice);
 }
 function flushCalls() {
   if (callsTimer) saveCalls();
@@ -1069,19 +1151,32 @@ function pruneCalls() {
   k = Math.max(k, c.length - MAX_CALLS);
   if (k > 0) c.splice(0, k);
 }
-function addCall(rec) {
+// Stores a call (and counts it into the day's history).
+function storeCall(rec) {
   state.calls.push(rec);
   pruneCalls();
+  countInto(practice, rec);
   if (!callsTimer) callsTimer = setTimeout(saveCalls, CALLS_SAVE_MS);
+}
+// A ball judged now: stored, and counted into this judging run and the set.
+function addCall(rec) {
+  storeCall(rec);
+  const key = keyOf(rec);
+  if (state.run && state.run.key === key) count(state.run.e, rec);
+  if (state.set && state.set.key === key) {
+    count(state.set.e, rec);
+    state.set.quietSince = performance.now();
+  }
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushCalls(); });
 window.addEventListener('pagehide', flushCalls);
 
 function onCall(ev) {
   const call = ev.call;
-  const M = getMode(ev.mode || pipe.mode.key);
+  // (the profile that judged it: the active one, with its court)
+  const M = !ev.mode || ev.mode === pipe.mode.key ? pipe.mode : getMode(ev.mode);
   const rec = { at: Date.now(), mode: M.key, u: +ev.court.u.toFixed(3), v: +ev.court.v.toFixed(3), in: call.in, dir: call.dir, gap: +call.gap.toFixed(3), near: call.near };
-  if (M.key === 'stroke') Object.assign(rec, { depth: call.depth === null ? null : +call.depth.toFixed(3), short: call.short, side: call.side });
+  if (M.key === 'stroke') Object.assign(rec, { depth: call.depth === null ? null : +call.depth.toFixed(3), short: call.short, side: call.side, lines: judgedLines(M) });
   addCall(rec);
   state.last = { ...rec, img: pipe.courtToImage(ev.court.u, ev.court.v), shownAt: performance.now() };
   // (stroke: on screen the depth and distance as judged, not as rounded for
@@ -1104,7 +1199,8 @@ const STALE_UNSURE_MS = 2000;
 
 // The ball was followed over the net but its bounce could not be judged.
 function onUnsure(ev) {
-  addCall({ at: Date.now(), mode: ev.mode || pipe.mode.key, unsure: true });
+  const mode = ev.mode || pipe.mode.key;
+  addCall(mode === 'stroke' ? { at: Date.now(), mode, unsure: true, lines: judgedLines() || 'singles' } : { at: Date.now(), mode, unsure: true });
   state.unsureEvents.push({ t: ev.t });
   const lc = state.lastCall;
   const stale = !!lc && ev.t < lc.t && performance.now() - lc.at < STALE_UNSURE_MS;
@@ -1122,7 +1218,7 @@ function renderVerdict(rec) {
   if (!rec) {
     el.dataset.state = 'idle';
     $('#verdictMain').textContent = '대기 중';
-    $('#verdictSub').textContent = pipe.mode.key === 'stroke' ? '공을 치면 바로 알려 드립니다' : '서브를 넣으면 바로 알려 드립니다';
+    $('#verdictSub').textContent = pipe.mode.key === 'stroke' ? `공을 치면 바로 알려 드립니다 (${COURT_NAMES[judgedLines()]} 코트)` : '서브를 넣으면 바로 알려 드립니다';
     return;
   }
   if (rec.unsure) {
@@ -1161,28 +1257,19 @@ function renderStats() {
   $('#statOutDetail').textContent = parts.join(' / ');
 }
 
-// Today's calls in one mode since its stats were last cleared. (Calls kept
-// from before there were modes are serves.)
-function sessionCalls(key = pipe.mode.key) {
-  const since = Math.max(state.since[key] || 0, new Date().setHours(0, 0, 0, 0));
-  return state.calls.filter((c) => c.at >= since && (c.mode || 'serve') === key);
+// Today's calls of one practice (history entry key: the mode, and for
+// strokes the court) since its stats were last cleared. (Calls kept from
+// before there were modes are serves, strokes from before there was a
+// choice of court singles.)
+function sessionCalls(key = activeKey()) {
+  const since = Math.max(state.since[key] || 0, dayStart(Date.now()));
+  return state.calls.filter((c) => c.at >= since && keyOf(c) === key);
 }
 
-// Stroke stats, by where the balls landed: one band per row, far to near.
-// Depth is binned as the voice says it (tenths of a metre).
-const tenths = (m) => Math.round((m ?? 0) * 10) / 10;
-const STROKE_BANDS = [
-  { label: '길게 아웃', cls: 'out', test: (c) => !c.in && c.dir === 'long' },
-  { label: '0~1m', cls: 'in', test: (c) => c.in && !c.short && tenths(c.depth) < 1 },
-  { label: '1~2m', cls: 'in', test: (c) => c.in && !c.short && tenths(c.depth) >= 1 && tenths(c.depth) < 2 },
-  { label: '2~3m', cls: 'in', test: (c) => c.in && !c.short && tenths(c.depth) >= 2 && tenths(c.depth) < 3 },
-  { label: '3m~서비스라인', cls: 'in', test: (c) => c.in && !c.short && tenths(c.depth) >= 3 },
-  { label: '짧음', cls: 'in short', test: (c) => c.in && c.short },
-  { label: '옆으로 아웃', cls: 'out', test: (c) => !c.in && c.dir === 'wide' },
-];
-
+// Stroke stats, by where the balls landed: one band per row, far to near
+// (history.js STROKE_BANDS, which the history counts too).
 function renderStrokeStats() {
-  const all = sessionCalls('stroke');
+  const all = sessionCalls();
   const calls = all.filter((c) => !c.unsure);
   const missed = all.length - calls.length;
   const n = calls.length;
@@ -1248,16 +1335,21 @@ function renderCourt() {
 // Stroke: the far half court from the hitter's side, net at the bottom and
 // baseline at the top, the hitter's right on the right (stroke u). Faint
 // bands mark 1, 2 and 3 m inside the baseline; long outs up to 3 m and wide
-// outs into the alley stay on the map.
+// outs into the alley stay on the map. On the doubles court the alleys are
+// part of the court: its outer lines are the doubles lines, and the bands
+// run across the alleys.
 function renderStrokeCourt() {
   const svg = $('#court');
   if (!svg) return;
   svg.classList.add('stroke');
+  const dbl = isDoubles();
+  svg.classList.toggle('doubles', dbl);
+  svg.setAttribute('aria-label', `최근 공이 떨어진 위치 (${dbl ? '복식 코트, 앨리 포함' : '단식 코트'})`);
   const S = SINGLES_HALF, D = DOUBLES_HALF, B = BASELINE, L = SERVICE_LINE;
   const m = 0.45, top = B + 3.3, bottom = 1.1;
   const x0 = -D - m, w = 2 * (D + m), h = top + bottom;
   svg.setAttribute('viewBox', `${x0} ${-top} ${w} ${h}`);
-  const calls = sessionCalls('stroke').filter((c) => !c.unsure).slice(-60);
+  const calls = sessionCalls().filter((c) => !c.unsure).slice(-60);
   const dots = calls.map((c, i) => {
     const cx = Math.max(x0 + 0.2, Math.min(x0 + w - 0.2, c.u));
     const cy = Math.max(-top + 0.2, Math.min(bottom - 0.2, -c.v));
@@ -1265,14 +1357,20 @@ function renderStrokeCourt() {
     const cls = `dot ${c.in ? 'in' : 'out'}${c.near ? ' near' : ''}${last ? ' last' : ''}`;
     return `<circle class="${cls}" cx="${cx.toFixed(3)}" cy="${cy.toFixed(3)}" r="${last ? 0.4 : 0.26}"/>`;
   }).join('');
-  // band d: from d - 1 to d metres inside the baseline
-  const bands = [1, 2, 3].map((d) => `<rect class="band${d % 2 ? ' alt' : ''}" x="${-S}" y="${-(B - d + 1)}" width="${2 * S}" height="1"/>`).join('');
+  // band d: from d - 1 to d metres inside the baseline, across the court judged
+  const J = dbl ? D : S;
+  const bands = [1, 2, 3].map((d) => `<rect class="band${d % 2 ? ' alt' : ''}" x="${-J}" y="${-(B - d + 1)}" width="${2 * J}" height="1"/>`).join('');
   const marks = [1, 2, 3].map((d) => `<text class="lbl small" x="${-S - (D - S) / 2}" y="${-(B - d) + 0.22}">${d}m</text>`).join('');
+  const lines = dbl
+    ? `<rect class="alley" x="${-D}" y="${-B}" width="${D - S}" height="${B}"/><rect class="alley" x="${S}" y="${-B}" width="${D - S}" height="${B}"/>
+    <path class="cline faint" d="M${-S} 0V${-B}M${S} 0V${-B}"/>
+    <path class="cline" d="M${-D} 0V${-B}H${D}V0M${-S} ${-L}H${S}M0 0V${-L}"/>`
+    : `<path class="cline faint" d="M${-D} 0V${-B}M${D} 0V${-B}M${-D} ${-B}H${-S}M${S} ${-B}H${D}"/>
+    <path class="cline" d="M${-S} 0V${-B}H${S}V0M${-S} ${-L}H${S}M0 0V${-L}"/>`;
   svg.innerHTML = `
     <rect class="surface" x="${x0}" y="${-top}" width="${w}" height="${h}"/>
     ${bands}
-    <path class="cline faint" d="M${-D} 0V${-B}M${D} 0V${-B}M${-D} ${-B}H${-S}M${S} ${-B}H${D}"/>
-    <path class="cline" d="M${-S} 0V${-B}H${S}V0M${-S} ${-L}H${S}M0 0V${-L}"/>
+    ${lines}
     <line class="net" x1="${x0}" y1="0" x2="${x0 + w}" y2="0"/>
     <text class="lbl" x="0" y="${bottom - 0.25}">네트</text>
     ${marks}
@@ -1382,7 +1480,63 @@ function drawDepthMarks(g, toStage, map, marks, baseline) {
   g.restore();
 }
 
+// Doubles court: the alleys, judged as part of the court, washed yellow from
+// the net to the baseline, with their outer lines (the doubles lines and the
+// baseline across them) solid - so that the player sees at a glance whether
+// both alleys are in the picture. Points the camera cannot see (behind it)
+// leave the wash out and keep only the parts of the lines it can.
+const ALLEY_WASH = 'rgba(214,240,0,0.16)', ALLEY_LINE = 'rgba(214,240,0,0.85)';
+function drawAlleys(g, toStage, map, M) {
+  if (!isDoubles(M)) return;
+  const S = SINGLES_HALF, D = M.zone.uMax, B = M.zone.vMax;
+  const ok = (q) => !!q && Number.isFinite(q[0]) && Number.isFinite(q[1]) && Math.abs(q[0]) < 1e5 && Math.abs(q[1]) < 1e5;
+  // points along a polyline in court metres, on the stage (null where unseen)
+  const trace = (pts, N = 10) => {
+    const out = [];
+    for (let k = 0; k + 1 < pts.length; k++) {
+      for (let i = k ? 1 : 0; i <= N; i++) {
+        const a = pts[k], b = pts[k + 1];
+        const q = map(a[0] + (b[0] - a[0]) * i / N, a[1] + (b[1] - a[1]) * i / N);
+        out.push(ok(q) ? toStage(q[0], q[1]) : null);
+      }
+    }
+    return out;
+  };
+  g.save();
+  const [x0, y0] = toStage(0, 0), [x1, y1] = toStage(video.videoWidth, video.videoHeight);
+  g.beginPath();
+  g.rect(x0, y0, x1 - x0, y1 - y0);
+  g.clip();
+  let drawn = 0;
+  for (const s of [-1, 1]) {
+    const ring = trace([[s * S, 0], [s * D, 0], [s * D, B], [s * S, B], [s * S, 0]]);
+    if (ring.every(Boolean)) {
+      g.beginPath();
+      ring.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+      g.closePath();
+      g.fillStyle = ALLEY_WASH;
+      g.fill();
+      drawn++;
+    }
+    const edge = trace([[s * D, 0], [s * D, B], [s * S, B]]);
+    g.lineWidth = 2;
+    g.strokeStyle = ALLEY_LINE;
+    g.beginPath();
+    let pen = false;
+    for (const p of edge) {
+      if (!p) { pen = false; continue; }
+      if (pen) g.lineTo(p[0], p[1]); else { g.moveTo(p[0], p[1]); pen = true; }
+    }
+    g.stroke();
+  }
+  g.restore();
+  overlayInfo.alleys = drawn; // (for the browser test)
+}
+// What the last overlay drew (read by the automated browser test).
+const overlayInfo = { alleys: 0 };
+
 function drawOverlay() {
+  overlayInfo.alleys = 0;
   if (state.screen === 'calib') drawCalib();
   else if (state.screen === 'judge') drawJudge();
 }
@@ -1413,6 +1567,7 @@ function drawCalib() {
       // Points behind the camera map to nonsense; keep those in front.
       const map = (u, v) => (H[6] * u + H[7] * v + H[8] > 1e-6 ? applyH(H, u, v) : null);
       const toStage = (x, y) => [f.ox + x * f.s, f.oy + y * f.s];
+      drawAlleys(g, toStage, map, M);
       drawGuideLines(g, toStage, map, M.guideLines);
       drawDepthMarks(g, toStage, map, M.depthMarks, M.zone.vMax);
     }
@@ -1579,6 +1734,7 @@ function drawJudge() {
   {
     const H = c.H;
     const map = (u, v) => (H[6] * u + H[7] * v + H[8] > 1e-6 ? applyH(H, u, v) : null);
+    drawAlleys(g, P, map, M);
     drawGuideLines(g, P, map, M.guideLines);
     drawDepthMarks(g, P, map, M.depthMarks, M.zone.vMax);
     drawEdgeNames(g, corners, M.edgeNames);
@@ -1932,6 +2088,486 @@ async function reopenCamera() {
   }
 }
 
+// -------------------------------------------------------------- summaries --
+// A judging run lasts from the start of judging to [끝내기] (a [다시 맞추기]
+// in between goes on with it): when it ends, a card on the screen sums it up.
+// A set is the balls between two pauses in the practice: when one is over,
+// a short sentence sums it up in the earphones.
+
+const RUN_CARD_MIN = 5; // balls (calls and 놓쳤어요) in a run before it is summed up
+const SET_MIN = 10; // ... in a set
+const SET_IDLE_MS = 20000; // no ball this long while judging: the set is over
+const setTiming = { idleMs: SET_IDLE_MS }; // (the test hook shortens it)
+
+const newSet = (key) => ({ key, e: emptyEntry(modeOfKey(key)), quietSince: 0 });
+
+// Judging has started (again): a run begins, unless one is going on.
+function beginRun() {
+  if (state.run) return;
+  const key = activeKey();
+  state.run = { key, start: Date.now(), e: emptyEntry(modeOfKey(key)) };
+  state.set = newSet(key);
+  const note = $('#setNote');
+  if (note) { note.textContent = ''; note.hidden = true; }
+  startSetWatch();
+}
+
+// The run is over (the player is back on the home screen).
+function endRun() {
+  const run = state.run;
+  state.run = null;
+  state.set = null;
+  stopSetWatch();
+  if (run && balls(run.e) >= RUN_CARD_MIN) showRunCard(run);
+}
+
+let setTimer = 0;
+function startSetWatch() {
+  stopSetWatch();
+  setTimer = setInterval(checkSet, Math.max(50, Math.min(500, setTiming.idleMs / 4)));
+}
+function stopSetWatch() {
+  clearInterval(setTimer);
+  setTimer = 0;
+}
+
+// Judging is going on and could see a ball come: frames are processed (not
+// paused for a new picture size or the corner screen), the page shows, and
+// the camera has no problem (watchdog).
+const judgingLive = () => state.running && state.screen === 'judge' && !sizeWatch.paused && !watch.problem && document.visibilityState === 'visible';
+
+function checkSet() {
+  const s = state.set;
+  if (!s) return;
+  const now = performance.now();
+  // (time while judging is not going on does not count: the quiet time
+  // starts again when it is)
+  if (!judgingLive()) { s.quietSince = 0; return; }
+  if (!s.quietSince) { s.quietSince = now; return; }
+  if (now - s.quietSince < setTiming.idleMs) return;
+  state.set = newSet(s.key); // a pause: the next ball starts a new set
+  if (balls(s.e) >= SET_MIN && settings.setSummary) sumUpSet(s);
+}
+
+// Said only from the idle check, so never in the middle of a call; the
+// voice also waits while anything is still being said, drops it when a call
+// comes first, and the next call cuts it off as calls cut off anything.
+// (Not spoken when the calls are beeps only: shown.)
+function sumUpSet(s) {
+  const text = setSentence(modeOfKey(s.key), s.e);
+  toast(text, 10000);
+  const note = $('#setNote');
+  if (note) { note.textContent = text; note.hidden = false; }
+  voice.aside(text);
+}
+
+const hm = (ms) => { const d = new Date(ms); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
+
+// Tiles (label, value, an optional line under it, an optional change) into
+// an element. (Text nodes only.)
+function fillTiles(el, tiles) {
+  if (!el) return;
+  el.replaceChildren(...tiles.map((t) => {
+    const d = document.createElement('div');
+    d.className = 'tile';
+    const l = document.createElement('span');
+    l.className = 't-lbl';
+    l.textContent = t.label;
+    const v = document.createElement('b');
+    v.className = 't-val';
+    v.textContent = t.value;
+    d.append(l, v);
+    for (const [cls, text] of [['t-sub', t.sub], [`t-delta ${t.delta?.cls || ''}`, t.delta?.text]]) {
+      if (!text) continue;
+      const s = document.createElement('span');
+      s.className = cls;
+      s.textContent = text;
+      d.append(s);
+    }
+    return d;
+  }));
+}
+
+// A change in percentage points as a tile shows it: good or bad by which
+// way is better (more in, fewer long), and the sign says which way it went.
+function change(now, before, upIsGood) {
+  const d = deltaPoints(now, before);
+  if (d === null) return null;
+  return { text: deltaText(d), cls: d === 0 ? 'flat' : (d > 0) === upIsGood ? 'good' : 'bad' };
+}
+
+// The card when a run ends: this run, today's total of this practice, and
+// the change in 인 % (and for strokes in long outs) since the last day it
+// was practised. On the screen only - the player is at the phone. A tap
+// anywhere puts it away.
+function showRunCard(run) {
+  const card = $('#runCard');
+  if (!card) return;
+  const key = run.key, mode = modeOfKey(key), stroke = mode === 'stroke';
+  const now = Date.now(), today = dayKey(now);
+  const r = run.e;
+  const day = practice.days[today]?.[key] || emptyEntry(mode);
+  const prev = dayBefore(practice, key, today);
+  setText('#runSub', `${keyName(key)} · ${hm(run.start)}~${hm(now)}`);
+  const pIn = (e) => share(e.in, e.n), pLong = (e) => share(e.long, e.n);
+  fillTiles($('#runTiles'), [
+    { label: '공', value: `${r.n}개` },
+    { label: '인', value: pctText(pIn(r)), sub: `${r.in}개` },
+    ...(stroke
+      ? [{ label: '길게 아웃', value: pctText(pLong(r)), sub: `${r.long}개` }, { label: '평균 깊이', value: depthText(avgDepth(r)) }]
+      : [{ label: '아웃', value: `${r.n - r.in}개` }]),
+  ]);
+  const detail = [];
+  if (stroke && r.short) detail.push(`짧음 ${r.short}`);
+  if (outsText(r)) detail.push(`아웃: ${outsText(r)}`);
+  if (r.near) detail.push(`라인 근처 ${r.near}`);
+  if (r.unsure) detail.push(`놓쳤어요 ${r.unsure}`);
+  setText('#runDetail', detail.join(' · '));
+  fillTiles($('#runToday'), [
+    { label: '공', value: `${day.n}개` },
+    { label: '인', value: pctText(pIn(day)), delta: prev && change(pIn(day), pIn(prev.e), true) },
+    ...(stroke ? [{ label: '길게 아웃', value: pctText(pLong(day)), delta: prev && change(pLong(day), pLong(prev.e), false) }] : []),
+  ]);
+  setText('#runCompare', prev
+    ? `비교한 날: 지난번 연습한 ${dayLabel(prev.day)} · 인 ${pctText(pIn(prev.e))}${stroke ? ` · 길게 아웃 ${pctText(pLong(prev.e))}` : ''} · 공 ${prev.e.n}개`
+    : '이 연습을 기록한 다른 날이 없어 비교하지 않습니다.');
+  // (messages from the judging, such as the last set summary, would lie over it)
+  toasts.length = 0;
+  showToasts();
+  card.hidden = false;
+}
+
+// -------------------------------------------------------- history screen --
+// The practice history (history.js) day by day: one practice at a time
+// (serve, or strokes on one court), over the last four weeks or all of it.
+// Charts are inline SVG drawn at the size they are shown, so that their
+// text stays as large as the rest of the page; the table below them holds
+// every figure the charts show (and the CSV every day of every practice).
+
+const histView = { mode: 'serve', lines: 'doubles', range: '4w', sel: null, list: [], specs: [] };
+const RANGE_DAYS = 28; // 최근 4주: today and the 27 days before
+
+function openHistory() {
+  flushCalls();
+  histView.mode = settings.mode;
+  histView.lines = settings.strokeLines;
+  histView.sel = null;
+  show('history');
+  renderHistory();
+}
+
+// The charts of a practice: { title, kind ('line' | 'stack'), unit, max,
+// series: [{ name, cls (its colour, styles.css), get(entry) -> value }] }.
+function chartSpecs(mode, list) {
+  const volume = {
+    title: '하루 공 수', kind: 'stack', unit: '개',
+    series: [{ name: '판정', cls: 'c-volume', get: (e) => e.n }, { name: '놓쳤어요', cls: 'c-unsure', get: (e) => e.unsure }],
+  };
+  if (mode === 'stroke') {
+    return [
+      { title: '인 % · 길게 아웃 %', kind: 'line', unit: '%', max: 100, series: [
+        { name: '인', cls: 'c-in', get: (e) => share(e.in, e.n) },
+        { name: '길게 아웃', cls: 'c-long', get: (e) => share(e.long, e.n) },
+      ] },
+      { title: '인 공의 평균 깊이 (베이스라인 안쪽, 작을수록 깊음)', kind: 'line', unit: 'm', series: [{ name: '평균 깊이', cls: 'c-depth', get: avgDepth }] },
+      volume,
+    ];
+  }
+  const net = list.some((x) => x.e.net > 0);
+  return [
+    { title: '인 %', kind: 'line', unit: '%', max: 100, series: [{ name: '인', cls: 'c-in', get: (e) => share(e.in, e.n) }] },
+    { title: '아웃 방향 (판정한 공 중 %)', kind: 'stack', unit: '%', series: [
+      { name: '길게', cls: 'c-long', get: (e) => share(e.long, e.n) },
+      { name: '옆으로', cls: 'c-wide', get: (e) => share(e.wide, e.n) },
+      { name: '센터 쪽', cls: 'c-center', get: (e) => share(e.center, e.n) },
+      ...(net ? [{ name: '네트 앞', cls: 'c-net', get: (e) => share(e.net, e.n) }] : []),
+    ] },
+    volume,
+  ];
+}
+
+const fmtValue = (y, unit) => (y === null ? '-' : unit === '%' ? `${Math.round(y)}%` : unit === 'm' ? `${(Math.round(y * 10) / 10).toFixed(1)}m` : `${Math.round(y)}${unit}`);
+
+function renderHistory() {
+  if (state.screen !== 'history') return;
+  const v = histView, stroke = v.mode === 'stroke';
+  for (const b of document.querySelectorAll('#histMode [data-mode]')) b.setAttribute('aria-checked', String(b.dataset.mode === v.mode));
+  for (const b of document.querySelectorAll('#histLines [data-lines]')) b.setAttribute('aria-checked', String(b.dataset.lines === v.lines));
+  for (const b of document.querySelectorAll('#histRange [data-range]')) b.setAttribute('aria-checked', String(b.dataset.range === v.range));
+  $('#histLines').hidden = !stroke;
+  const key = entryKey(v.mode, v.lines);
+  const today = dayKey(Date.now());
+  const list = daysOf(practice, key, v.range === 'all' ? '' : daysBefore(today, RANGE_DAYS - 1));
+  v.list = list;
+  if (v.sel !== null && !(v.sel < list.length)) v.sel = null;
+  $('#histCsv').disabled = !Object.keys(practice.days).length;
+  const empty = $('#histEmpty');
+  empty.hidden = list.length > 0;
+  empty.textContent = `${v.range === 'all' ? '아직' : '최근 4주 동안'} ${keyName(key)} 기록이 없습니다. 판정한 공은 날마다 여기에 쌓입니다.`;
+  $('#histDays').hidden = !list.length;
+  const charts = $('#histCharts');
+  if (!list.length) {
+    fillTiles($('#histTiles'), []);
+    charts.replaceChildren();
+    $('#histTable').replaceChildren();
+    return;
+  }
+  const t = sumEntries(list.map((x) => x.e), v.mode);
+  const p = (k) => pctText(share(k, t.n));
+  fillTiles($('#histTiles'), [
+    { label: '연습한 날', value: `${list.length}일` },
+    { label: '공', value: `${t.n}개`, sub: t.unsure ? `놓쳤어요 ${t.unsure}` : '' },
+    { label: '인', value: p(t.in) },
+    ...(stroke
+      ? [{ label: '길게 아웃', value: p(t.long) }, { label: '옆으로 아웃', value: p(t.wide) }, { label: '평균 깊이', value: depthText(avgDepth(t)) }]
+      : [{ label: '길게', value: p(t.long) }, { label: '옆으로', value: p(t.wide) }, { label: '센터 쪽', value: p(t.center) }]),
+  ]);
+  // the charts: a figure each, drawn once it has its width
+  v.specs = chartSpecs(v.mode, list);
+  charts.replaceChildren(...v.specs.map((spec) => chartFigure(spec)));
+  drawCharts();
+  renderHistTable(list, stroke);
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+// Each chart's layout as last drawn (to tell which day a touch is on).
+const chartGeom = new WeakMap();
+function chartFigure(spec) {
+  const fig = document.createElement('figure');
+  fig.className = 'card chart';
+  const cap = document.createElement('figcaption');
+  const title = document.createElement('span');
+  title.className = 'c-title';
+  title.textContent = spec.title;
+  cap.append(title);
+  // (a legend for two series or more; one series is named by the title)
+  if (spec.series.length > 1) {
+    const legend = document.createElement('span');
+    legend.className = 'legend';
+    for (const s of spec.series) {
+      const item = document.createElement('span');
+      item.className = 'key';
+      const sw = document.createElement('i');
+      sw.className = `sw ${spec.kind} ${s.cls}`;
+      item.append(sw, document.createTextNode(s.name));
+      legend.append(item);
+    }
+    cap.append(legend);
+  }
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'chart-svg');
+  svg.setAttribute('tabindex', '0');
+  svg.setAttribute('role', 'img');
+  const read = document.createElement('p');
+  read.className = 'readout';
+  fig.append(cap, svg, read);
+  // A touch or the pointer picks the day nearest it (every chart and the
+  // table follow); arrow keys move it.
+  const pick = (e) => {
+    const g = chartGeom.get(svg);
+    if (!g) return;
+    const r = svg.getBoundingClientRect();
+    const x = (e.clientX - r.left) * (g.W / (r.width || g.W));
+    selectDay(Math.max(0, Math.min(g.N - 1, Math.floor((x - g.left) / g.sw))));
+  };
+  svg.addEventListener('pointerdown', pick);
+  svg.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse' || e.buttons) pick(e); });
+  svg.addEventListener('keydown', (e) => {
+    const n = histView.list.length, at = histView.sel ?? n - 1;
+    const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: n - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    selectDay(Math.max(0, Math.min(n - 1, to)));
+  });
+  return fig;
+}
+
+function selectDay(i) {
+  if (histView.sel === i) return;
+  histView.sel = i;
+  drawCharts();
+  for (const tr of document.querySelectorAll('#histTable tbody tr')) tr.classList.toggle('sel', Number(tr.dataset.i) === i);
+}
+
+function drawCharts() {
+  if (state.screen !== 'history') return;
+  const figs = document.querySelectorAll('#histCharts figure');
+  histView.specs.forEach((spec, k) => { if (figs[k]) drawChart(figs[k], spec, histView.list); });
+}
+
+// A top for the value axis: the peak rounded up to 1, 2, 3, 4, 5, 6 or 8
+// times a power of ten (so that half of it is a round number too).
+function niceTop(x) {
+  if (!(x > 0)) return 1;
+  const p = 10 ** Math.floor(Math.log10(x));
+  for (const m of [1, 2, 3, 4, 5, 6, 8, 10]) if (m * p >= x - 1e-9) return m * p;
+  return 10 * p;
+}
+// A bar with a rounded data end at the top, square at the baseline.
+const barPath = (x, y, w, h, r) => (r > 0.5
+  ? `M${x.toFixed(1)} ${(y + h).toFixed(1)}V${(y + r).toFixed(1)}Q${x.toFixed(1)} ${y.toFixed(1)} ${(x + r).toFixed(1)} ${y.toFixed(1)}H${(x + w - r).toFixed(1)}Q${(x + w).toFixed(1)} ${y.toFixed(1)} ${(x + w).toFixed(1)} ${(y + r).toFixed(1)}V${(y + h).toFixed(1)}Z`
+  : `M${x.toFixed(1)} ${y.toFixed(1)}h${w.toFixed(1)}v${h.toFixed(1)}h${(-w).toFixed(1)}Z`);
+
+// One chart: days across (one slot per day practised), values up; lines
+// (2 px, a dot per day where there is room, the last value written at the
+// end) or stacked bars (at most 24 px wide, 2 px of the surface between the
+// parts); hairline grid; a hairline across the day picked, whose values the
+// line under the chart reads out.
+function drawChart(fig, spec, list) {
+  const svg = fig.querySelector('svg');
+  // (the width it is shown at: styles.css sets it to that of the card)
+  const W = Math.max(220, Math.round(svg.getBoundingClientRect().width || 300));
+  const H = 172;
+  const left = 38, right = spec.kind === 'line' ? 42 : 12, topPad = 12, bottom = 24;
+  const pw = W - left - right, ph = H - topPad - bottom;
+  const N = list.length, sw = pw / N;
+  const xs = (i) => left + sw * (i + 0.5);
+  const vals = spec.series.map((s) => list.map((x) => { const y = s.get(x.e); return Number.isFinite(y) ? y : null; }));
+  const peak = spec.kind === 'stack'
+    ? Math.max(0, ...list.map((_, i) => vals.reduce((a, v) => a + (v[i] || 0), 0)))
+    : Math.max(0, ...vals.flat().filter((y) => y !== null));
+  let top = spec.max || niceTop(peak);
+  // (whole numbers at the grid lines: an even top for a count, at least 10%)
+  if (spec.unit === '개') top = Math.max(2, top % 2 ? top + 1 : top);
+  if (spec.unit === '%') top = Math.max(10, top);
+  const ys = (y) => topPad + ph - (y / top) * ph;
+  const f1 = (x) => x.toFixed(1);
+  let out = '';
+  for (const t of [0, top / 2, top]) {
+    out += `<line class="${t ? 'grid' : 'axis'}" x1="${left}" x2="${left + pw}" y1="${f1(ys(t))}" y2="${f1(ys(t))}"/>`;
+    out += `<text class="tick" x="${left - 6}" y="${f1(ys(t) + 4)}" text-anchor="end">${fmtValue(t, spec.unit === '개' ? '' : spec.unit)}</text>`;
+  }
+  // day labels: as many as fit, the first and the last always
+  const fit = Math.max(2, Math.floor(pw / 48));
+  const idx = N <= fit ? list.map((_, i) => i) : [...new Set([...Array(fit)].map((_, k) => Math.round((k * (N - 1)) / (fit - 1))))];
+  const years = new Set(list.map((x) => yearOf(x.day))).size > 1;
+  let lastYear = null;
+  for (const i of idx) {
+    const day = list[i].day, y = yearOf(day);
+    const text = years && y !== lastYear ? `${y}.${shortDay(day)}` : shortDay(day);
+    lastYear = y;
+    const anchor = N > 1 && i === 0 ? 'start' : N > 1 && i === N - 1 ? 'end' : 'middle';
+    const x = anchor === 'start' ? Math.max(2, xs(i) - 6) : anchor === 'end' ? Math.min(W - 2, xs(i) + 6) : xs(i);
+    out += `<text class="tick" x="${f1(x)}" y="${topPad + ph + 17}" text-anchor="${anchor}">${text}</text>`;
+  }
+  const sel = histView.sel ?? N - 1;
+  if (histView.sel !== null) out += `<line class="cross" x1="${f1(xs(sel))}" x2="${f1(xs(sel))}" y1="${topPad}" y2="${topPad + ph}"/>`;
+  if (spec.kind === 'stack') {
+    const bw = Math.min(24, Math.max(1, sw * 0.62));
+    list.forEach((_, i) => {
+      let base = 0;
+      const parts = spec.series.map((s, k) => [s, vals[k][i] || 0]).filter(([, y]) => y > 0);
+      parts.forEach(([s, y], k) => {
+        const y0 = ys(base), y1 = ys(base + y);
+        base += y;
+        const gap = k && y0 - y1 > 3 ? 2 : 0; // (the surface between parts)
+        const h = y0 - y1 - gap;
+        if (h <= 0) return;
+        const r = k === parts.length - 1 ? Math.min(4, bw / 2, h) : 0;
+        out += `<path class="bar ${s.cls}${i === sel && histView.sel !== null ? ' on' : ''}" d="${barPath(xs(i) - bw / 2, y1, bw, h, r)}"/>`;
+      });
+    });
+  } else {
+    const ends = [];
+    spec.series.forEach((s, k) => {
+      let d = '', pen = false, last = -1;
+      vals[k].forEach((y, i) => {
+        if (y === null) { pen = false; return; }
+        d += `${pen ? 'L' : 'M'}${f1(xs(i))} ${f1(ys(y))}`;
+        pen = true;
+        last = i;
+      });
+      if (d) out += `<path class="line ${s.cls}" d="${d}"/>`;
+      vals[k].forEach((y, i) => {
+        if (y === null || (sw < 9 && i !== last && i !== sel)) return;
+        out += `<circle class="dot ${s.cls}" cx="${f1(xs(i))}" cy="${f1(ys(y))}" r="4"/>`;
+      });
+      if (last >= 0) ends.push({ y: ys(vals[k][last]), x: xs(last), text: fmtValue(vals[k][last], spec.unit) });
+    });
+    // the last value at the end of each line, unless two would meet
+    // (then the legend and the read-out carry them)
+    const apart = ends.every((a, i) => ends.every((b, j) => i === j || Math.abs(a.y - b.y) >= 13));
+    if (apart) for (const e of ends) out += `<text class="end" x="${f1(e.x + 8)}" y="${f1(e.y + 4)}">${e.text}</text>`;
+  }
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('width', String(W));
+  svg.setAttribute('height', String(H));
+  svg.innerHTML = out;
+  chartGeom.set(svg, { W, left, sw, N });
+  // what the chart shows, for a screen reader (the table holds every day)
+  const day = list[sel].day;
+  const readout = `${dayLabel(day)} · ${spec.series.map((s, k) => `${s.name} ${fmtValue(vals[k][sel], spec.unit)}`).join(' · ')}`;
+  svg.setAttribute('aria-label', `${spec.title}, ${N}일. ${readout}`);
+  fig.querySelector('.readout').textContent = readout;
+}
+
+function renderHistTable(list, stroke) {
+  const pc = (k, n) => pctText(share(k, n));
+  const thisYear = new Date().getFullYear();
+  const cols = [
+    ['날짜', (x) => rowDay(x.day, thisYear)],
+    ['공', (x) => x.e.n],
+    ['인', (x) => pc(x.e.in, x.e.n)],
+    ...(stroke
+      ? [['길게 아웃', (x) => pc(x.e.long, x.e.n)], ['평균 깊이', (x) => depthText(avgDepth(x.e))], ['짧음', (x) => x.e.short], ['옆으로 아웃', (x) => x.e.wide]]
+      : [['길게', (x) => x.e.long], ['옆으로', (x) => x.e.wide], ['센터 쪽', (x) => x.e.center], ['라인 근처', (x) => x.e.near]]),
+    ['놓쳤어요', (x) => x.e.unsure],
+  ];
+  const table = $('#histTable');
+  const head = document.createElement('thead');
+  const hr = document.createElement('tr');
+  for (const [name] of cols) { const th = document.createElement('th'); th.scope = 'col'; th.textContent = name; hr.append(th); }
+  head.append(hr);
+  const body = document.createElement('tbody');
+  // newest first; a row picks its day in the charts
+  for (let i = list.length - 1; i >= 0; i--) {
+    const tr = document.createElement('tr');
+    tr.dataset.i = String(i);
+    if (i === histView.sel) tr.classList.add('sel');
+    cols.forEach(([, get], k) => {
+      const td = document.createElement(k ? 'td' : 'th');
+      if (!k) td.scope = 'row';
+      td.textContent = String(get(list[i]));
+      tr.append(td);
+    });
+    tr.addEventListener('click', () => selectDay(i));
+    body.append(tr);
+  }
+  table.replaceChildren(head, body);
+}
+
+// The whole history as a CSV file (a download made in the page: no
+// connection needed).
+function saveHistoryCSV() {
+  flushCalls();
+  const blob = new Blob([historyCSV(practice)], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `servecall-history-${dayKey(Date.now())}.csv`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+function bindHistory() {
+  $('#historyBtn')?.addEventListener('click', openHistory);
+  $('#histBack')?.addEventListener('click', () => show('home'));
+  const seg = (sel, attr, apply) => $(sel)?.addEventListener('click', (e) => {
+    const b = e.target.closest(`[data-${attr}]`);
+    if (!b) return;
+    apply(b.dataset[attr]);
+    histView.sel = null;
+    renderHistory();
+  });
+  seg('#histMode', 'mode', (x) => { if (MODE_KEYS.includes(x)) histView.mode = x; });
+  seg('#histLines', 'lines', (x) => { if (LINES.includes(x)) histView.lines = x; });
+  seg('#histRange', 'range', (x) => { if (x === '4w' || x === 'all') histView.range = x; });
+  $('#histCsv')?.addEventListener('click', saveHistoryCSV);
+  $('#runCard')?.addEventListener('click', () => { $('#runCard').hidden = true; });
+}
+
 // ------------------------------------------------------------------ wiring --
 
 function bindHome() {
@@ -1992,14 +2628,23 @@ function bindJudge() {
     startCalibration({ keepPoints: true });
   };
   $('#clearStats').onclick = () => {
-    const key = pipe.mode.key; // (each mode's stats are cleared on their own)
-    state.since[key] = Date.now(); // kept in memory too: storage can be unavailable
-    saveJSON(SINCE_KEYS[key], state.since[key]);
+    const key = activeKey(), now = Date.now(); // (each practice's stats are cleared on their own)
+    // The day's history loses the calls the stats lose: those counted since
+    // midnight or since the clearing before. (So "today" is the same number
+    // on this screen, on the card at the end and in the history.)
+    const from = Math.max(state.since[key] || 0, dayStart(now));
+    for (const c of state.calls) if (c.at >= from && c.at < now && keyOf(c) === key) countInto(practice, c, -1);
+    state.since[key] = now; // kept in memory too: storage can be unavailable
+    saveJSON(SINCE_KEYS[key], now);
+    saveCalls();
+    // (this run and this set count from here too)
+    if (state.run?.key === key) state.run = { key, start: now, e: emptyEntry(modeOfKey(key)) };
+    if (state.set?.key === key) state.set = newSet(key);
     state.last = null; state.lastCall = null;
     renderStats();
     renderCourt();
     renderVerdict(null);
-    toast('기록을 지웠습니다.');
+    toast(`오늘 ${keyName(key)} 기록을 지웠습니다.`);
   };
   $('#debugBtn').onclick = () => {
     state.debug = !state.debug;
@@ -2015,6 +2660,7 @@ function bindJudge() {
     voice.hush();
     state.last = null; state.lastCall = null; // the next session starts from "waiting", not from the last call
     show('home');
+    endRun(); // (its card, over the home screen)
   };
   $('#dimBtn').onclick = () => { $('#dim').hidden = false; };
   $('#dim').onclick = () => { $('#dim').hidden = true; };
@@ -2022,7 +2668,7 @@ function bindJudge() {
   video.addEventListener('seeking', () => pipe.resetState());
   video.addEventListener('ended', () => { if (state.source === 'file') toast('영상이 끝났습니다.'); });
   video.addEventListener('resize', onVideoSize);
-  window.addEventListener('resize', () => requestAnimationFrame(drawOverlay));
+  window.addEventListener('resize', () => requestAnimationFrame(() => { drawOverlay(); drawCharts(); }));
 }
 
 applyModeUI();
@@ -2031,6 +2677,7 @@ bindModes();
 bindHome();
 bindCalibration();
 bindJudge();
+bindHistory();
 renderStats();
 
 // Offline support: keep a copy of the app for courts without reception.
@@ -2053,4 +2700,18 @@ window.__servecall = {
   finish: () => finishCalibration(),
   saveCalls: () => flushCalls(),
   emit: (ev) => (ev.type === 'unsure' ? onUnsure(ev) : onCall(ev)), // (an event as the pipeline gives it)
+  // The practice history, and a call record (with its own time) stored and
+  // counted as a judged call is - but not into a run or a set.
+  practice,
+  record(rec) {
+    storeCall({ ...rec });
+    if (state.screen === 'history') renderHistory();
+  },
+  history: { view: histView, open: () => openHistory() },
+  // The quiet time that ends a set (ms; normally SET_IDLE_MS).
+  setIdle(ms) {
+    setTiming.idleMs = ms;
+    if (setTimer) startSetWatch();
+  },
+  overlay: overlayInfo,
 };

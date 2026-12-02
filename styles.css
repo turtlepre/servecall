@@ -22,6 +22,23 @@
   --radius: 12px;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", "Apple SD Gothic Neo", sans-serif;
   --mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
+  /* history charts: one colour per thing counted, the same in every chart.
+     Checked with the data-viz palette validator on this surface (and the
+     dark steps on the dark surface): lightness band, chroma, colour-blind
+     separation of neighbours, contrast (orange, aqua and magenta are below
+     3:1 here, so every value is also in the table and the read-out) */
+  --c-in: #257de0;
+  --c-long: #f47230;
+  --c-wide: #00b894;
+  --c-center: #6a4ce2;
+  --c-net: #ee7fac;
+  --c-depth: #008a17;
+  --c-unsure: #f2a600;
+  --c-volume: #7b8a82;
+  --c-grid: #e4e9e5;
+  --c-axis: #bcc6c0;
+  --good-ink: #006c10;
+  --bad-ink: #c0332b;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -32,6 +49,18 @@
     --muted: #94a49b;
     --rule: #26342c;
     --accent: #d6f000;
+    --c-in: #338ced;
+    --c-long: #e76624;
+    --c-wide: #00a888;
+    --c-center: #9887ef;
+    --c-net: #e24d8b;
+    --c-depth: #0aac23;
+    --c-unsure: #d28e05;
+    --c-volume: #7f8f87;
+    --c-grid: #24312a;
+    --c-axis: #3d4c44;
+    --good-ink: #53c556;
+    --bad-ink: #f0726b;
     color-scheme: dark;
   }
 }
@@ -42,6 +71,18 @@
   --muted: #94a49b;
   --rule: #26342c;
   --accent: #d6f000;
+  --c-in: #338ced;
+  --c-long: #e76624;
+  --c-wide: #00a888;
+  --c-center: #9887ef;
+  --c-net: #e24d8b;
+  --c-depth: #0aac23;
+  --c-unsure: #d28e05;
+  --c-volume: #7f8f87;
+  --c-grid: #24312a;
+  --c-axis: #3d4c44;
+  --good-ink: #53c556;
+  --bad-ink: #f0726b;
   color-scheme: dark;
 }
 
@@ -170,6 +211,72 @@ button, select, input { font: inherit; color: inherit; }
 .check-row { display: flex; gap: 10px; align-items: flex-start; color: var(--muted); font-size: 14px; }
 .check-row input { width: 22px; height: 22px; margin: 0; flex: none; accent-color: var(--court); }
 .fine { color: var(--muted); font-size: 13px; margin: 0; }
+/* the stroke camera guide draws the court chosen (app.js applyModeUI) */
+body:not([data-lines="singles"]) .lines-singles, body[data-lines="singles"] .lines-doubles { display: none; }
+
+/* ---- practice history ---- */
+#history { min-height: 100%; }
+/* (no part as wide as its content: the day table scrolls in its card) */
+.hist-wrap > * { min-width: 0; }
+.hist-head { display: flex; align-items: center; gap: 12px; }
+.hist-head h1 { font-size: 24px; font-weight: 800; letter-spacing: -0.01em; }
+/* the filters: one row above everything they scope (it wraps on a phone) */
+.hist-filters { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; }
+.hist-filters .segmented button { min-width: 72px; padding: 0 14px; font-size: 15px; }
+.hist-empty { margin: 0; color: var(--muted); }
+.hist-charts { display: grid; gap: 12px; }
+/* (two charts side by side where they still get 380 px each) */
+@media (min-width: 840px) { .hist-charts { grid-template-columns: 1fr 1fr; } .hist-charts .chart:last-child:nth-child(odd) { grid-column: 1 / -1; } }
+.chart { margin: 0; padding: 12px 14px 10px; display: grid; gap: 6px; min-width: 0; }
+.chart figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 12px; }
+.c-title { font-weight: 700; font-size: 15px; }
+.legend { display: inline-flex; flex-wrap: wrap; gap: 2px 12px; font-size: 13px; color: var(--muted); }
+.legend .key { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+/* a swatch like the mark: a short line for a line, a block for a bar */
+.legend .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: currentColor; }
+.legend .sw.line { height: 2px; width: 16px; border-radius: 1px; }
+.chart-svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y; }
+.chart-svg:focus { outline: none; }
+.chart-svg:focus-visible { outline: 3px solid var(--ball); outline-offset: 2px; border-radius: 4px; }
+.chart-svg .grid { stroke: var(--c-grid); stroke-width: 1; }
+.chart-svg .axis { stroke: var(--c-axis); stroke-width: 1; }
+.chart-svg .tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart-svg .end { fill: var(--ink); font-size: 12px; font-weight: 650; }
+.chart-svg .cross { stroke: var(--muted); stroke-width: 1; }
+.chart-svg .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+/* the 2 px ring of the surface keeps a dot clear of the line it sits on */
+.chart-svg .dot { stroke: var(--surface); stroke-width: 2; }
+.chart-svg .bar { stroke: none; }
+.chart-svg .bar.on { filter: brightness(1.18); }
+.c-in { color: var(--c-in); stroke: var(--c-in); fill: var(--c-in); }
+.c-long { color: var(--c-long); stroke: var(--c-long); fill: var(--c-long); }
+.c-wide { color: var(--c-wide); stroke: var(--c-wide); fill: var(--c-wide); }
+.c-center { color: var(--c-center); stroke: var(--c-center); fill: var(--c-center); }
+.c-net { color: var(--c-net); stroke: var(--c-net); fill: var(--c-net); }
+.c-depth { color: var(--c-depth); stroke: var(--c-depth); fill: var(--c-depth); }
+.c-unsure { color: var(--c-unsure); stroke: var(--c-unsure); fill: var(--c-unsure); }
+.c-volume { color: var(--c-volume); stroke: var(--c-volume); fill: var(--c-volume); }
+.readout { margin: 0; font-size: 13px; color: var(--muted); min-height: 1.5em; font-variant-numeric: tabular-nums; }
+.hist-days h2 { font-size: 17px; font-weight: 700; margin-bottom: 8px; }
+.table-scroll { overflow-x: auto; }
+.hist-table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+.hist-table th, .hist-table td { padding: 6px 8px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--rule); }
+.hist-table thead th { color: var(--muted); font-weight: 600; font-size: 12px; }
+.hist-table tbody th { text-align: left; font-weight: 600; }
+.hist-table thead th:first-child { text-align: left; }
+.hist-table tbody tr { cursor: pointer; }
+.hist-table tbody tr.sel { background: color-mix(in srgb, var(--ball) 22%, transparent); }
+.hist-actions { display: grid; gap: 6px; justify-items: start; }
+
+/* stat tiles (the history's range, the card at the end of judging) */
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
+.tile { display: grid; align-content: start; gap: 2px; padding: 8px 10px; border-radius: 10px; background: var(--surface); border: 1px solid var(--rule); min-width: 0; }
+.tile .t-lbl { font-size: 12px; color: var(--muted); }
+.tile .t-val { font-size: 22px; font-weight: 750; line-height: 1.15; white-space: nowrap; }
+.tile .t-sub { font-size: 12px; color: var(--muted); }
+.tile .t-delta { font-size: 13px; font-weight: 700; color: var(--muted); }
+.tile .t-delta.good { color: var(--good-ink); }
+.tile .t-delta.bad { color: var(--bad-ink); }
 
 /* The video element waits here until a camera screen adopts it. */
 body > video { display: none; }
@@ -330,6 +437,7 @@ body[data-mode="stroke"] .court-wrap { grid-template-columns: minmax(104px, 128p
 .court.stroke .net { stroke-width: 0.12; stroke-dasharray: 0.36 0.24; }
 .court.stroke .lbl { font-size: 0.78px; }
 .court.stroke .lbl.small { font-size: 0.62px; fill: rgba(255,255,255,0.6); }
+.court .alley { fill: rgba(214, 240, 0, 0.08); }
 .court.stroke .dot { stroke-width: 0.06; }
 .court.stroke .dot.near { stroke-width: 0.12; }
 .court.stroke .dot.last { stroke-width: 0.14; }
@@ -349,6 +457,8 @@ body[data-mode="stroke"] .court-wrap { grid-template-columns: minmax(104px, 128p
 .stats dt { font-size: 13px; color: var(--muted); white-space: nowrap; }
 .stats dd { margin: 0 0 0 auto; font-size: 20px; font-weight: 750; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .detail { margin: 0; font-size: 13px; color: var(--muted); word-break: keep-all; }
+/* the last set summary, until the next (app.js sumUpSet) */
+.set-note { color: var(--ink); }
 .sens { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: center; font-size: 14px; font-weight: 600; }
 .sens input { width: 100%; accent-color: var(--court); }
 .sens-ends { grid-column: 2; font-size: 11px; color: var(--muted); font-weight: 400; }
@@ -428,6 +538,14 @@ body.file-mode .file-only { display: inline-flex; }
 }
 .modal-card p { margin: 0; color: var(--muted); }
 .count { font-size: 64px; font-weight: 850; font-variant-numeric: tabular-nums; color: var(--accent); }
+/* the card when judging ends: a tap anywhere puts it away */
+.run-card { cursor: pointer; z-index: 25; }
+.run-card .modal-card { width: min(480px, 100%); max-height: calc(100% - 32px); overflow-y: auto; text-align: left; gap: 10px; }
+.run-card h2 { font-size: 22px; font-weight: 800; }
+.run-card .run-sub { margin-top: -6px; }
+.run-card .run-h { margin: 4px 0 0; font-size: 15px; font-weight: 700; }
+.run-card .tile { background: var(--bg); }
+.run-card .run-close { text-align: center; }
 .dim {
   position: fixed; inset: 0;
   background: rgba(0, 0, 0, 0.96);

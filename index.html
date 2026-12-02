@@ -40,6 +40,7 @@
       <button id="startCam" class="btn primary big">카메라로 시작</button>
       <button id="soundTestBtn" class="btn">소리 테스트</button>
       <label class="btn file">영상 파일로 테스트<input id="fileInput" type="file" accept="video/*" hidden></label>
+      <button id="historyBtn" class="btn">기록</button>
     </div>
 
     <section class="card guide serve-only" aria-labelledby="guideTitle">
@@ -77,9 +78,11 @@
     <section class="card guide stroke-only" aria-labelledby="guideStrokeTitle" hidden>
       <h2 id="guideStrokeTitle">카메라 두는 곳</h2>
       <div class="guide-body">
-        <svg class="court-guide" viewBox="-7.5 -9.8 19 39.3" role="img" aria-label="코트 위에서 본 카메라 위치. 나는 아래쪽 베이스라인에서 치고, 공은 위쪽 반대편 코트에 떨어집니다. 카메라는 위쪽 오른쪽 뒤 펜스 코너에 높이 두고, 대각선으로 반대편 사이드라인 쪽 서비스라인 뒤를 향하게 합니다. 네트 쪽 자리는 네트를 2.5~3m 지난 옆 펜스입니다.">
+        <svg class="court-guide" viewBox="-7.5 -9.8 19 39.3" role="img" aria-label="코트 위에서 본 카메라 위치. 나는 아래쪽 베이스라인에서 치고, 공은 위쪽 반대편 코트에 떨어집니다. 복식으로 판정하면 양쪽 앨리도 판정 영역입니다. 카메라는 위쪽 오른쪽 뒤 펜스 코너에 높이 두고, 대각선으로 반대편 사이드라인 쪽 서비스라인 뒤를 향하게 합니다. 네트 쪽 자리는 네트를 2.5~3m 지난 옆 펜스입니다.">
           <rect x="-5.5" y="-0.1" width="11" height="24" class="g-court"/>
-          <rect x="-4.1" y="0" width="8.2" height="11.9" class="g-target"/>
+          <rect x="-4.1" y="0" width="8.2" height="11.9" class="g-target lines-singles"/>
+          <rect x="-5.5" y="0" width="11" height="11.9" class="g-target lines-doubles"/>
+          <path d="M-5.5 0V23.8M5.5 0V23.8" class="g-lines"/>
           <rect x="-4.1" y="0" width="8.2" height="23.8" class="g-lines"/>
           <line x1="-5.5" y1="11.9" x2="5.5" y2="11.9" class="g-net"/>
           <line x1="-4.1" y1="5.5" x2="4.1" y2="5.5" class="g-lines"/>
@@ -101,10 +104,18 @@
             <li><b>뒤 펜스 코너</b>: 반대편 코트 뒤 펜스 코너에 둡니다. 베이스라인 뒤 5~6m, 복식 라인 바깥 3m쯤입니다.</li>
             <li><b>높이</b>: 최대한 높게. 펜스 클램프로 2.5~3m에 걸면 좋습니다. 낮을수록 라인 근처와 깊이 판정이 흔들립니다.</li>
             <li><b>1배 렌즈, 줌 최소</b>로 두고, 대각선으로 반대편 사이드라인 쪽 서비스라인 조금 뒤를 향하게 합니다. 베이스라인 뒤 3m까지 화면에 들어와야 길게 나간 공도 판정합니다(모서리를 찍으면 화면에 1·2·3m 표시가 나옵니다).</li>
+            <li><b>복식</b>으로 판정하면 양쪽 <b>앨리</b>(단식 라인과 복식 라인 사이)와 복식 라인 바깥까지 화면에 들어와야 합니다. 카메라 쪽 앨리가 화면 가장자리에 걸리기 쉬우니, 모서리를 찍은 뒤 노랗게 칠해진 앨리가 화면 안에 있는지 보세요.</li>
             <li>폰은 <b>가로</b>로 <b>단단히</b> 고정하고, <b>밝은 낮</b>에 쓰세요. 프레임은 <b>60fps</b>(설정 → 프레임, 기본값)로 두세요. 30fps에서는 떨림에 판정 위치가 두 배쯤 더 흔들립니다.</li>
             <li>카메라는 치는 자리에서 30m 넘게 떨어집니다. 이어폰을 이 폰에 연결하고 <b>소리 테스트</b>로 들리는지 확인하세요.</li>
             <li>"인. 1미터 50 안쪽"(베이스라인에서 잰 깊이), "인. 짧아요"(서비스라인 앞), "아웃. 길게 30센티"처럼 알려 줍니다. 공은 봤는데 판정하지 못하면 <b>"놓쳤어요"</b>라고 합니다.</li>
           </ol>
+          <div class="end-pick">
+            <p class="end-title" id="linesTitle">판정할 코트</p>
+            <div id="linesSeg" class="segmented two-line" role="radiogroup" aria-labelledby="linesTitle">
+              <button type="button" role="radio" data-lines="doubles" aria-checked="true"><b>복식</b><small>앨리(복식 라인 안)까지 인</small></button>
+              <button type="button" role="radio" data-lines="singles" aria-checked="false"><b>단식</b><small>단식 라인 안만 인</small></button>
+            </div>
+          </div>
           <div class="end-pick">
             <p class="end-title" id="endTitle">카메라를 둔 쪽</p>
             <div id="endSeg" class="segmented two-line" role="radiogroup" aria-labelledby="endTitle">
@@ -132,9 +143,45 @@
         <div class="check-row"><input id="setKeep" type="checkbox"><span>들리지 않는 아주 작은 소리를 계속 보내 블루투스가 잠들지 않게 합니다</span></div>
         <label for="setSnap">라인 자동 맞춤</label>
         <div class="check-row"><input id="setSnap" type="checkbox"><span>찍은 모서리 주변에서 흰 라인을 찾아 정밀하게 보정합니다</span></div>
+        <label for="setSummary">세트 요약 말하기</label>
+        <div class="check-row"><input id="setSummary" type="checkbox"><span>공을 10개 이상 판정한 뒤 20초 동안 공이 없으면 그 세트를 한 문장으로 알려 줍니다("이번 세트 서브 32개, 인 22개, …"). 알림이 "효과음만"이면 화면에만 씁니다</span></div>
       </div>
     </details>
     <p class="fine">영상은 이 폰 안에서만 분석하고 어디로도 보내지 않습니다.</p>
+  </div>
+</main>
+
+<main id="history" class="screen" hidden>
+  <div class="home-wrap hist-wrap">
+    <header class="hist-head">
+      <button id="histBack" class="btn">뒤로</button>
+      <h1>연습 기록</h1>
+    </header>
+    <div class="hist-filters">
+      <div id="histMode" class="segmented" role="radiogroup" aria-label="연습 종류">
+        <button type="button" role="radio" data-mode="serve" aria-checked="true">서브</button>
+        <button type="button" role="radio" data-mode="stroke" aria-checked="false">스트로크</button>
+      </div>
+      <div id="histLines" class="segmented" role="radiogroup" aria-label="판정한 코트" hidden>
+        <button type="button" role="radio" data-lines="doubles" aria-checked="true">복식</button>
+        <button type="button" role="radio" data-lines="singles" aria-checked="false">단식</button>
+      </div>
+      <div id="histRange" class="segmented" role="radiogroup" aria-label="기간">
+        <button type="button" role="radio" data-range="4w" aria-checked="true">최근 4주</button>
+        <button type="button" role="radio" data-range="all" aria-checked="false">전체</button>
+      </div>
+    </div>
+    <div id="histTiles" class="tiles"></div>
+    <p id="histEmpty" class="hist-empty" hidden></p>
+    <div id="histCharts" class="hist-charts"></div>
+    <section id="histDays" class="card hist-days" aria-labelledby="histDaysTitle">
+      <h2 id="histDaysTitle">날짜별</h2>
+      <div class="table-scroll"><table id="histTable" class="hist-table"></table></div>
+    </section>
+    <div class="hist-actions">
+      <button id="histCsv" class="btn">CSV로 저장</button>
+      <p class="fine">서브와 스트로크의 모든 기록을 날짜별로 한 파일에 저장합니다. 기록은 이 폰에만 있고, 공마다의 기록과 달리 지워지지 않고 남습니다.</p>
+    </div>
   </div>
 </main>
 
@@ -222,6 +269,7 @@
       </div>
     </div>
     <div id="depthHist" class="hist stroke-only" role="img" aria-label="깊이별 공 수" hidden></div>
+    <p id="setNote" class="detail set-note" hidden></p>
     <label class="sens"><span>감도</span><input id="sens" type="range" min="15" max="60" step="1"><span class="sens-ends">둔하게 · 민감하게</span></label>
     <div class="panel-actions">
       <button id="recalib" class="btn">다시 맞추기</button>
@@ -245,6 +293,19 @@
     <p class="stroke-only" hidden>이 폰을 카메라 자리에 두고 공을 칠 자리(내 베이스라인)로 걸어가세요. 카메라가 치는 자리에서 30m 넘게 떨어질 수 있습니다. 2초마다 숫자를 읽습니다(2분 동안). 숫자가 끊기거나 건너뛰면 블루투스 거리가 부족한 것입니다. 그때는 카메라를 더 높이 올리거나, 설정 → 알림을 "효과음만"으로 하고 이어폰 연결을 끊은 뒤 폰 스피커 볼륨을 최대로 해 보세요.</p>
     <div id="soundCount" class="count">0</div>
     <button id="soundStop" class="btn primary">멈추기</button>
+  </div>
+</div>
+
+<div id="runCard" class="modal run-card" role="dialog" aria-modal="true" aria-labelledby="runTitle" hidden>
+  <div class="modal-card">
+    <h2 id="runTitle">이번 연습</h2>
+    <p id="runSub" class="run-sub"></p>
+    <div id="runTiles" class="tiles"></div>
+    <p id="runDetail" class="detail"></p>
+    <h3 class="run-h">오늘 합계</h3>
+    <div id="runToday" class="tiles"></div>
+    <p id="runCompare" class="fine"></p>
+    <p class="fine run-close">화면을 누르면 닫힙니다</p>
   </div>
 </div>
 
