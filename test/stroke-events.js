@@ -1,6 +1,10 @@
 // What gets announced in stroke mode, with ideal detections:
 //   node test/stroke-events.js           all checks
 //   node test/stroke-events.js --quick   fewer balls and spots (used by npm test)
+//   ... --streak [--shutter 60]          the same on the night path: each
+//     detection is the streak a ball smeared over the exposure leaves
+//     (test/night-ideal.js), given to the night detector's place with the
+//     pipeline's night setting 'on' and the shutter reported
 //
 // The detector is replaced by each ball's projected position plus a little
 // pixel noise (inside the frame and the processed region), so thousands of
@@ -16,9 +20,12 @@ import { Pipeline } from '../src/pipeline.js';
 import { getMode } from '../src/modes.js';
 import { rng, ballAt, cutAtNet, strokeTruth, aimStroke, NET_Y, BALL_R } from './sim.js';
 import { CONFIGS, makeStrokes, strokeCamera, strokeTaps, machineRally, nextCourtBall, looseBall, intoNet } from './stroke-accuracy.js';
+import { streakOf, streakCandidate, projector } from './night-ideal.js';
 
 const quick = process.argv.includes('--quick');
 const verbose = process.argv.includes('--verbose');
+const STREAK = process.argv.includes('--streak');
+const SHUTTER = 1 / Number(process.argv.includes('--shutter') ? process.argv[process.argv.indexOf('--shutter') + 1] : 60);
 const W = 1280, H = 720;
 let failed = 0;
 const check = (name, ok, detail = '') => {
@@ -34,12 +41,18 @@ const check = (name, ok, detail = '') => {
 // the pipeline processes; drop: share of frames not processed at all, at
 // random (a phone that cannot keep up). Returns the events, each with `at`
 // (the frame time it was given out at).
-export function scene({ cfg = 'FENCE30', fps = 30, sigma = 0.5, pmiss = 0, drop = 0, seed = 5, balls, tEnd, mirror = false, settings = {}, mode = 'stroke', onFrame = null, make = (o) => new Pipeline(o) }) {
+// streak: detections on the night path (--streak, see the top); along: their
+// error along the streak, per px of its length.
+export function scene({ cfg = 'FENCE30', fps = 30, sigma = 0.5, pmiss = 0, drop = 0, seed = 5, balls, tEnd, mirror = false, settings = {}, mode = 'stroke', onFrame = null, make = (o) => new Pipeline(o), streak = STREAK, shutter = SHUTTER, along = 0.02 }) {
   const cam = strokeCamera(CONFIGS[cfg]);
-  const pipe = make({ mode, ...settings });
+  const pipe = make(streak ? { mode, ...settings, night: 'on' } : { mode, ...settings });
   pipe.setCalibration(strokeTaps(cam, mirror), W, H, { cameraEnd: CONFIGS[cfg].end || 'back' });
   let cur = [];
-  pipe.detector.process = () => cur;
+  if (streak) {
+    pipe.setExposure(shutter, { from: 'camera', at: 0 });
+    pipe.nightDetector.process = () => cur;
+  } else pipe.detector.process = () => cur;
+  const proj = streak ? projector(cam, mirror) : null;
   const rm = rng(seed + 1), rn = rng(seed + 2), rd = rng(seed + 3);
   const dt = 1 / fps;
   const ev = [];
@@ -53,6 +66,12 @@ export function scene({ cfg = 'FENCE30', fps = 30, sigma = 0.5, pmiss = 0, drop 
       if (tl < T[0] || tl > T[T.length - 1]) continue;
       if (b.hide && b.hide(tl)) continue;
       if (pmiss && rm() < pmiss) continue;
+      if (streak) {
+        const st = streakOf(proj, b.traj, tl, shutter);
+        if (!st || st.x < 0 || st.x >= W || st.y < 0 || st.y >= H || st.x < roi.x || st.x >= roi.x + roi.w || st.y < roi.y || st.y >= roi.y + roi.h) continue;
+        cur.push({ ...streakCandidate(st, roi, sx, sy, rn, { sigma, along }), ball: bi });
+        continue;
+      }
       const P = ballAt(b.traj, tl);
       const q = cam.project(mirror ? [-P[0], P[1], P[2]] : P);
       if (!q) continue;
@@ -162,6 +181,7 @@ export const spaced = (list, gap, t0 = 0.5) => list.map((s, i) => ({ ...s, role:
 export const lastT = (balls) => Math.max(...balls.map((b) => b.t0 + b.traj.T[b.traj.T.length - 1])) + 1;
 
 function main() {
+  if (STREAK) console.log(`streak detections on the night path, shutter 1/${Math.round(1 / SHUTTER)} s\n`);
   // --- the ball mix at a practice pace
   const N = quick ? 60 : 240;
   const mix = makeStrokes(N, 101, { tMax: 4.5 });
