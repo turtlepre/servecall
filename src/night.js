@@ -708,6 +708,7 @@ export const NIGHT_AUTO = Object.freeze({
   // about 0.7 of a streak, the night detector all of it)
   dayGain: 1.4, nightGain: 1.0,
   window: 5, // balls the estimate is the median of
+  keep: 50, // balls kept (the last ones; a session runs to hundreds)
 });
 
 export class NightAuto {
@@ -719,12 +720,12 @@ export class NightAuto {
   // Forgets the balls seen (a new camera stream or video file).
   reset() {
     this.open = new Map(); // track -> { e: [E_s samples], night, t }
-    this.balls = []; // { t, e, night, n } (per-ball medians, oldest first)
+    this.balls = []; // { t, e, night, n } (per-ball medians, oldest first; the last `keep`)
     this.runOn = 0;
     this.runDark = 0;
     this.runOff = 0;
     this.raised = false;
-    this.seen = 0; // balls taken into account by decide()
+    this.seen = 0; // balls[0 .. seen - 1] are taken into account by decide()
   }
 
   // One frame: t, the tracker's tracks, the frame's candidates (full px; on
@@ -773,7 +774,14 @@ export class NightAuto {
     if (rec.e.length < this.minSamples) return;
     const s = [...rec.e].sort((x, y) => x - y);
     this.balls.push({ t: rec.t, e: s[s.length >> 1], night: rec.night, n: s.length });
-    if (this.balls.length > 50) this.balls.shift();
+    // (seen counts from the oldest ball kept: it moves back with each one
+    // dropped, else decide() would take no new ball into account once
+    // `keep` balls had been measured since the camera started, and 'auto'
+    // could no longer follow the light as the sun sets during play)
+    if (this.balls.length > this.keep) {
+      this.balls.shift();
+      if (this.seen > 0) this.seen--;
+    }
   }
 
   // The camera's reading (s, or null: none, or set aside): a fast one raises

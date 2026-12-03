@@ -308,9 +308,10 @@ export function contract(check) {
   // step(n) processes n frames at 30 fps and returns what came out (events
   // with the index of their serve, ball). dayE: the day detector's blobs
   // carry second moments (as with moments: true) for a stretch of dayE
-  // seconds (null: none); hide(i): serve i is not seen from just after its
-  // bounce on (lost there, on either path).
-  const make = (opts, { dayE = null, hide = () => false } = {}) => {
+  // seconds (null: none; or a function of the serve's index); hide(i):
+  // serve i is not seen from just after its bounce on (lost there, on
+  // either path); list: the serves (by default the 12 above).
+  const make = (opts, { dayE = null, hide = () => false, list = serves } = {}) => {
     const pipe = new Pipeline(opts);
     const roi = pipe.setCalibration(taps, W, H).roi;
     const sx = roi.w / roi.outW, sy = roi.h / roi.outH, rn = rng(5);
@@ -322,17 +323,17 @@ export function contract(check) {
       for (let j = 0; j < n; j++, k++) {
         const t = k / 30, i = Math.floor((t - 0.5) / 3.5);
         cur = []; curN = [];
-        if (i >= 0 && i < serves.length) {
-          const s = serves[i], tl = t - 0.5 - 3.5 * i + s.traj.contact.t - 0.6;
+        if (i >= 0 && i < list.length) {
+          const s = list[i], tl = t - 0.5 - 3.5 * i + s.traj.contact.t - 0.6, dE = typeof dayE === 'function' ? dayE(i) : dayE;
           if (tl >= s.traj.T[0] && tl <= s.traj.T[s.traj.T.length - 1] && !(hide(i) && tl > s.traj.contact.t + 0.02)) {
             const q = cam.project(ballAt(s.traj, tl));
             if (q && q[0] > roi.x && q[0] < roi.x + roi.w && q[1] > roi.y && q[1] < roi.y + roi.h) {
               const c = { x: (q[0] - roi.x) / sx, y: (q[1] - roi.y) / sy, area: 12, w: 4, h: 4, weight: 600 };
-              const q2 = dayE ? cam.project(ballAt(s.traj, tl + 0.001)) : null;
+              const q2 = dE ? cam.project(ballAt(s.traj, tl + 0.001)) : null;
               if (q2) {
-                // (a blob stretched by dayE along the image motion, 2 px wide)
+                // (a blob stretched by dE along the image motion, 2 px wide)
                 const dx = (q2[0] - q[0]) / sx, dy = (q2[1] - q[1]) / sy, v = Math.hypot(dx, dy) / 0.001, ux = dx / (v * 0.001), uy = dy / (v * 0.001);
-                const along = (dayE * v) ** 2 / 12 + 1, across = 1;
+                const along = (dE * v) ** 2 / 12 + 1, across = 1;
                 c.mom = { xx: along * ux * ux + across * uy * uy, yy: along * uy * uy + across * ux * ux, xy: (along - across) * ux * uy };
               }
               cur = [c];
@@ -453,6 +454,30 @@ export function contract(check) {
   check('contract: the frames\' rule (three at 1/217 s, two at 1/133 s, five after a fast reading, back at 1/400 s) and a reading contradicted',
     Object.values(ruleOk).every(Boolean) && contraOk, `${JSON.stringify(ruleOk)}, contradicted ${contraOk}`);
 
+  // ... and the same after a long session: the observer keeps only the last
+  // NIGHT_AUTO.keep balls, and must still take each new one into account
+  // (balls given as observe() completes them, each decided as it comes):
+  // a whole session in daylight, then dusk; or under lights, then brighter.
+  const K = NIGHT_AUTO.keep;
+  const observed = (shown, { night = false } = {}) => {
+    const A = new NightAuto();
+    let out = '';
+    for (const x of shown) {
+      A._ball({ t: 0, e: Array(A.minSamples).fill(x / (night ? A.nightGain : A.dayGain)), night });
+      const w = A.decide(night);
+      out += w === true ? 'N' : w === false ? 'D' : '.';
+    }
+    return { out, kept: A.balls.length };
+  };
+  const dots = (n) => '.'.repeat(n);
+  const longRule = {
+    two: observed([...Array(K + 10).fill(0.0021), 0.0084, 0.0084]).out === `${dots(K + 11)}N`,
+    three: observed([...Array(4 * K).fill(0.0021), 0.0047, 0.0047, 0.0047]).out === `${dots(4 * K + 2)}N`,
+    off: observed([...Array(K + 10).fill(1 / 60), 0.002, 0.002, 0.002], { night: true }).out === `${dots(K + 12)}D`,
+    kept: observed(Array(4 * K).fill(0.0021)).kept === K,
+  };
+  check(`contract: the frames' rule goes on after more balls than the observer keeps (${K})`, Object.values(longRule).every(Boolean), JSON.stringify(longRule));
+
   // 'auto' from the frames under lights (the day path's blobs stretched as
   // by 1/120 s): two balls in a row take it up. The second ball is lost at
   // its bounce, and announced after the change: on the day path it was
@@ -464,6 +489,27 @@ export function contract(check) {
   check('contract: auto, two balls under lights take up the night path; a ball lost before is announced as day', !!switchF && switchF.light.why === 'frames' && switchF.ball <= 2
     && !!lostF && lostF.at > switchF.at && !lostF.night && callsF.length >= 1 && callsF.every((x) => x.night === true),
     `changed at ${switchF ? `${switchF.at.toFixed(2)} s (ball ${switchF.ball + 1})` : '-'}; ball 2 lost, announced at ${lostF ? `${lostF.at.toFixed(2)} s, ${lostF.night ? 'night' : 'day'}` : '-'}; later calls at night ${callsF.filter((x) => x.night).length}/${callsF.length}`);
+
+  // The same at dusk after a long session in daylight (one camera stream, no
+  // reading, as the sun sets during play): more balls than the observer
+  // keeps on the day path (blobs stretched as by 1/1000 s), then under
+  // lights (as by 1/120 s): the night path from the third ball at dusk on.
+  const nDay = K + 8, longServes = serveAcc.makeServes(nDay + 4, 37);
+  const m = make({ night: 'auto' }, { dayE: (i) => (i < nDay ? 0.001 : 0.0058), list: longServes });
+  const Am = m.pipe._nt.auto, ownBall = Am._ball;
+  let measured = 0;
+  Am._ball = function (rec) {
+    const last = this.balls[this.balls.length - 1];
+    ownBall.call(this, rec);
+    if (this.balls[this.balls.length - 1] !== last) measured++;
+  };
+  m.step(Math.round(30 * (0.5 + 3.5 * nDay)));
+  const inDay = { measured, lights: m.lights.length, calls: calls(m).length };
+  m.step(30 * 3.5 * 4);
+  const switchM = m.lights.find((x) => x.light.night), callsM = calls(m).filter((x) => x.ball >= nDay + 2);
+  check('contract: auto, dusk after more balls in daylight than the observer keeps: night from the frames by the third ball at dusk',
+    inDay.measured > K && !inDay.lights && !!switchM && switchM.light.why === 'frames' && switchM.ball <= nDay + 2 && callsM.length >= 1 && callsM.every((x) => x.night === true),
+    `${inDay.measured} balls measured in daylight (${inDay.calls} calls, ${K} kept), no change then: ${!inDay.lights}; changed at ${switchM ? `${switchM.at.toFixed(1)} s (ball ${switchM.ball - nDay + 1} at dusk)` : '-'}; later calls at night ${callsM.filter((x) => x.night).length}/${callsM.length}`);
 
   // A camera reading the frames contradict (one of 1/1000 s taken when the
   // camera started, the light at 1/60 s now): set aside after a full window
