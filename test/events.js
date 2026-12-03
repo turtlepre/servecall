@@ -4,11 +4,29 @@
 // pixel noise, so hundreds of serves run in seconds. This checks the event
 // logic (one call per serve, "not judged" instead of silence, nothing for a
 // net ball), not how well the ball is found in a picture.
+//
+//   node test/events.js --streak [--shutter 60]   the same checks on the night
+//     path: each detection is the streak a ball smeared over a 1/60 s
+//     exposure leaves (test/night-ideal.js), given to the night detector's
+//     place with the pipeline's night setting 'on' and the shutter reported
 
 import { Pipeline } from '../src/pipeline.js';
 import { CORNERS } from '../src/court.js';
 import { makeCamera, boxToWorld, worldToBox, rng, ballAt, markGap, aimServe, flyOn, NET_Y, BALL_R } from './sim.js';
 import { makeServes, CONFIGS } from './accuracy.js';
+import { streakOf, streakCandidate, projector } from './night-ideal.js';
+
+const STREAK = process.argv.includes('--streak');
+const SHUTTER = 1 / Number(process.argv.includes('--shutter') ? process.argv[process.argv.indexOf('--shutter') + 1] : 60);
+if (STREAK) console.log(`streak detections on the night path, shutter 1/${Math.round(1 / SHUTTER)} s\n`);
+// With --streak: a pipeline on the night path that knows the shutter (the
+// checks below then replace its night detector); else null.
+function idealPipeline() {
+  if (!STREAK) return null;
+  const pipe = new Pipeline({ night: 'on' });
+  pipe.setExposure(SHUTTER, { from: 'camera', at: 0 });
+  return pipe;
+}
 
 const TARGET = [-2.05, 15.6, 0.3];
 let failed = 0;
@@ -26,10 +44,12 @@ function run({ cfg = 'A25', fps = 30, seed = 21, serves, sigma = 0.25, pmiss = 0
     const [X, Y] = boxToWorld(c.uv[0], c.uv[1]);
     return cam.project([X, Y, 0]).slice(0, 2);
   });
-  const pipe = new Pipeline();
+  const pipe = idealPipeline() || new Pipeline();
   const roi = pipe.setCalibration(pts, W, H).roi;
   let cur = [];
-  pipe.detector.process = () => cur;
+  if (STREAK) pipe.nightDetector.process = () => cur;
+  else pipe.detector.process = () => cur;
+  const proj = STREAK ? projector(cam) : null;
   const r = rng(seed), rm = rng(seed + 1), rn = rng(seed + 2);
   const dt = 1 / fps, LEAD = 0.55;
   const sx = roi.w / roi.outW, sy = roi.h / roi.outH;
@@ -44,9 +64,14 @@ function run({ cfg = 'A25', fps = 30, seed = 21, serves, sigma = 0.25, pmiss = 0
       const tl = tg - slotStart + (tc - LEAD);
       const hidden = hide && tg - tB > hide[0] && tg - tB < hide[1];
       if (tg < slotEnd && tl >= T[0] && tl <= T[T.length - 1] && !hidden && !(pmiss && rm() < pmiss)) {
-        const q = cam.project(ballAt(s.traj, tl));
-        if (q && q[0] > roi.x && q[0] < roi.x + roi.w && q[1] > roi.y && q[1] < roi.y + roi.h) {
-          cur = [{ x: (q[0] + rn.gauss() * sigma - roi.x) / sx, y: (q[1] + rn.gauss() * sigma - roi.y) / sy, area: 12, w: 4, h: 4, weight: 600 }];
+        if (STREAK) {
+          const st = streakOf(proj, s.traj, tl, SHUTTER);
+          if (st && st.x > roi.x && st.x < roi.x + roi.w && st.y > roi.y && st.y < roi.y + roi.h) cur = [streakCandidate(st, roi, sx, sy, rn, { sigma })];
+        } else {
+          const q = cam.project(ballAt(s.traj, tl));
+          if (q && q[0] > roi.x && q[0] < roi.x + roi.w && q[1] > roi.y && q[1] < roi.y + roi.h) {
+            cur = [{ x: (q[0] + rn.gauss() * sigma - roi.x) / sx, y: (q[1] + rn.gauss() * sigma - roi.y) / sy, area: 12, w: 4, h: 4, weight: 600 }];
+          }
         }
       }
       for (const e of pipe.process(tg, null, roi.outW, roi.outH, { trusted: true }).events) got.push({ e, at: tg });
@@ -145,10 +170,12 @@ function scene({ cfg = 'A25', fps = 30, sigma = 0.5, pmiss = 0, seed = 5, balls,
     const [X, Y] = boxToWorld(c.uv[0], c.uv[1]);
     return cam.project([X, Y, 0]).slice(0, 2);
   });
-  const pipe = new Pipeline();
+  const pipe = idealPipeline() || new Pipeline();
   const roi = pipe.setCalibration(pts, W, H).roi;
   let cur = [];
-  pipe.detector.process = () => cur;
+  if (STREAK) pipe.nightDetector.process = () => cur;
+  else pipe.detector.process = () => cur;
+  const proj = STREAK ? projector(cam) : null;
   const rm = rng(seed + 1), rn = rng(seed + 2);
   const dt = 1 / fps, sx = roi.w / roi.outW, sy = roi.h / roi.outH;
   const ev = [];
@@ -160,6 +187,11 @@ function scene({ cfg = 'A25', fps = 30, sigma = 0.5, pmiss = 0, seed = 5, balls,
       if (tl < T[0] || tl > T[T.length - 1]) continue;
       if (b.hide && b.hide(tl)) continue;
       if (pmiss && rm() < pmiss) continue;
+      if (STREAK) {
+        const st = streakOf(proj, b.traj, tl, SHUTTER);
+        if (st && st.x > roi.x && st.x < roi.x + roi.w && st.y > roi.y && st.y < roi.y + roi.h) cur.push(streakCandidate(st, roi, sx, sy, rn, { sigma }));
+        continue;
+      }
       const q = cam.project(ballAt(b.traj, tl));
       if (q && q[0] > roi.x && q[0] < roi.x + roi.w && q[1] > roi.y && q[1] < roi.y + roi.h) {
         cur.push({ x: (q[0] + rn.gauss() * sigma - roi.x) / sx, y: (q[1] + rn.gauss() * sigma - roi.y) / sy, area: 12, w: 4, h: 4, weight: 600 });

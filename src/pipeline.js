@@ -14,8 +14,10 @@ import { Tracker, TRACKER_DEFAULTS } from './tracker.js';
 import { refineBounceBest, arcBack, arcBackSpin, hopFrom, RUNAWAY } from './refine.js';
 import { FrameClock } from './timing.js';
 import { getMode } from './modes.js';
+import { NightDetector, NightAuto, NIGHT_DEFAULTS, NIGHT_SETTINGS, DAY_MAX_EXPOSURE, NIGHT_MAX_EXPOSURE, streakSamples } from './night.js';
 
 export { FrameClock, TimeSource } from './timing.js';
+export { DAY_MAX_EXPOSURE, NIGHT_MAX_EXPOSURE, NIGHT_SETTINGS } from './night.js';
 
 // How much of what the mode needs to see is inside the picture, from the
 // exact ground mapping H (court -> image) of a W x Hh frame; uv: the tapped
@@ -77,6 +79,10 @@ export function viewCoverage(H, W, Hh, mode, uv) {
 // Joins detections that belong to one ball. Against a white line or the net
 // tape the ball can come out as a main blob plus a few stray pixels beside
 // it; left separate, the stray blob can steal the track.
+// (A streak from the night path takes in only what lies on it, along its
+// axis within its length and across within its width: its box can be many
+// times the ball, and another ball inside it is no part of it. Its area
+// stays the ball's own, night.js.)
 function mergeNear(cands) {
   if (cands.length < 2) return cands;
   const out = [];
@@ -86,17 +92,25 @@ function mergeNear(cands) {
     const a = cands[i];
     let sw = a.weight, sx = a.x * a.weight, sy = a.y * a.weight, area = a.area;
     const reach = 1.2 * Math.max(4, a.w, a.h);
+    const st = a.streak;
     for (let j = i + 1; j < cands.length; j++) {
       if (used[j]) continue;
       const b = cands[j];
-      if (Math.hypot(b.x - a.x, b.y - a.y) <= reach) {
+      if (st ? onStreak(st, b.x - a.x, b.y - a.y) : Math.hypot(b.x - a.x, b.y - a.y) <= reach) {
         used[j] = true;
-        sw += b.weight; sx += b.x * b.weight; sy += b.y * b.weight; area += b.area;
+        sw += b.weight; sx += b.x * b.weight; sy += b.y * b.weight;
+        if (!st) area += b.area;
       }
     }
     out.push({ ...a, x: sx / sw, y: sy / sw, area, weight: sw });
   }
   return out;
+}
+
+// Does the offset (dx, dy) from a streak's centre lie on the streak?
+function onStreak(st, dx, dy) {
+  const u = dx * st.ax + dy * st.ay, v = dy * st.ax - dx * st.ay;
+  return Math.abs(u) <= st.len / 2 + st.wid && Math.abs(v) <= st.wid;
 }
 
 // px: an arc fitted with its spin (arcBackSpin) is used only when it fits
@@ -150,12 +164,33 @@ export const DEFAULT_SETTINGS = {
   fallbackHfov: 67,
 };
 
+// What the app is told about the light (Pipeline.light): a plain object the
+// engine alone writes.
+function newLight() {
+  return {
+    setting: 'off', // 'auto' | 'on' | 'off'
+    night: false, // the night path is in use
+    why: null, // what made the last change of `night`: 'switch' (the setting), 'camera', 'frames'
+    exposure: null, // s in use: the camera's reading, else the frames' estimate when sure
+    exposureFrom: null, // 'camera' | 'frames' | null
+    estimate: { exposure: null, sure: false, n: 0 }, // from the frames ('auto', 'on'): n balls
+    slow: false, // exposure > DAY_MAX_EXPOSURE: the day path misses balls
+    tooSlow: false, // exposure > NIGHT_MAX_EXPOSURE: the night path misses many too
+    flicker: null, // { level, bands }: the brightness variation evened out (0.06: 6 %)
+    changedAt: null, // frame time of the last change of `night`
+    minPixels: 0, // processing size the night path needs at least (the app's speed control)
+    noise: null, // noise of the night detector's feature (0-255 units)
+    stats: { frames: 0, candidates: 0, rejectedInk: 0, skipped: 0 }, // the night detector's
+  };
+}
+
 export class Pipeline {
   // settings.mode: 'serve' (default) or 'stroke' (or a profile, see
   // getMode); settings.lines (stroke): 'singles' (default) or 'doubles'. The
   // active profile is this.mode (this.mode.lines: the stroke lines), neither
-  // is part of this.s.
-  constructor({ mode, lines, ...settings } = {}) {
+  // is part of this.s. settings.night: 'off' (default), 'auto' or 'on', see
+  // setNight; not part of this.s either.
+  constructor({ mode, lines, night = 'off', ...settings } = {}) {
     this.s = { ...DEFAULT_SETTINGS, ...settings };
     this.detector = new Detector();
     this.tracker = new Tracker();
@@ -163,8 +198,17 @@ export class Pipeline {
     this.lastCands = [];
     this.stats = { frames: 0, skipped: 0 };
     this.clock = new FrameClock();
+    // The night path (night.js): its detector (replaceable by tests, as
+    // this.detector is), the light the app is told about, the camera's
+    // reading. While the setting is 'off' none of it runs (this._nt null).
+    this.nightDetector = new NightDetector();
+    this.light = newLight();
+    this._camera = null;
+    this._nt = null;
+    this._cold = true; // nothing followed yet: a change of path can be made at once
     this.mode = getMode(mode, { lines }); // the active profile
     this._applyMode();
+    this.setNight(night);
   }
 
   // Detector and tracker settings that belong to the practice mode. (What
@@ -173,6 +217,217 @@ export class Pipeline {
   _applyMode() {
     this.detector.configure({ shakeRadius: 2, stride: 1, ...this.mode.detector });
     this.tracker.configure({ keep: TRACKER_DEFAULTS.keep, ...this.mode.tracker });
+    const night = { ...NIGHT_DEFAULTS, ...(this.mode.night || {}) };
+    this.nightDetector.configure({ maxCands: this.mode.detector.maxCands, ...night });
+    this.light.minPixels = night.minPixels || 0;
+  }
+
+  // ---- Night and dusk (night.js) ----
+  //
+  // setting 'off': the day path only, exactly as ever (the engine's default).
+  // 'on': the night path always. 'auto': the day path, and the night path
+  // while the camera's reading or the frames show a slow shutter (night.js
+  // NightAuto). The setting takes effect at once (light.setting); a change
+  // of path waits until no ball is in flight and the detector taken over
+  // has seen enough frames to find a ball (2s + 1, run beside the other one
+  // meanwhile), so that no ball loses frames to it. The calibration, the
+  // tracks, the stats and what was reported are kept.
+  setNight(setting = 'off') {
+    if (!NIGHT_SETTINGS.includes(setting)) throw new TypeError(`night must be one of ${NIGHT_SETTINGS.join(', ')}, not ${setting}`);
+    this.light.setting = setting;
+    if (setting === 'off' && !this._nt) { this._lightNow(); return; }
+    const N = this._nt || (this._nt = { active: false, want: false, why: null, warm: 0, auto: null, framesWant: null, frameNight: false, skipped: false, E: null, switched: false });
+    if (setting === 'off') {
+      N.auto = null;
+      this._want(false, 'switch');
+      if (!N.active) this._nt = null; // (already on the day path)
+    } else {
+      if (!N.auto) {
+        N.auto = new NightAuto();
+        N.auto.camera(this._camera ? this._camera.exposure : null);
+      }
+      if (setting === 'on') this._want(true, 'switch');
+      // (auto: as the camera's reading says; without one, the path in use
+      // stays until the frames say otherwise)
+      else if (this._camera) this._want(this._camera.exposure > DAY_MAX_EXPOSURE, 'camera');
+      else if (N.want !== N.active) this._want(N.active, N.why);
+    }
+    // (the day detector measures how stretched its blobs are only for 'auto')
+    this.detector.configure({ moments: setting === 'auto' });
+    if (this._cold) this._switchNow(null);
+    this._lightNow();
+  }
+
+  // The camera's reading of its exposure, seconds (null: none): one fresh
+  // reading per camera start (a snapshot, not followed live), at any time,
+  // also after judging has started. { from: 'camera', at }: where and when
+  // it was read.
+  setExposure(seconds, { from = 'camera', at = null } = {}) {
+    const ok = typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0;
+    this._camera = ok ? { exposure: seconds, from, at } : null;
+    const N = this._nt;
+    if (N && N.auto) N.auto.camera(ok ? seconds : null);
+    if (N && ok && this.light.setting === 'auto' && seconds > DAY_MAX_EXPOSURE) this._want(true, 'camera');
+    if (N && this._cold) this._switchNow(null);
+    this._lightNow();
+  }
+
+  // A new camera stream or video file: the camera's reading and what the
+  // frames have shown are forgotten. The setting and the path in use stay
+  // (a camera that is opened again under the same lights).
+  resetLight() {
+    this._camera = null;
+    const N = this._nt;
+    if (N && N.auto) { N.auto.reset(); N.framesWant = null; }
+    this.nightDetector.normalizer.reset();
+    this._lightNow();
+  }
+
+  _want(want, why) {
+    const N = this._nt;
+    if (N.want !== want) { N.want = want; N.why = why; N.warm = 0; }
+  }
+
+  // Changes the path now (nothing is being followed).
+  _switchNow(t) {
+    const N = this._nt;
+    if (N && N.want !== N.active) this._switch(t);
+  }
+
+  _switch(t) {
+    const N = this._nt, L = this.light;
+    N.active = N.want;
+    N.warm = 0;
+    N.framesWant = null;
+    N.switched = true;
+    if (N.auto) N.auto.switched();
+    L.night = N.active;
+    L.why = N.why;
+    L.changedAt = t;
+    // ('off' and back on the day path: nothing of the night path is left)
+    if (L.setting === 'off' && !N.active) this._nt = null;
+  }
+
+  // The exposure in use (s): the camera's reading, else the frames' estimate
+  // when sure, else null.
+  _exposureNow() {
+    if (this._camera) return this._camera.exposure;
+    const N = this._nt;
+    if (N && N.auto) {
+      const e = this.light.estimate;
+      if (e && e.sure) return e.exposure;
+    }
+    return null;
+  }
+
+  // Brings light up to date.
+  _lightNow() {
+    const L = this.light, N = this._nt, nd = this.nightDetector;
+    L.night = !!(N && N.active);
+    L.estimate = N && N.auto ? N.auto.estimate(N.active) : { exposure: null, sure: false, n: 0 };
+    if (this._camera) { L.exposure = this._camera.exposure; L.exposureFrom = 'camera'; }
+    else if (L.estimate.sure) { L.exposure = L.estimate.exposure; L.exposureFrom = 'frames'; }
+    else { L.exposure = null; L.exposureFrom = null; }
+    L.slow = L.exposure !== null && L.exposure > DAY_MAX_EXPOSURE;
+    L.tooSlow = L.exposure !== null && L.exposure > NIGHT_MAX_EXPOSURE;
+    const running = !!N && (N.active || N.want) && nd.frames > 0;
+    L.flicker = running && nd.normalizer.gains ? { level: nd.normalizer.level, bands: nd.normalizer.bands } : null;
+    L.noise = running && nd.sigma > 0 ? nd.sigma : null;
+    L.stats = { ...nd.stats };
+  }
+
+  // A copy of light (for the frame on which the path changed).
+  _lightCopy() {
+    const L = this.light;
+    return { ...L, estimate: { ...L.estimate }, flicker: L.flicker && { ...L.flicker }, stats: { ...L.stats } };
+  }
+
+  // The detection of one frame while the night machinery is on: the
+  // detector of the path in use, plus the other one while a change of path
+  // waits (it is reset when that begins, and must see 2s + 1 frames).
+  _detectNight(rgba, w, h) {
+    const N = this._nt, nd = this.nightDetector;
+    N.E = this._exposureNow();
+    nd.configure({ stride: this.detector.stride, exposure: N.E, fps: 1 / this.tracker.period });
+    if (this._cold && N.want !== N.active) this._switch(null);
+    this._cold = false;
+    N.frameNight = N.active;
+    let raw;
+    if (N.active) { raw = nd.process(rgba, w, h); N.skipped = nd.lastSkipped; }
+    else { raw = this.detector.process(rgba, w, h); N.skipped = this.detector.lastSkipped; }
+    if (N.want !== N.active) {
+      const other = N.active ? this.detector : nd;
+      if (N.warm === 0) other.reset();
+      other.process(rgba, w, h);
+      N.warm++;
+    } else N.warm = 0;
+    return raw;
+  }
+
+  // A night candidate in full-frame px: as a day one, and its streak with it
+  // (length, width and ends scaled, the axis turned as the scaling turns it,
+  // and its two ends x0, y0, x1, y1 for drawing).
+  _mapStreak(b, sx, sy) {
+    const r = this.calib.roi, st = b.streak, hl = st.len / 2;
+    const x0 = r.x + (b.x - hl * st.ax) * sx, y0 = r.y + (b.y - hl * st.ay) * sy;
+    const x1 = r.x + (b.x + hl * st.ax) * sx, y1 = r.y + (b.y + hl * st.ay) * sy;
+    const len = Math.hypot(x1 - x0, y1 - y0), k = Math.sqrt(sx * sy);
+    const ax = len > 0 ? (x1 - x0) / len : st.ax, ay = len > 0 ? (y1 - y0) / len : st.ay;
+    return {
+      ...b, x: r.x + b.x * sx, y: r.y + b.y * sy, w: b.w * sx, h: b.h * sy,
+      streak: { ...st, len, wid: st.wid * k, ax, ay, ends: st.ends ? st.ends.map((v) => v * k) : null, x0, y0, x1, y1 },
+    };
+  }
+
+  // After a frame while the night machinery is on: the night marks on its
+  // events, what the frames say ('auto'), light, and a change of path when
+  // one waits and may be made now (no ball in flight, the other detector
+  // ready). res.light: a copy of light on the frame where the path changed.
+  _afterFrame(res) {
+    const N = this._nt, c = this.calib;
+    if (!N || !c) return res;
+    const t = this.lastT;
+    if (N.frameNight) for (const e of res.events) this._markNight(e);
+    if (N.auto && res.cands === this.lastCands) {
+      N.auto.observe(t, this.tracker.tracks, this.lastCands, c.roi.w / c.roi.outW, N.frameNight);
+      const say = N.auto.decide(N.active);
+      if (say !== null) N.framesWant = say;
+      // (a change the frames ask for: at least `dwell` seconds after the last change)
+      const since = this.light.changedAt === null || t < this.light.changedAt ? Infinity : t - this.light.changedAt;
+      if (this.light.setting === 'auto' && N.framesWant !== null && N.framesWant !== N.want && since >= N.auto.dwell) this._want(N.framesWant, 'frames');
+    }
+    if (N.want !== N.active) {
+      const need = N.active ? 2 * this.detector.stride + 1 : this.nightDetector.warmup;
+      if (N.warm >= need && !this.tracker.busy()) this._switch(t);
+    }
+    this._lightNow();
+    if (N.switched) {
+      N.switched = false;
+      if (this.light.changedAt === null) this.light.changedAt = t;
+      res = { ...res, light: this._lightCopy() };
+    }
+    return res;
+  }
+
+  // An event made on the night path: night, and for a call the exposure
+  // used (s) and how many streak samples its bounce fit had (as _locate
+  // takes them).
+  _markNight(e) {
+    e.night = true;
+    if (e.type !== 'bounce') return;
+    const E = this._bentSpan();
+    e.exposure = E;
+    let n = 0;
+    for (const p of streakSamples(e.pre, E, e.t)) if (p.wa !== undefined) n++;
+    for (const p of streakSamples(e.post, E, e.t)) if (p.wa !== undefined) n++;
+    e.streaks = n;
+  }
+
+  // The exposure taken for the night path's bounce fit (s): the one in use,
+  // or, when unknown, the longest the frame rate allows.
+  _bentSpan() {
+    const N = this._nt;
+    return N && N.E > 0 ? N.E : this.tracker.period;
   }
 
   // Switches the practice mode (opts.lines: the stroke lines, as for
@@ -196,6 +451,8 @@ export class Pipeline {
   // Forget motion history (after a seek, a pause or a camera hiccup).
   resetState() {
     this.detector.reset();
+    this.nightDetector.reset();
+    this._cold = true;
     this.tracker.reset();
     this.clock.reset();
     this.pendingLost = null;
@@ -380,6 +637,8 @@ export class Pipeline {
     this._forgetBalls();
     this._sizeLimits();
     this.detector.reset();
+    this.nightDetector.reset();
+    this._cold = true;
     // Image-speed thresholds scale with the focal length (px per radian).
     const k = f / 1000;
     // Which way is up in the picture, at the middle of the judged zone.
@@ -438,6 +697,11 @@ export class Pipeline {
       maxArea: Math.max(60, Math.round(14 * dm * dm)),
       maxSpan: Math.max(18, Math.round(7 * dm)),
     });
+    // (a streak is longer than a ball: up to a third of the region)
+    this.nightDetector.configure({
+      dMin: Math.max(1, c.dMin * c.roi.scale), dMax: dm,
+      maxSpan: Math.max(18, Math.round(0.35 * Math.max(c.roi.outW, c.roi.outH))),
+    });
   }
 
   // Changes the processing resolution (for a phone that cannot keep up).
@@ -453,6 +717,7 @@ export class Pipeline {
     c.roi = this._roi(c.H, c.cam, c.frameW, c.frameH);
     this._sizeLimits();
     this.detector.rescale(c.roi.outW, c.roi.outH);
+    this.nightDetector.rescale(c.roi.outW, c.roi.outH);
   }
 
   // The watched volume (mode.roi, court metres and height) as a region of
@@ -516,13 +781,24 @@ export class Pipeline {
     let court = flat, method = '2d', fit3d = null, mark = null, zVertex = VERTEX_HEIGHT_DEFAULT;
     if (this.s.refine3d !== false) {
       const accept = (f) => f && f.rms <= Math.max(1.5, 2 * b.rms) && Math.hypot(f.u - flat.u, f.v - flat.v) < 1.0;
-      let fit = refineBounceBest(c.cam, b.pre, b.post, { t: b.t, u: flat.u, v: flat.v }, zVertex);
+      // (samples from the night path: the streaks' centres, weighted along
+      // and across each streak, without the frame whose exposure holds the
+      // bounce; night.js streakSamples. With fewer than two left on a side
+      // there is no flight fit: the frame left out is no evidence of where
+      // the ball went.)
+      let pre = b.pre, post = b.post;
+      if (this._nt && (pre.some((p) => p.s) || post.some((p) => p.s))) {
+        const E = this._bentSpan();
+        pre = streakSamples(pre, E, b.t);
+        post = streakSamples(post, E, b.t);
+      }
+      let fit = refineBounceBest(c.cam, pre, post, { t: b.t, u: flat.u, v: flat.v }, zVertex);
       if (accept(fit)) {
         // The vertex height depends on how hard the ball came down; refit
         // once with the height implied by the fitted velocities.
         const z2 = bounceParams(fit.v1, fit.v2).zVertex;
         if (Math.abs(z2 - zVertex) > 0.0015) {
-          const again = refineBounceBest(c.cam, b.pre, b.post, { t: fit.t, u: fit.u, v: fit.v }, z2);
+          const again = refineBounceBest(c.cam, pre, post, { t: fit.t, u: fit.u, v: fit.v }, z2);
           if (accept(again)) { fit = again; zVertex = z2; }
         }
         // Use the 3D fit to find where the ball was in the image at the
@@ -579,10 +855,18 @@ export class Pipeline {
     return { tb, seen, arc, proof };
   }
 
-  // rgba: pixels of the region (roi.outW x roi.outH), tRaw: seconds.
+  // rgba: pixels of the region (roi.outW x roi.outH), tRaw: seconds (the
+  // start of the frame's exposure).
   // opts.trusted: the timestamp is accurate as given (video files, steady
   // camera clocks) and must not be moved onto a regular grid.
+  // Returns { events, cands } (and light, on a frame where the night path
+  // was taken up or left).
   process(tRaw, rgba, w, h, opts = {}) {
+    if (!this._nt) return this._frame(tRaw, rgba, w, h, opts);
+    return this._afterFrame(this._frame(tRaw, rgba, w, h, opts));
+  }
+
+  _frame(tRaw, rgba, w, h, opts) {
     const c = this.calib;
     if (!c) return { events: [], cands: [] };
     const mode = this.mode, U = mode.unsure, PL = mode.plausible;
@@ -599,8 +883,9 @@ export class Pipeline {
       const x = 1 / (pace * this.tracker.period);
       if (Math.abs(x - this.detector.stride) > 0.7) this.detector.configure({ stride: Math.max(1, Math.min(4, Math.round(x))) });
     }
-    const raw = this.detector.process(rgba, w, h);
-    if (this.detector.lastSkipped) this.stats.skipped++;
+    const raw = this._nt ? this._detectNight(rgba, w, h) : this.detector.process(rgba, w, h);
+    this._cold = false;
+    if (this._nt ? this._nt.skipped : this.detector.lastSkipped) this.stats.skipped++;
     // A frame whose time cannot be told apart from the one before it: the
     // detector has seen it (it compares neighbouring frames), the tracker
     // does not get it.
@@ -616,7 +901,7 @@ export class Pipeline {
     }
     this.lastT = t;
     const sx = c.roi.w / w, sy = c.roi.h / h;
-    const cands = mergeNear(raw.map((b) => ({ ...b, x: c.roi.x + b.x * sx, y: c.roi.y + b.y * sy, w: b.w * sx, h: b.h * sy })));
+    const cands = mergeNear(raw.map((b) => (b.streak ? this._mapStreak(b, sx, sy) : ({ ...b, x: c.roi.x + b.x * sx, y: c.roi.y + b.y * sy, w: b.w * sx, h: b.h * sy }))));
     this.lastCands = cands;
     const bounces = this.tracker.update(t, cands);
     // Note when a track starts to look like a serve, while its early samples

@@ -11,6 +11,10 @@
 //   node test/stroke-accuracy.js --lines doubles --only FENCE30,FENCE25   judged on the doubles lines,
 //                                                with the doubles mix (DOUBLES_KINDS: alleys and beyond)
 //
+// Night and dusk options as in accuracy.js (--streak, --flicker m, --hz,
+// --readout ms, --noise s, --tint warm|cool, --lighting night, --night
+// off|auto|on, --report-exposure, fractional --fps); all off by default.
+//
 // Corners are tapped in the stroke order with a finger's error (--click px
 // per axis) and, with --snap, corrected by snapBackCourt as the app does.
 // Each ball is seen from the racket to about a second after its first bounce
@@ -21,9 +25,10 @@ import { getMode } from '../src/modes.js';
 import { STROKE_CORNERS, resolveStrokeCorners } from '../src/stroke.js';
 import { snapBackCourt } from '../src/snap.js';
 import {
-  makeCamera, renderBackground, FrameRenderer, aimStroke, flyStroke, exposurePositions, cutAtNet,
-  strokeToWorld, strokeTruth, rng, setCourt, setDragScale, NET_Y, BALL_R,
+  makeCamera, renderBackground, FrameRenderer, aimStroke, flyStroke, exposurePositions, exposurePath, cutAtNet,
+  strokeToWorld, strokeTruth, rng, setCourt, setLighting, setDragScale, NET_Y, BALL_R,
 } from './sim.js';
+import { nightOptions, nightLine } from './accuracy.js';
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
@@ -279,17 +284,21 @@ function flipRows(rgba, w, h) {
 //   so that several are in the picture at once (extras are not used).
 //   lines: the lines judged on ('doubles'; else the mode's own, singles for
 //   'stroke'); the strokes' truth must be for the same lines (makeStroke).
+//   Night and dusk (as accuracy.js runConfig; all off by default): streak,
+//   light, tint, lighting, night, reportExposure.
 export function runConfig(cfg, {
   fps, strokes, seed = 11, clickSigma = 1.0, exposure = 1 / 1000, W = 1280, H = 720, hfov = 66, jitter = 0, drop = 0,
   snap = false, snapRadius = 14, pre = 0.1, tail = 1.0, idle = 1.6, court = 'blue', noise = 2.5, mirror = false,
   staticBalls = 0, shake = 0, gap = 0, settings = {}, mode = 'stroke', onFrame = null, make = (o) => new Pipeline(o), stopAfter = Infinity,
-  lines = undefined,
+  lines = undefined, streak = false, light = null, tint = null, lighting = 'day', night = undefined, reportExposure = false,
 } = {}) {
   const cam = strokeCamera(cfg, { W, H, hfov });
   setCourt(court);
+  if (lighting !== 'day') setLighting(lighting);
   const bg = renderBackground(cam);
+  if (lighting !== 'day') setLighting('day');
   setCourt('blue');
-  const fr = new FrameRenderer(cam, bg, { seed: seed + 1, noise });
+  const fr = (light || tint) ? new FrameRenderer(cam, bg, { seed: seed + 1, noise, light: light && { ...light, exposure }, tint }) : new FrameRenderer(cam, bg, { seed: seed + 1, noise });
   if (staticBalls) {
     // balls left lying around both halves of the court and a machine's hopper behind the far baseline
     const rb = rng(seed + 9), pts = [];
@@ -301,9 +310,10 @@ export function runConfig(cfg, {
     fr.bakeBalls(pts);
   }
   const r = rng(seed + 2), rj = rng(seed + 5), rs = rng(seed + 7);
-  const view = (roi, balls, shift = null) => (mirror
-    ? flipRows(fr.renderBalls({ ...roi, x: W - roi.x - roi.w }, balls, shift ? [-shift[0], shift[1]] : null), roi.w, roi.h)
-    : fr.renderBalls(roi, balls, shift));
+  // (tg: the frame time, for the lamp light)
+  const view = (roi, balls, shift = null, tg = 0) => (mirror
+    ? flipRows(fr.renderBalls({ ...roi, x: W - roi.x - roi.w }, balls, shift ? [-shift[0], shift[1]] : null, tg), roi.w, roi.h)
+    : fr.renderBalls(roi, balls, shift, tg));
   const truePts = strokeTaps(cam, mirror);
   let clicks = truePts.map(([x, y]) => [x + r.gauss() * clickSigma, y + r.gauss() * clickSigma]);
   let snapInfo = null;
@@ -312,16 +322,17 @@ export function runConfig(cfg, {
     snapInfo = snapBackCourt(img, clicks, { uv: resolveStrokeCorners(clicks).uv, radius: snapRadius });
     clicks = snapInfo.pts;
   }
-  const pipe = make({ mode, ...(lines ? { lines } : {}), ...settings });
+  const pipe = make({ mode, ...(lines ? { lines } : {}), ...settings, ...(night === undefined ? {} : { night }) });
   let calib = null, refused = null;
   try { calib = pipe.setCalibration(clicks, W, H, { cameraEnd: cfg.end || 'back' }); } catch (err) { refused = err; }
+  if (calib && reportExposure) pipe.setExposure(exposure, { from: 'camera', at: 0 });
   const tapErr = clicks.map((p, i) => Math.hypot(p[0] - truePts[i][0], p[1] - truePts[i][1]));
   if (!calib) return { cam, calib, refused, tapErr, results: [], falseEvents: [], snapInfo };
   const ms = mirror ? -1 : 1;
   const dtf = 1 / fps, phase0 = r() * dtf;
   const stride = Math.max(1, Math.floor(0.45 / dtf));
   const results = [], falseEvents = [];
-  const exposed = (traj, tl) => (tl >= traj.T[0] && tl <= traj.T[traj.T.length - 1] ? exposurePositions(traj, tl, exposure) : []);
+  const exposed = (traj, tl) => (tl >= traj.T[0] && tl <= traj.T[traj.T.length - 1] ? (streak ? exposurePath(traj, tl, exposure, cam) : exposurePositions(traj, tl, exposure)) : []);
   // in view: landing in the frame, and inside the region the app judges
   // (a wild ball 2 m beyond the doubles line, or one that hits the back
   // fence, is not judged by design)
@@ -340,7 +351,7 @@ export function runConfig(cfg, {
       if (drop && rj() < drop) continue;
       const roi = pipe.calib.roi;
       const balls = strokes.map((s, i) => exposed(s.traj, tg - starts[i]));
-      const rgba = resample(view(roi, balls, shake ? [rs.gauss() * shake, rs.gauss() * shake] : null), roi.w, roi.h, roi.outW, roi.outH);
+      const rgba = resample(view(roi, balls, shake ? [rs.gauss() * shake, rs.gauss() * shake] : null, tg), roi.w, roi.h, roi.outW, roi.outH);
       const { events, cands } = pipe.process(tg + (jitter ? rj.gauss() * jitter : 0), rgba, roi.outW, roi.outH);
       for (const e of events) got.push(e);
       if (onFrame) onFrame({ i: -1, tg, pipe, cam, cands, events });
@@ -368,7 +379,7 @@ export function runConfig(cfg, {
       else falseEvents.push({ ball: best ? best.b.i : -1, e: { type: 'unsure', both: !!best } });
     }
     for (const b of balls) results.push({ i: b.i, kind: b.s.kind, truth: truthOf(b.s), inView: landsInView(b.s), match: b.match, unsure: b.unsure, silent: !b.match && !b.unsure });
-    return { cam, calib, refused, tapErr, results, falseEvents, snapInfo };
+    return { cam, calib, refused, tapErr, results, falseEvents, snapInfo, pipe };
   }
   let k = 0, slotStart = 0.5;
   strokes.forEach((s, i) => {
@@ -386,7 +397,7 @@ export function runConfig(cfg, {
       const roi = pipe.calib.roi;
       const pos = tg < slotEnd ? exposed(s.traj, tl) : [];
       const balls = [pos, ...(tg < slotEnd ? extras.map((x) => exposed(x.traj, tl - x.dt)) : [])];
-      const rgba = resample(view(roi, balls, shake ? [rs.gauss() * shake, rs.gauss() * shake] : null), roi.w, roi.h, roi.outW, roi.outH);
+      const rgba = resample(view(roi, balls, shake ? [rs.gauss() * shake, rs.gauss() * shake] : null, tg), roi.w, roi.h, roi.outW, roi.outH);
       const { events, cands } = pipe.process(tg + (jitter ? rj.gauss() * jitter : 0), rgba, roi.outW, roi.outH);
       for (const e of events) got.push(e);
       if (onFrame) onFrame({ i, tg, tl, pipe, cam, pos, cands, events, stroke: s });
@@ -401,7 +412,7 @@ export function runConfig(cfg, {
     results.push({ i, kind: s.kind, truth: truthOf(s), inView: landsInView(s), match, unsure, silent: !match && !unsure });
     slotStart = idleEnd;
   });
-  return { cam, calib, refused, tapErr, results, falseEvents, snapInfo };
+  return { cam, calib, refused, tapErr, results, falseEvents, snapInfo, pipe };
 }
 
 export function pct(a, p) {
@@ -557,6 +568,8 @@ async function main() {
   // court plays on the same lines)
   const lines = opt('--lines', 'singles');
   if (!['singles', 'doubles'].includes(lines)) throw new Error(`--lines singles|doubles, not ${lines}`);
+  // night and dusk (accuracy.js nightOptions; nothing is printed for --night and --report-exposure)
+  const night = nightOptions(args);
   const nextGap = opt('--next-gap', null);
   const nextCentre = nextGap === null ? 14.63 : 2 * DOUBLES + Number(nextGap);
   // tuning: a variant of the stroke profile (modes.js getMode)
@@ -570,7 +583,7 @@ async function main() {
   console.log(`공 ${n}개, 셔터 1/${Math.round(1 / exposure)}s, 터치 오차 ${clickSigma}px${snap ? ' + 라인 자동 맞춤' : ''}, 시각 흔들림 ${jitter * 1000}ms, 프레임 누락 ${drop * 100}%` +
     `${mirror ? ', 카메라 왼쪽(거울)' : ''}${court !== 'blue' ? `, ${court} 코트` : ''}${drag !== 1 ? `, 공기저항 x${drag}` : ''}${kinds ? `, 종류 ${kinds}` : ''}` +
     `${ex.size ? `, 다른 공 ${[...ex].join('+')}` : ''}${staticBalls ? `, 놓인 공 ${staticBalls}개` : ''}${shake ? `, 카메라 떨림 ${shake}px` : ''}${gap ? `, ${gap}초마다 한 공 (이어서)` : ''}` +
-    `${lines === 'doubles' ? ', 복식 라인' : ''}${nextGap !== null ? `, 옆 코트 복식 라인까지 ${nextGap}m` : ''}\n`);
+    `${lines === 'doubles' ? ', 복식 라인' : ''}${nextGap !== null ? `, 옆 코트 복식 라인까지 ${nextGap}m` : ''}${night.text}\n`);
   setDragScale(drag);
   let all = [];
   if (ex.has('machine')) {
@@ -599,7 +612,7 @@ async function main() {
     for (const fps of fpsList) {
       const t0 = Date.now();
       const strokes = (mirror ? all.map(mirrorStroke) : all).slice(0, nFor(fps));
-      const res = runConfig(cfg, { fps, strokes, seed, exposure, clickSigma, jitter, drop, snap, snapRadius, mirror, court, staticBalls, shake, gap, lines, ...(variant ? { mode: variant } : {}) });
+      const res = runConfig(cfg, { fps, strokes, seed, exposure, clickSigma, jitter, drop, snap, snapRadius, mirror, court, staticBalls, shake, gap, lines, ...(variant ? { mode: variant } : {}), ...night.opts });
       if (!res.calib) {
         console.log(`${key.padEnd(10)} ${String(fps).padStart(2)}fps | 보정 거부: ${res.refused.code} ${res.refused.message}`);
         rows.push({ key, fps, refused: true });
@@ -611,6 +624,8 @@ async function main() {
       console.log(`           구간별: ${s.bands.map((b) => `${b.name} ${b.judged}/${b.n} ${cm(b.med)}/${cm(b.p90)}`).join(' · ')}`);
       console.log(`           종류별: ${Object.entries(s.kinds).map(([k, v]) => `${k} ${v.judged}/${v.n}${v.unsure ? ` 놓침${v.unsure}` : ''}${v.silent ? ` 무반응${v.silent}` : ''}`).join(' · ')}`);
       if (s.alley) console.log(`           ${faredText(s)}`);
+      // (only once the night path has been used: a run on the day path prints as before)
+      if (res.pipe.light.night || res.pipe.light.changedAt !== null) console.log(`           ${nightLine(res.pipe.light)}`);
       if (dump) {
         dumps.push({
           key, fps, mirror,
@@ -643,12 +658,13 @@ async function main() {
       { key: 'FENCE16', fps: 30, n: 24, drop: 0.05, gap: 2, judged: 0.85, label: '2초마다 이어서' },
     ]) {
       const t0 = Date.now();
-      const res = runConfig(CONFIGS[x.key], { fps: x.fps, strokes: all.slice(0, x.n), seed, exposure, clickSigma, jitter, drop: x.drop, snap, snapRadius, court, gap: x.gap || 0, lines });
+      const res = runConfig(CONFIGS[x.key], { fps: x.fps, strokes: all.slice(0, x.n), seed, exposure, clickSigma, jitter, drop: x.drop, snap, snapRadius, court, gap: x.gap || 0, lines, ...night.opts });
       if (!res.calib) { rows.push({ key: x.key, fps: x.fps, refused: true }); continue; }
       const s = summarize(res, { lines });
       rows.push({ key: x.key, fps: x.fps, s, judgedMin: x.judged, label: x.label });
       console.log(`${report(x.key, x.fps, s, res)} ${((Date.now() - t0) / 1000).toFixed(0)}s${x.label ? ` (${x.label})` : ''}`);
       if (s.alley) console.log(`           ${faredText(s)}`);
+      if (res.pipe.light.night || res.pipe.light.changedAt !== null) console.log(`           ${nightLine(res.pipe.light)}`);
     }
   }
   if (gated) {

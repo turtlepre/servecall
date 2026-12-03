@@ -4,13 +4,26 @@
 //   node test/accuracy.js            full run
 //   node test/accuracy.js --quick    fewer serves and configs (used by npm test)
 //   node test/accuracy.js --only A25 --fps 30 --n 20
+//
+// Night and dusk (all off by default; without them the output is as before):
+//   --streak          draw the smear as one continuous streak (sim.js exposurePath)
+//                     instead of exposurePositions' five sub-samples
+//   --flicker m       lamp flicker of depth m (--hz 120, --readout ms of rolling
+//                     readout), integrated over each row's exposure
+//   --noise s         pixel noise (default 2.5)
+//   --tint warm|cool  a colour cast
+//   --lighting night  the court under floodlights (dark sky and surroundings)
+//   --night off|auto|on        the pipeline's night setting (pipeline.js)
+//   --report-exposure          tell the pipeline the true shutter, as the app does
+//                              with the camera's reading
+//   --fps 29.5        fractional frame rates work too
 
 import { Pipeline } from '../src/pipeline.js';
 import { CORNERS } from '../src/court.js';
 import { snapCorners } from '../src/snap.js';
 import {
-  makeCamera, renderBackground, FrameRenderer, aimServe, exposurePositions,
-  boxToWorld, worldToBox, rng, markGap, setCourt, setDragScale, BALL_R,
+  makeCamera, renderBackground, FrameRenderer, aimServe, exposurePositions, exposurePath,
+  boxToWorld, worldToBox, rng, markGap, setCourt, setLighting, setDragScale, BALL_R,
 } from './sim.js';
 
 const args = process.argv.slice(2);
@@ -104,12 +117,19 @@ function flipRows(rgba, w, h) {
 // mirror: the whole picture is flipped left to right before the pipeline
 // sees it, which is exactly the view of the other (ad) service box from the
 // mirrored camera position.
-export function runConfig(cfg, { fps, n, seed = 11, clickSigma = 1.0, exposure = 1 / 1000, W = 1280, H = 720, hfov = 66, serves, jitter = 0, drop = 0, snap = false, snapRadius = 14, tail = 1.0, idle = 2.6, court = 'blue', noise = 2.5, shake = 0, staticBalls = 0, mirror = false, settings = {}, onFrame = null } = {}) {
+// Night and dusk (see the options above; all off by default): streak,
+// light ({ depth, hz, readout, ... }, sim.js FrameRenderer), tint, lighting,
+// night (the pipeline's setting), reportExposure (pipe.setExposure with the
+// true shutter, as the app does with the camera's reading).
+export function runConfig(cfg, { fps, n, seed = 11, clickSigma = 1.0, exposure = 1 / 1000, W = 1280, H = 720, hfov = 66, serves, jitter = 0, drop = 0, snap = false, snapRadius = 14, tail = 1.0, idle = 2.6, court = 'blue', noise = 2.5, shake = 0, staticBalls = 0, mirror = false, settings = {}, onFrame = null,
+  streak = false, light = null, tint = null, lighting = 'day', night = undefined, reportExposure = false } = {}) {
   const cam = makeCamera({ pos: cfg.pos, target: cfg.target || TARGET, W, H, hfov });
   setCourt(court);
+  if (lighting !== 'day') setLighting(lighting);
   const bg = renderBackground(cam);
+  if (lighting !== 'day') setLighting('day');
   setCourt('blue');
-  const fr = new FrameRenderer(cam, bg, { seed: seed + 1, noise });
+  const fr = (light || tint) ? new FrameRenderer(cam, bg, { seed: seed + 1, noise, light: light && { ...light, exposure }, tint }) : new FrameRenderer(cam, bg, { seed: seed + 1, noise });
   if (staticBalls) {
     // balls left lying around the far court, as during serve practice
     const rb = rng(seed + 9);
@@ -121,9 +141,10 @@ export function runConfig(cfg, { fps, n, seed = 11, clickSigma = 1.0, exposure =
   const r = rng(seed + 2);
   const rj = rng(seed + 5);
   // what the pipeline is shown: the region as rendered, or its mirror image
-  const view = (roi, pos, shift) => (mirror
-    ? flipRows(fr.render({ ...roi, x: W - roi.x - roi.w }, pos, shift ? [-shift[0], shift[1]] : null), roi.w, roi.h)
-    : fr.render(roi, pos, shift));
+  // (tg: the frame time, for the lamp light)
+  const view = (roi, pos, shift, tg = 0) => (mirror
+    ? flipRows(fr.render({ ...roi, x: W - roi.x - roi.w }, pos, shift ? [-shift[0], shift[1]] : null, tg), roi.w, roi.h)
+    : fr.render(roi, pos, shift, tg));
   const truePts = CORNERS.map((c) => {
     const [X, Y] = boxToWorld(c.uv[0], c.uv[1]);
     const [x, y] = cam.project([X, Y, 0]);
@@ -137,8 +158,9 @@ export function runConfig(cfg, { fps, n, seed = 11, clickSigma = 1.0, exposure =
     snapInfo = snapCorners(img, clicks, { radius: snapRadius });
     clicks = snapInfo.pts;
   }
-  const pipe = new Pipeline(settings);
+  const pipe = new Pipeline(night === undefined ? settings : { ...settings, night });
   const calib = pipe.setCalibration(clicks, W, H);
+  if (reportExposure) pipe.setExposure(exposure, { from: 'camera', at: 0 });
   const roi = calib.roi;
   serves = serves || makeServes(n, seed + 3);
   const results = [];
@@ -165,8 +187,8 @@ export function runConfig(cfg, { fps, n, seed = 11, clickSigma = 1.0, exposure =
     for (let tg = k * dtf + phase0; tg < idleEnd; tg = ++k * dtf + phase0) {
       const tl = tg - slotStart + (tc - LEAD);
       if (tg >= slotEnd) { if (idleFrames++ % stride) continue; } else if (drop && rj() < drop) { if (onFrame) onFrame({ i, tg, tl, tc, dropped: true }); continue; }
-      const pos = exposurePositions(s.traj, tl, exposure);
-      const rgbaFull = view(roi, pos, shake ? [rs.gauss() * shake, rs.gauss() * shake] : null);
+      const pos = streak ? exposurePath(s.traj, tl, exposure, cam) : exposurePositions(s.traj, tl, exposure);
+      const rgbaFull = view(roi, pos, shake ? [rs.gauss() * shake, rs.gauss() * shake] : null, tg);
       const rgba = resample(rgbaFull, roi.w, roi.h, roi.outW, roi.outH);
       const { events, cands } = pipe.process(tg + (jitter ? rj.gauss() * jitter : 0), rgba, roi.outW, roi.outH);
       for (const e of events) got.push(e);
@@ -188,7 +210,49 @@ export function runConfig(cfg, { fps, n, seed = 11, clickSigma = 1.0, exposure =
     results.push({ i, u: s.u, v: s.v, truth, match });
     slotStart = idleEnd;
   });
-  return { cam, calib, inView, results, falseEvents, snapInfo, unsureOk, silent };
+  return { cam, calib, inView, results, falseEvents, snapInfo, unsureOk, silent, pipe };
+}
+
+const TINTS = { warm: [1.05, 1.0, 0.85], cool: [0.92, 1.0, 1.08] };
+
+// The night and dusk options of the command line: { opts (for runConfig),
+// text (for the header; empty when none is given) }. --night and
+// --report-exposure add nothing to the header: with --night auto a daytime
+// run must print exactly what it prints without it.
+export function nightOptions(argv = args) {
+  const has = (k) => argv.includes(k);
+  const val = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
+  const opts = {}, text = [];
+  if (has('--streak')) { opts.streak = true; text.push('continuous streak'); }
+  const depth = Number(val('--flicker', 0));
+  if (depth > 0) {
+    opts.light = { depth, hz: Number(val('--hz', 120)), readout: Number(val('--readout', 0)) / 1000 };
+    text.push(`flicker ${depth} at ${opts.light.hz} Hz, readout ${opts.light.readout * 1000} ms`);
+  }
+  if (has('--noise')) { opts.noise = Number(val('--noise')); text.push(`noise ${opts.noise}`); }
+  if (has('--tint')) {
+    const k = val('--tint');
+    if (!TINTS[k]) throw new Error(`--tint warm|cool, not ${k}`);
+    opts.tint = TINTS[k];
+    text.push(`${k} tint`);
+  }
+  if (has('--lighting')) { opts.lighting = val('--lighting'); text.push(`${opts.lighting} lighting`); }
+  if (has('--night')) {
+    const v = val('--night');
+    if (!['off', 'auto', 'on'].includes(v)) throw new Error(`--night off|auto|on, not ${v}`);
+    opts.night = v;
+  }
+  if (has('--report-exposure')) opts.reportExposure = true;
+  return { opts, text: text.length ? `, ${text.join(', ')}` : '' };
+}
+
+// One line about the night path of a run (pipe.light).
+export function nightLine(L) {
+  const ms = (x) => (Number.isFinite(x) ? `${(x * 1000).toFixed(2)}ms` : '-');
+  const st = L.stats || {};
+  return `night ${L.night ? 'on' : 'off'} (${L.setting}, why ${L.why}, since ${L.changedAt === null ? '-' : L.changedAt.toFixed(2)}s) exposure ${ms(L.exposure)} from ${L.exposureFrom} ` +
+    `estimate ${ms(L.estimate && L.estimate.exposure)}${L.estimate && L.estimate.sure ? ' sure' : ''} (${L.estimate ? L.estimate.n : 0}) noise ${Number.isFinite(L.noise) ? L.noise.toFixed(2) : '-'}` +
+    `${L.flicker ? ` flicker ${(L.flicker.level * 100).toFixed(1)}%/${L.flicker.bands}` : ''} | frames ${st.frames} candidates ${st.candidates} ink-rejected ${st.rejectedInk} skipped ${st.skipped}`;
 }
 
 function pct(a, p) {
@@ -255,8 +319,10 @@ async function main() {
   const mirror = flag('--mirror'); // the other (ad) service box
   const court = opt('--court', 'blue');
   const seed = Number(opt('--seed', 11));
+  // night and dusk (see the top of the file)
+  const night = nightOptions();
   console.log(`serves per run: ${n}, shutter 1/${Math.round(1 / exposure)}s, click noise ${clickSigma}px, time jitter ${jitter * 1000}ms, dropped frames ${drop * 100}%${snap ? ', line snapping on' : ''}` +
-    `${tauc ? `, contact time ${tauc}ms` : ''}${drag !== 1 ? `, drag x${drag}` : ''}${mirror ? ', mirrored (ad court)' : ''}${court !== 'blue' ? `, ${court} court` : ''}\n`);
+    `${tauc ? `, contact time ${tauc}ms` : ''}${drag !== 1 ? `, drag x${drag}` : ''}${mirror ? ', mirrored (ad court)' : ''}${court !== 'blue' ? `, ${court} court` : ''}${night.text}\n`);
   setDragScale(drag);
   const serves = makeServes(n, seed + 3, tauc ? { tauC: [Number(tauc) / 1000, Number(tauc) / 1000] } : {});
   setDragScale(1);
@@ -265,7 +331,7 @@ async function main() {
     const cfg = CONFIGS[key];
     for (const fps of fpsList) {
       const t0 = Date.now();
-      const res = runConfig(cfg, { fps, n, seed, serves, exposure, clickSigma, jitter, drop, snap, snapRadius, mirror, court });
+      const res = runConfig(cfg, { fps, n, seed, serves, exposure, clickSigma, jitter, drop, snap, snapRadius, mirror, court, ...night.opts });
       const s = summarize(res);
       const c = res.calib;
       rows.push({ key, fps, s });
@@ -277,6 +343,9 @@ async function main() {
         `f ${c.f.toFixed(0)}/${res.cam.f.toFixed(0)} 높이 ${c.cam.height.toFixed(2)}m${c.cam.estimated ? '' : '(가정)'} ROI ${c.roi.w}x${c.roi.h}@${c.roi.scale.toFixed(2)}` +
         `${res.inView ? '' : ' [코너가 화면 밖]'} ${((Date.now() - t0) / 1000).toFixed(0)}s`,
       );
+      // (only once the night path has been used: a run on the day path prints as before)
+      const L = res.pipe.light;
+      if (L.night || L.changedAt !== null) console.log(`       ${nightLine(L)}`);
     }
   }
   if (quick) {

@@ -85,6 +85,35 @@ export const COURTS = {
 export function setCourt(name) {
   const c = COURTS[name];
   if (!c) throw new Error(`unknown court ${name}`);
+  courtName = name;
+  COL.court = c.court;
+  COL.surround = c.surround;
+  if (lighting !== 'day') nightPalette();
+}
+
+// The scene's lighting: 'day' (sunlit, the default) or 'night' (the court
+// under floodlights, as a phone's auto exposure renders it: the court and
+// its lines lit about as by day, the sky dark, the ground around the court
+// and the fence much darker). Like setCourt, it applies to backgrounds
+// rendered afterwards; set it back to 'day' when done.
+let courtName = 'blue', lighting = 'day';
+const DAY_COL = { ...COL };
+function nightPalette() {
+  const k = (c, f) => c.map((x) => Math.round(x * f));
+  const c = COURTS[courtName];
+  COL.court = k(c.court, 0.92);
+  COL.surround = k(c.surround, 0.45);
+  COL.line = k(DAY_COL.line, 0.9);
+  COL.sky = [12, 14, 22];
+  COL.fence = [16, 24, 20];
+  COL.netTape = k(DAY_COL.netTape, 0.85);
+}
+export function setLighting(name) {
+  if (name !== 'day' && name !== 'night') throw new Error(`unknown lighting ${name}`);
+  lighting = name;
+  if (name === 'night') { nightPalette(); return; }
+  Object.assign(COL, DAY_COL);
+  const c = COURTS[courtName];
   COL.court = c.court;
   COL.surround = c.surround;
 }
@@ -400,8 +429,25 @@ function chromaSubsample(buf, W, H, x0, y0, x1, y1) {
   }
 }
 
+// sinc(x) = sin(pi x) / (pi x)
+const sinc = (x) => (Math.abs(x) < 1e-9 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x));
+
 export class FrameRenderer {
-  constructor(cam, bg, { noise = 2.5, seed = 3, chroma = true } = {}) {
+  // Options beyond these three are all off by default, and without them the
+  // output is the same, byte for byte, as before they existed:
+  //   light: { depth, hz = 120, readout = 0, phase = 0.7, exposure, steps }
+  //     lamp flicker of relative depth `depth` at `hz` (twice the mains
+  //     frequency), integrated over each row's exposure: a row starts its
+  //     exposure readout * (row / H) seconds after the frame time t (rolling
+  //     shutter) and gets the gain
+  //       1 + depth * sinc(hz * exposure) * cos(2 pi hz (t_row + exposure / 2) + phase),
+  //     so it vanishes at exposures of whole flicker periods (1/120, 1/60 s
+  //     under 60 Hz mains: what anti-banding chooses). steps: [[t, gain], ...]
+  //     an exposure or gain change from time t on (the last one not after the
+  //     frame time applies). Everything in the frame is lit by it, the ball too.
+  //   tint: [gr, gg, gb], a colour cast (white balance under lamp light).
+  // The frame time t is then given to render() and renderBalls().
+  constructor(cam, bg, { noise = 2.5, seed = 3, chroma = true, light = null, tint = null } = {}) {
     this.cam = cam;
     this.bg = bg;
     this.noise = noise;
@@ -415,6 +461,68 @@ export class FrameRenderer {
     if (chroma) chromaSubsample(this.work, cam.W, cam.H, 0, 0, cam.W - 1, cam.H - 1);
     this.base = Float32Array.from(this.work);
     this.dirty = null;
+    this.light = light && (light.depth || (light.steps && light.steps.length)) ? { depth: 0, hz: 120, readout: 0, phase: 0.7, exposure: 0, steps: null, ...light } : null;
+    this.tint = tint ? [...tint] : null;
+  }
+
+  // The gain of each full-frame row from y0 to y0 + n - 1 at frame time t
+  // (light and tint), per channel: Float64Array(3 n).
+  _rowGains(t, y0, n) {
+    const out = new Float64Array(3 * n), L = this.light, T = this.tint || [1, 1, 1];
+    let step = 1;
+    if (L && L.steps) for (const [ts, k] of L.steps) if (ts <= t) step = k;
+    const amp = L ? L.depth * sinc(L.hz * L.exposure) : 0;
+    for (let i = 0; i < n; i++) {
+      let g = step;
+      if (amp) {
+        const tRow = t + ((y0 + i) / this.cam.H) * L.readout;
+        g *= 1 + amp * Math.cos(2 * Math.PI * L.hz * (tRow + L.exposure / 2) + L.phase);
+      }
+      out[3 * i] = g * T[0]; out[3 * i + 1] = g * T[1]; out[3 * i + 2] = g * T[2];
+    }
+    return out;
+  }
+
+  // render() for a frame under lamp light or a colour cast (see the constructor).
+  _renderLit(roi, shift, t) {
+    const { cam } = this;
+    const W = cam.W, H = cam.H, work = this.work;
+    const out = new Uint8ClampedArray(roi.w * roi.h * 4);
+    const tab = this.noiseTab, mask = tab.length - 1;
+    let ni = (this.r() * tab.length) | 0;
+    const G = this._rowGains(t, roi.y, roi.h);
+    const moved = shift && (shift[0] || shift[1]);
+    for (let y = 0; y < roi.h; y++) {
+      const g0 = G[3 * y], g1 = G[3 * y + 1], g2 = G[3 * y + 2];
+      if (moved) {
+        const fy = Math.min(H - 1.001, Math.max(0, y + roi.y - shift[1]));
+        const y0 = Math.floor(fy), wy = fy - y0;
+        let di = y * roi.w * 4;
+        for (let x = 0; x < roi.w; x++, di += 4) {
+          const fx = Math.min(W - 1.001, Math.max(0, x + roi.x - shift[0]));
+          const x0 = Math.floor(fx), wx = fx - x0;
+          const a = (y0 * W + x0) * 3, b = a + 3, c = a + W * 3, d = c + 3;
+          for (let ch = 0; ch < 3; ch++) {
+            const v = (work[a + ch] * (1 - wx) + work[b + ch] * wx) * (1 - wy) + (work[c + ch] * (1 - wx) + work[d + ch] * wx) * wy;
+            out[di + ch] = v * G[3 * y + ch] + tab[(ni++) & mask];
+          }
+          out[di + 3] = 255;
+        }
+        ni += 7919;
+        continue;
+      }
+      const sy = y + roi.y;
+      if (sy < 0 || sy >= H) continue;
+      let si = (sy * W + roi.x) * 3, di = y * roi.w * 4;
+      for (let x = 0; x < roi.w; x++, si += 3, di += 4) {
+        out[di] = work[si] * g0 + tab[(ni++) & mask];
+        out[di + 1] = work[si + 1] * g1 + tab[(ni++) & mask];
+        out[di + 2] = work[si + 2] * g2 + tab[(ni++) & mask];
+        out[di + 3] = 255;
+      }
+      ni += 7919;
+    }
+    return out;
   }
 
   // Makes balls lying still on the court part of the scene.
@@ -429,7 +537,8 @@ export class FrameRenderer {
   // Renders the region (x, y, w, h) at full resolution with the ball sampled
   // at the given positions (exposure sub-samples). Returns RGBA bytes.
   // shift: [dx, dy] moves the whole picture by that many pixels (camera shake).
-  render(roi, ballPositions, shift = null) {
+  // t: the frame time (the start of its exposure), for the light option.
+  render(roi, ballPositions, shift = null, t = 0) {
     const { cam } = this;
     const W = cam.W, H = cam.H;
     const work = this.work;
@@ -443,6 +552,7 @@ export class FrameRenderer {
       this.dirty = null;
     }
     if (ballPositions && ballPositions.length) this._drawBall(ballPositions);
+    if (this.light || this.tint) return this._renderLit(roi, shift, t);
     const out = new Uint8ClampedArray(roi.w * roi.h * 4);
     const tab = this.noiseTab, mask = tab.length - 1;
     let ni = (this.r() * tab.length) | 0;
@@ -485,7 +595,7 @@ export class FrameRenderer {
   // sub-sample positions, drawn separately so each keeps its full cover).
   // A renderer used this way must keep using it (render() would not clear
   // all the balls drawn).
-  renderBalls(roi, balls, shift = null) {
+  renderBalls(roi, balls, shift = null, t = 0) {
     const W = this.cam.W, work = this.work;
     const restore = ([x0, y0, x1, y1]) => {
       for (let y = y0; y <= y1; y++) {
@@ -504,7 +614,7 @@ export class FrameRenderer {
     // the noise and the copy out, as render() does without a ball
     const list = this.dirtyList;
     this.dirtyList = [];
-    const out = this.render(roi, null, shift);
+    const out = this.render(roi, null, shift, t);
     this.dirtyList = list;
     return out;
   }
@@ -590,6 +700,30 @@ export function exposurePositions(traj, t, exposure, n = 5) {
   const out = [];
   if (t < traj.T[0] || t > traj.T[traj.T.length - 1]) return out;
   for (let i = 0; i < n; i++) out.push(ballAt(traj, t + exposure * (i + 0.5) / n));
+  return out;
+}
+
+// The ball's whole path over the exposure of a frame starting at t, as a
+// continuous streak: positions at (i + 0.5) / N of the exposure, N chosen so
+// that neighbouring ones are at most `step` ball diameters apart in the
+// picture of camera `cam` (at most 160). exposurePositions' five sub-samples
+// turn a long smear into five separate beads, each with a fifth of the
+// cover; a real smear is one streak whose every pixel the ball covered for a
+// part of the exposure.
+export function exposurePath(traj, t, exposure, cam, { step = 0.25 } = {}) {
+  const out = [];
+  if (t < traj.T[0] || t > traj.T[traj.T.length - 1]) return out;
+  const K = 8;
+  let len = 0, prev = null, d = Infinity;
+  for (let i = 0; i <= K; i++) {
+    const q = cam.project(ballAt(traj, t + exposure * i / K));
+    if (!q) continue;
+    if (prev) len += Math.hypot(q[0] - prev[0], q[1] - prev[1]);
+    d = Math.min(d, 2 * cam.f * BALL_R / q[2]);
+    prev = q;
+  }
+  const N = Number.isFinite(d) && d > 0 ? Math.max(1, Math.min(160, Math.ceil(len / (step * d)) + 1)) : 5;
+  for (let i = 0; i < N; i++) out.push(ballAt(traj, t + exposure * (i + 0.5) / N));
   return out;
 }
 

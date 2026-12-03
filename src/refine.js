@@ -467,6 +467,10 @@ export function hopFrom(cam, B, tau, pts) {
 }
 
 // th = [u, v, tau, v1(3), v2(3), spin1(3), spin2(3)]; zB: height of the vertex.
+// A sample may carry { ax, ay, wa, wc } (a streak's centre on the night
+// path, night.js streakSamples): its error is then taken along the unit axis
+// (ax, ay) and across it, each scaled by its weight (the reference noise over
+// that direction's own spread). Every other sample counts as ever.
 function residuals(cam, th, pre, post, out, zB) {
   const B = [th[0], th[1], zB];
   const tau = th[2];
@@ -480,8 +484,14 @@ function residuals(cam, th, pre, post, out, zB) {
       flight(B, v, da, p.t - tau, P);
       const q = cam.project(P[0], P[1], P[2]);
       if (!q) return false;
-      out[k++] = q[0] - p.x;
-      out[k++] = q[1] - p.y;
+      if (p.wa === undefined) {
+        out[k++] = q[0] - p.x;
+        out[k++] = q[1] - p.y;
+      } else {
+        const ex = q[0] - p.x, ey = q[1] - p.y;
+        out[k++] = (ex * p.ax + ey * p.ay) * p.wa;
+        out[k++] = (ey * p.ax - ex * p.ay) * p.wc;
+      }
     }
   }
   for (let i = 9; i < 15; i++) out[k++] = th[i] / SPIN_PRIOR;
