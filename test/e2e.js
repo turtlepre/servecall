@@ -2197,7 +2197,14 @@ async function runNightUI(browser) {
   const reloaded = await state();
   const reloadOk = reloaded.checked === 'on' && reloaded.made === 'on';
   await page.click('#nightSeg [data-night="auto"]');
-  // the screens in each state of the light (a stand-in for the engine's report)
+  // the screens in each state of the light (a stand-in for the engine's
+  // report, from the start of a judging run on: the engine's own light
+  // cannot come first, since after 켬 its 자동 keeps the night path in use
+  // until the frames say otherwise, and a stand-in day after that reads as
+  // a change back to day)
+  await page.evaluate((l) => window.__servecall.night.fake(l), LIGHT());
+  await stopJudging(page);
+  await quietJudging(page, truth.corners);
   const told = [];
   let from = (await lightTold(page)).at;
   const at = async (name, light, { set, fps } = {}) => {
@@ -2565,8 +2572,10 @@ async function runNightReported(nb) {
 }
 
 // (b) The night clip through the fake camera, which reports no shutter,
-// 자동: night judging from the frames (why 'frames') by the second ball, at
-// least all balls but one right, no false call, the S2 note.
+// 자동: night judging from the frames (why 'frames') from the fourth ball on
+// at the latest (the engine takes it up after three balls in a row show a
+// long smear, night.js NightAuto, so the balls before are judged on the day
+// path), at least all balls but one right, no false call, the S2 note.
 async function runNightAuto(nb) {
   if (!nightCamera || !nb) return skip(`\n[야간: 셔터를 알리지 않는 가짜 카메라] ${NIGHT_NONE}`);
   const { ctx, page, errors } = await openPage(nb);
@@ -2578,7 +2587,7 @@ async function runNightAuto(nb) {
   const lightOk = !!L && L.night && L.why === 'frames' && !!S2;
   console.log(`\n[야간: 셔터를 알리지 않는 가짜 카메라, 자동] ${lightLine(L)} · 안내 "${S2 || '없음'}"${lightOk ? '' : '  ✗'}`);
   const n = nightTruth.strokes.length;
-  const callsOk = compareNight('야간: 가짜 카메라, 화면으로 판단', got.events, got.spoken, nightTruth.strokes, { minRight: n - 1, nightFrom: 1 });
+  const callsOk = compareNight('야간: 가짜 카메라, 화면으로 판단', got.events, got.spoken, nightTruth.strokes, { minRight: n - 1, nightFrom: 3 });
   if (errors.length) console.log('page errors:', errors);
   return lightOk && callsOk && !errors.length;
 }
@@ -2615,7 +2624,8 @@ async function runNightOff(nb, browser) {
 }
 
 // (d) The night clip as a file at normal speed, 자동 (a file's shutter is not
-// known): as (b), with the file's own timestamps.
+// known): as (b), with the file's own timestamps. (The file is lossless,
+// make-video.js toWebM: a lossy one tests the encoder, not the app.)
 async function runNightFile(browser) {
   const webm = join(outDir, 'night-strokes.webm');
   if (!nightTruth || !existsSync(webm)) return skip(`\n[야간: 영상 파일] ${NIGHT_NONE}`);
@@ -2628,7 +2638,7 @@ async function runNightFile(browser) {
   const lightOk = !!L && L.night && L.why === 'frames' && !!S2;
   console.log(`\n[야간: 영상 파일 (1배속), 자동] ${lightLine(L)} · 안내 "${S2 || '없음'}"${lightOk ? '' : '  ✗'}`);
   const n = nightTruth.strokes.length;
-  const callsOk = compareNight('야간: 영상 파일, 화면으로 판단', got.events, got.spoken, nightTruth.strokes, { minRight: n - 1, nightFrom: 1 });
+  const callsOk = compareNight('야간: 영상 파일, 화면으로 판단', got.events, got.spoken, nightTruth.strokes, { minRight: n - 1, nightFrom: 3 });
   if (errors.length) console.log('page errors:', errors);
   return lightOk && callsOk && !errors.length;
 }
