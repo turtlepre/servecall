@@ -33,10 +33,15 @@ export class Detector {
     this.stride = 1;
     this.lastChangeFrac = 0;
     this.lastSkipped = false;
+    // moments: each candidate also gets mom { xx, yy, xy }, the second
+    // moments of its mask (processed px^2, weighted as its centroid), which
+    // tell how far a blob is stretched (night.js NightAuto reads them).
+    // Nothing else changes with it.
+    this.moments = false;
   }
 
   configure(o) {
-    for (const k of ['threshold', 'maxChangeFrac', 'minArea', 'maxArea', 'maxSpan', 'maxCands', 'shakeRadius']) {
+    for (const k of ['threshold', 'maxChangeFrac', 'minArea', 'maxArea', 'maxSpan', 'maxCands', 'shakeRadius', 'moments']) {
       if (o[k] !== undefined) this[k] = o[k];
     }
     if (o.stride !== undefined) {
@@ -219,6 +224,7 @@ export class Detector {
     const { w, h, diff: D, wbuf: W, stack } = this;
     const out = [];
     const n = w * h;
+    const mom = this.moments;
     for (let i0 = 0; i0 < n; i0++) {
       if (!D[i0]) continue;
       let sp = 0;
@@ -226,6 +232,7 @@ export class Detector {
       D[i0] = 0;
       stack[sp++] = i0;
       let area = 0, sw = 0, sx = 0, sy = 0;
+      let sxx = 0, syy = 0, sxy = 0;
       let minx = w, maxx = -1, miny = h, maxy = -1;
       while (sp > 0) {
         const i = stack[--sp];
@@ -233,6 +240,7 @@ export class Detector {
         const wt = W[i];
         area++;
         sw += wt; sx += wt * x; sy += wt * y;
+        if (mom) { sxx += wt * x * x; syy += wt * y * y; sxy += wt * x * y; }
         if (x < minx) minx = x;
         if (x > maxx) maxx = x;
         if (y < miny) miny = y;
@@ -254,7 +262,12 @@ export class Detector {
       }
       const bw = maxx - minx + 1, bh = maxy - miny + 1;
       if (area >= this.minArea && area <= this.maxArea && Math.max(bw, bh) <= this.maxSpan) {
-        out.push({ x: sx / sw + 0.5, y: sy / sw + 0.5, area, w: bw, h: bh, weight: sw });
+        const c = { x: sx / sw + 0.5, y: sy / sw + 0.5, area, w: bw, h: bh, weight: sw };
+        if (mom) {
+          const mx = sx / sw, my = sy / sw;
+          c.mom = { xx: sxx / sw - mx * mx + 1 / 12, yy: syy / sw - my * my + 1 / 12, xy: sxy / sw - mx * my };
+        }
+        out.push(c);
       }
     }
     out.sort((a, b) => b.weight - a.weight);

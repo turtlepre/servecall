@@ -11,7 +11,7 @@
 //   lines (stroke only: 'singles' | 'doubles', the lines the far court is
 //   judged on; see getMode).
 // Engine-only fields (the screens must not depend on them): roi, plausible,
-// unsure, tracker, detector, bounce, cover, checkCamera, flags.
+// unsure, tracker, detector, bounce, cover, checkCamera, flags, night.
 //
 // The serve profile carries the values the app has always used; serve
 // behaviour must not change. The stroke values are starting points, to be
@@ -91,6 +91,10 @@ const serve = {
   cover: { wideV: [0, BOX_L], full: true },
   checkCamera: null, // serve warns on screen instead of refusing a calibration
   flags: {},
+  // The night path's detector (night.js NightDetector; read only while the
+  // night path is in use, pipeline.js): its tuning, and minPixels, the
+  // processing size below which it loses balls (light.minPixels).
+  night: { k: 4.5, kLo: 2.5, tMin: 4, kappaUp: 0.5, kappaDown: 1, ink: 25, half: true, refine: true, bands: 16, refTau: 0.4, minGapMs: 2, edgeShake: 1, growEither: true, minPixels: 220000 },
 };
 
 // A stroke profile judges against its own zone with its own near band (a
@@ -181,6 +185,7 @@ const stroke = {
   // was nearer than the net, so past it (pipeline.js _bornNear): from a low
   // camera, a ball rebounding from the back fence at the camera's height.
   flags: { perBall: true, arcSpin: true, sizeInFrame: true, sizePast: true },
+  night: { k: 4.5, kLo: 2.5, tMin: 4, kappaUp: 0.5, kappaDown: 1, ink: 25, half: true, refine: true, bands: 16, refTau: 0.4, minGapMs: 2, edgeShake: 1, growEither: true, minPixels: 300000 },
 };
 
 // Stroke practice judged on the doubles lines: the same practice, the same

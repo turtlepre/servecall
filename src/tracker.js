@@ -262,7 +262,9 @@ export class Tracker {
       tr.vy = (c.y - last.y) / (t - last.t);
       // fastest of the last two steps (0 for the very first step)
       tr.vRef = tr.pts.length >= 2 ? Math.hypot(pvx, pvy) : 0;
-      tr.pts.push({ t, x: c.x, y: c.y, a: c.area });
+      // (a streak from the night detector goes with its point as s; a day
+      // point keeps exactly its shape)
+      tr.pts.push(c.streak ? { t, x: c.x, y: c.y, a: c.area, s: c.streak } : { t, x: c.x, y: c.y, a: c.area });
       tr.count++;
       // keep the last 0.6 s (the same stretch of flight at any frame rate)
       while (tr.pts.length > 14 && (t - tr.pts[0].t > o.keep || tr.pts.length > 64)) tr.pts.shift();
@@ -270,7 +272,7 @@ export class Tracker {
     }
     cands.forEach((c, ci) => {
       if (usedC.has(ci)) return;
-      this.tracks.push({ id: this.nextId++, pts: [{ t, x: c.x, y: c.y, a: c.area }], vx: 0, vy: 0, born: t, count: 1, first: { x: c.x, y: c.y } });
+      this.tracks.push({ id: this.nextId++, pts: [c.streak ? { t, x: c.x, y: c.y, a: c.area, s: c.streak } : { t, x: c.x, y: c.y, a: c.area }], vx: 0, vy: 0, born: t, count: 1, first: { x: c.x, y: c.y } });
     });
 
     const events = [];
