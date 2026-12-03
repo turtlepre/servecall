@@ -811,11 +811,29 @@ export class NightAuto {
 // ball's motion, not across it.)
 export const STREAK_SIGMA = Object.freeze({ sig0: 0.5, alongMin: 0.3, alongK: 0.025, across: 0.15 });
 
-export function streakSamples(pts, E, tKink, sig = STREAK_SIGMA) {
+//
+// pts are the samples of one side of the bounce. A streak whose shape is
+// not the ball's is left out too: narrower than widMin times the side's
+// median width, or longer than lenMax times its median length plus a width
+// (with three streaks or more on the side). Such a blob is the ball joined
+// to something else, most often its own shadow in the frame just after the
+// bounce, and its centre can lie several pixels off: one such sample (8 px
+// off) turned a serve 34 cm inside into a call 47 cm away, out.
+export const STREAK_SHAPE = Object.freeze({ widMin: 0.6, lenMax: 1.6 });
+
+export function streakSamples(pts, E, tKink, sig = STREAK_SIGMA, shape = STREAK_SHAPE) {
+  const kept = pts.filter((p) => !p.s || Math.abs(p.t - tKink) >= E / 2);
+  const S = kept.filter((p) => p.s);
+  let medLen = 0, medWid = 0;
+  if (S.length >= 3) {
+    const ls = S.map((p) => p.s.len).sort((a, b) => a - b), ws = S.map((p) => p.s.wid).sort((a, b) => a - b);
+    medLen = ls[ls.length >> 1];
+    medWid = ws[ws.length >> 1];
+  }
   const out = [];
-  for (const p of pts) {
+  for (const p of kept) {
     if (!p.s) { out.push(p); continue; }
-    if (Math.abs(p.t - tKink) < E / 2) continue;
+    if (medWid > 0 && (p.s.wid < shape.widMin * medWid || p.s.len > shape.lenMax * medLen + medWid)) continue;
     const along = Math.max(sig.alongMin, sig.alongK * p.s.len);
     out.push({ t: p.t, x: p.x, y: p.y, ax: p.s.ax, ay: p.s.ay, wa: sig.sig0 / along, wc: sig.sig0 / sig.across });
   }

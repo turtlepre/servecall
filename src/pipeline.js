@@ -410,15 +410,16 @@ export class Pipeline {
   }
 
   // An event made on the night path: night, and for a call the exposure
-  // used (s) and how many streak samples its bounce fit had.
+  // used (s) and how many streak samples its bounce fit had (as _locate
+  // takes them).
   _markNight(e) {
     e.night = true;
     if (e.type !== 'bounce') return;
     const E = this._bentSpan();
     e.exposure = E;
     let n = 0;
-    for (const p of e.pre) if (p.s && Math.abs(p.t - e.t) >= E / 2) n++;
-    for (const p of e.post) if (p.s && Math.abs(p.t - e.t) >= E / 2) n++;
+    for (const p of streakSamples(e.pre, E, e.t)) if (p.wa !== undefined) n++;
+    for (const p of streakSamples(e.post, E, e.t)) if (p.wa !== undefined) n++;
     e.streaks = n;
   }
 
