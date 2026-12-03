@@ -120,7 +120,8 @@ function flipRows(rgba, w, h) {
 // Night and dusk (see the options above; all off by default): streak,
 // light ({ depth, hz, readout, ... }, sim.js FrameRenderer), tint, lighting,
 // night (the pipeline's setting), reportExposure (pipe.setExposure with the
-// true shutter, as the app does with the camera's reading).
+// true shutter, as the app does with the camera's reading; a number: that
+// reading instead, one taken when the camera started under other light).
 export function runConfig(cfg, { fps, n, seed = 11, clickSigma = 1.0, exposure = 1 / 1000, W = 1280, H = 720, hfov = 66, serves, jitter = 0, drop = 0, snap = false, snapRadius = 14, tail = 1.0, idle = 2.6, court = 'blue', noise = 2.5, shake = 0, staticBalls = 0, mirror = false, settings = {}, onFrame = null,
   streak = false, light = null, tint = null, lighting = 'day', night = undefined, reportExposure = false } = {}) {
   const cam = makeCamera({ pos: cfg.pos, target: cfg.target || TARGET, W, H, hfov });
@@ -160,7 +161,7 @@ export function runConfig(cfg, { fps, n, seed = 11, clickSigma = 1.0, exposure =
   }
   const pipe = new Pipeline(night === undefined ? settings : { ...settings, night });
   const calib = pipe.setCalibration(clicks, W, H);
-  if (reportExposure) pipe.setExposure(exposure, { from: 'camera', at: 0 });
+  if (reportExposure) pipe.setExposure(reportExposure === true ? exposure : reportExposure, { from: 'camera', at: 0 });
   const roi = calib.roi;
   serves = serves || makeServes(n, seed + 3);
   const results = [];

@@ -171,7 +171,7 @@ function newLight() {
     setting: 'off', // 'auto' | 'on' | 'off'
     night: false, // the night path is in use
     why: null, // what made the last change of `night`: 'switch' (the setting), 'camera', 'frames'
-    exposure: null, // s in use: the camera's reading, else the frames' estimate when sure
+    exposure: null, // s in use: the camera's reading (unless the frames have contradicted it since), else the frames' estimate when sure
     exposureFrom: null, // 'camera' | 'frames' | null
     estimate: { exposure: null, sure: false, n: 0 }, // from the frames ('auto', 'on'): n balls
     slow: false, // exposure > DAY_MAX_EXPOSURE: the day path misses balls
@@ -244,12 +244,13 @@ export class Pipeline {
     } else {
       if (!N.auto) {
         N.auto = new NightAuto();
-        N.auto.camera(this._camera ? this._camera.exposure : null);
+        N.auto.camera(this._reading());
       }
       if (setting === 'on') this._want(true, 'switch');
-      // (auto: as the camera's reading says; without one, the path in use
-      // stays until the frames say otherwise)
-      else if (this._camera) this._want(this._camera.exposure > DAY_MAX_EXPOSURE, 'camera');
+      // (auto: as the camera's reading says; without one, or with one the
+      // frames have contradicted since, the path in use stays until the
+      // frames say otherwise)
+      else if (this._reading() !== null) this._want(this._camera.exposure > DAY_MAX_EXPOSURE, 'camera');
       else if (N.want !== N.active) this._want(N.active, N.why);
     }
     // (the day detector measures how stretched its blobs are only for 'auto')
@@ -264,7 +265,7 @@ export class Pipeline {
   // it was read.
   setExposure(seconds, { from = 'camera', at = null } = {}) {
     const ok = typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0;
-    this._camera = ok ? { exposure: seconds, from, at } : null;
+    this._camera = ok ? { exposure: seconds, from, at, aside: false } : null;
     const N = this._nt;
     if (N && N.auto) N.auto.camera(ok ? seconds : null);
     if (N && ok && this.light.setting === 'auto' && seconds > DAY_MAX_EXPOSURE) this._want(true, 'camera');
@@ -288,6 +289,24 @@ export class Pipeline {
     if (N.want !== want) { N.want = want; N.why = why; N.warm = 0; }
   }
 
+  // The camera's reading (s) while it holds, else null. It is a snapshot
+  // from when the camera started; when the frames have shown a shutter far
+  // from it since (NightAuto.contradicts), or have changed the path against
+  // it, the light has changed: the reading is set aside until the next one.
+  // From then on the frames' estimate is the exposure in use (the night
+  // detector's spacing, the bounce fit, light.exposure, slow and tooSlow),
+  // the reading no longer raises the frames' bar, and 'auto' chosen again
+  // does not go back to it.
+  _reading() {
+    const C = this._camera;
+    return C && !C.aside ? C.exposure : null;
+  }
+
+  _setAside() {
+    this._camera.aside = true;
+    if (this._nt && this._nt.auto) this._nt.auto.camera(null);
+  }
+
   // Changes the path now (nothing is being followed).
   _switchNow(t) {
     const N = this._nt;
@@ -304,14 +323,17 @@ export class Pipeline {
     L.night = N.active;
     L.why = N.why;
     L.changedAt = t;
+    // (the frames have taken the path the reading speaks against)
+    if (N.why === 'frames' && this._reading() !== null && N.active !== (this._camera.exposure > DAY_MAX_EXPOSURE)) this._setAside();
     // ('off' and back on the day path: nothing of the night path is left)
     if (L.setting === 'off' && !N.active) this._nt = null;
   }
 
-  // The exposure in use (s): the camera's reading, else the frames' estimate
-  // when sure, else null.
+  // The exposure in use (s): the camera's reading while it holds, else the
+  // frames' estimate when sure, else null.
   _exposureNow() {
-    if (this._camera) return this._camera.exposure;
+    const r = this._reading();
+    if (r !== null) return r;
     const N = this._nt;
     if (N && N.auto) {
       const e = this.light.estimate;
@@ -325,7 +347,8 @@ export class Pipeline {
     const L = this.light, N = this._nt, nd = this.nightDetector;
     L.night = !!(N && N.active);
     L.estimate = N && N.auto ? N.auto.estimate(N.active) : { exposure: null, sure: false, n: 0 };
-    if (this._camera) { L.exposure = this._camera.exposure; L.exposureFrom = 'camera'; }
+    const r = this._reading();
+    if (r !== null) { L.exposure = r; L.exposureFrom = 'camera'; }
     else if (L.estimate.sure) { L.exposure = L.estimate.exposure; L.exposureFrom = 'frames'; }
     else { L.exposure = null; L.exposureFrom = null; }
     L.slow = L.exposure !== null && L.exposure > DAY_MAX_EXPOSURE;
@@ -387,9 +410,14 @@ export class Pipeline {
     const N = this._nt, c = this.calib;
     if (!N || !c) return res;
     const t = this.lastT;
-    if (N.frameNight) for (const e of res.events) this._markNight(e);
+    // (an event is marked by the path its ball was followed on: the frame's,
+    // unless the ball was seen before the last change of path - a ball lost
+    // on the day path can be announced a moment after the change)
+    const ch = this.light.changedAt;
+    for (const e of res.events) if (ch !== null && e.t <= ch ? !N.frameNight : N.frameNight) this._markNight(e);
     if (N.auto && res.cands === this.lastCands) {
       N.auto.observe(t, this.tracker.tracks, this.lastCands, c.roi.w / c.roi.outW, N.frameNight);
+      if (this._reading() !== null && N.auto.contradicts(this._camera.exposure, N.active)) this._setAside();
       const say = N.auto.decide(N.active);
       if (say !== null) N.framesWant = say;
       // (a change the frames ask for: at least `dwell` seconds after the last change)

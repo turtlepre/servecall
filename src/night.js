@@ -235,6 +235,14 @@ export class FrameNormalizer {
 //   segment's length; wid = 4 sqrt(l2): the disc's diameter). bent: the
 //   middle third lies off the line through the outer two by half a width or
 //   more (the ball bounced during this exposure). ends: not measured yet (null).
+//   Every blob carries it, a round one (len <= 1.2 wid: a ball moving
+//   slowly, or a short shutter) too: NightAuto measures the shutter from
+//   the lengths of all of them (a short one is what turns 'auto' back to
+//   day), and the bounce fit weighs every sample by them (streakSamples:
+//   for a round blob along an axis that means little, at most twice as much
+//   across it as along; the night matrix was measured so). Only the drawing
+//   (app.js, 분석 보기) tells a streak, longer than 1.2 widths, from a ball
+//   seen round.
 // Internally values are 4x the 0-255 scale (sums over a 2x2 bin).
 export class NightDetector {
   constructor() {
@@ -664,22 +672,40 @@ export class NightDetector {
 //   E_s = stretch / image speed.
 // On the day path the stretch comes from the day detector's blob moments
 // (Detector configured with moments: true; only the streak's core passes its
-// threshold there, so E_s reads low, about 0.7 of the shutter); on the night
-// path from the streak length. A ball counts with the median of at least
-// minSamples samples taken while it moved at vMin processed px per second or
-// faster. Rules (setting 'auto'):
+// threshold there, so E_s reads low, about 0.7 of the shutter: dayGain
+// makes it a shutter); on the night path from the streak length (nightGain).
+// A ball counts with the median of at least minSamples samples taken while
+// it moved at vMin processed px per second or faster, times the gain: the
+// shutter the ball shows. Rules (setting 'auto'):
 //   - a fresh camera reading slower than DAY_MAX_EXPOSURE turns night on;
-//     one of fastCamera or faster raises the bar for the frames
-//   - inRow balls in a row at onStreak or more turn night on
-//     (raisedInRow at raisedStreak after a fast camera reading)
-//   - on the night path, inRow balls in a row at offStreak or less turn
-//     it off
+//     one of fastCamera or faster raises the bar for the frames, until the
+//     frames contradict it (contradicts; pipeline.js then sets it aside)
+//   - inRow balls in a row showing onExposure or slower turn night on
+//     (raisedInRow after a fast camera reading), and so do darkInRow balls
+//     in a row showing darkExposure or slower (not after a fast reading)
+//   - on the night path, inRow balls in a row showing offExposure or
+//     faster turn it off
 //   - at least `dwell` seconds between switches made from the frames
 // The pipeline makes a switch only between balls (pipeline.js).
+//
+// onExposure lies a little above DAY_MAX_EXPOSURE, where the day path
+// starts to lose serves (in the sim, the ball drawn as a continuous streak,
+// 20 serves: 1/250 s all judged, 1/220 s 17-18, 1/200 s 15-17, 1/180 s 11-13;
+// strokes, which fly slower, all 20 down to 1/180 s). The stretch varies
+// from ball to ball and with the camera's spot (a camera low at the side
+// reads 10 % longer): at 1/250 s three balls in a row show up to 4.1 ms. So
+// the bar sits at 1/217 s: serves at 1/200 s and slower are taken up within
+// three to six balls, while between 1/240 and about 1/215 s the day path
+// may stay and lose a few serves (test/night.js --margins and the matrix's
+// 'auto' cases). darkExposure: under lights (1/133 s or slower) two balls
+// in a row suffice (at 1/60 s the day path sees only some of the balls, in
+// fragments, and most of those show 8-18 ms; daytime balls, two in a row,
+// at most 3.9 ms).
 export const NIGHT_AUTO = Object.freeze({
-  minSamples: 5, vMin: 600, inRow: 3, onStreak: 0.004, offStreak: 0.0025, fastCamera: 1 / 500, raisedInRow: 5, raisedStreak: 0.005, dwell: 20,
-  // read stretch -> shutter, for the estimate (measured in the sim: the day
-  // detector sees about 0.7 of a streak, the night detector all of it)
+  minSamples: 5, vMin: 600, inRow: 3, onExposure: 0.0046, darkExposure: 0.0075, darkInRow: 2, offExposure: 0.0025,
+  fastCamera: 1 / 500, raisedInRow: 5, dwell: 20,
+  // read stretch -> shutter (measured in the sim: the day detector sees
+  // about 0.7 of a streak, the night detector all of it)
   dayGain: 1.4, nightGain: 1.0,
   window: 5, // balls the estimate is the median of
 });
@@ -695,6 +721,7 @@ export class NightAuto {
     this.open = new Map(); // track -> { e: [E_s samples], night, t }
     this.balls = []; // { t, e, night, n } (per-ball medians, oldest first)
     this.runOn = 0;
+    this.runDark = 0;
     this.runOff = 0;
     this.raised = false;
     this.seen = 0; // balls taken into account by decide()
@@ -749,9 +776,28 @@ export class NightAuto {
     if (this.balls.length > 50) this.balls.shift();
   }
 
-  // The camera's reading (s, or null): a fast one raises the bar.
+  // The camera's reading (s, or null: none, or set aside): a fast one raises
+  // the bar.
   camera(exposure) {
     this.raised = exposure !== null && exposure <= this.fastCamera;
+  }
+
+  // The shutter a ball shows (s): its stretch times the gain of its path.
+  shown(b) {
+    return b.e * (b.night ? this.nightGain : this.dayGain);
+  }
+
+  // Do the frames contradict a camera reading (s)? The camera tells its
+  // shutter only when it starts, and the light can change during play: over
+  // a full window of balls the frames show at least twice its shutter and
+  // slower than DAY_MAX_EXPOSURE, or (on the night path, whose estimate is
+  // close to the shutter) at most half of a reading slower than it. (The day
+  // path's estimate cannot tell 1/500 s from 1/2000 s: the stretch is then
+  // smaller than the ball.)
+  contradicts(reading, night) {
+    const e = this.estimate(night);
+    if (!(reading > 0) || e.n < this.window) return false;
+    return (e.exposure > 2 * reading && e.exposure > DAY_MAX_EXPOSURE) || (night && 2 * e.exposure < reading && reading > DAY_MAX_EXPOSURE);
   }
 
   // The frames' estimate of the exposure: the median of the last `window`
@@ -764,32 +810,32 @@ export class NightAuto {
     if (list.length < this.inRow) list = this.balls;
     list = list.slice(-this.window);
     if (!list.length) return { exposure: null, sure: false, n: 0 };
-    const s = list.map((b) => b.e * (b.night ? this.nightGain : this.dayGain)).sort((x, y) => x - y);
+    const s = list.map((b) => this.shown(b)).sort((x, y) => x - y);
     return { exposure: s[s.length >> 1], sure: list.length >= this.inRow, n: list.length };
   }
 
   // What the frames say, given the path in use: true (night), false (day)
-  // or null (nothing new). Balls are counted in a row from the last switch on.
+  // or null (nothing to change). Balls are counted in a row from the last
+  // switch on. (Judged on the runs as they stand, so that a bar lowered
+  // between balls - a fast reading set aside - counts at once.)
   decide(night) {
-    let want = null;
     for (; this.seen < this.balls.length; this.seen++) {
       const b = this.balls[this.seen];
       if (b.night !== night) continue;
+      const s = this.shown(b);
       if (!night) {
-        const bar = this.raised ? this.raisedStreak : this.onStreak, need = this.raised ? this.raisedInRow : this.inRow;
-        this.runOn = b.e >= bar ? this.runOn + 1 : 0;
-        if (this.runOn >= need) want = true;
-      } else {
-        this.runOff = b.e <= this.offStreak ? this.runOff + 1 : 0;
-        if (this.runOff >= this.inRow) want = false;
-      }
+        this.runOn = s >= this.onExposure ? this.runOn + 1 : 0;
+        this.runDark = s >= this.darkExposure ? this.runDark + 1 : 0;
+      } else this.runOff = s <= this.offExposure ? this.runOff + 1 : 0;
     }
-    return want;
+    if (night) return this.runOff >= this.inRow ? false : null;
+    return this.runOn >= (this.raised ? this.raisedInRow : this.inRow) || (!this.raised && this.runDark >= this.darkInRow) ? true : null;
   }
 
   // After a switch: counting starts again.
   switched() {
     this.runOn = 0;
+    this.runDark = 0;
     this.runOff = 0;
   }
 }

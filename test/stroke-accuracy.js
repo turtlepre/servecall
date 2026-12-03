@@ -325,7 +325,7 @@ export function runConfig(cfg, {
   const pipe = make({ mode, ...(lines ? { lines } : {}), ...settings, ...(night === undefined ? {} : { night }) });
   let calib = null, refused = null;
   try { calib = pipe.setCalibration(clicks, W, H, { cameraEnd: cfg.end || 'back' }); } catch (err) { refused = err; }
-  if (calib && reportExposure) pipe.setExposure(exposure, { from: 'camera', at: 0 });
+  if (calib && reportExposure) pipe.setExposure(reportExposure === true ? exposure : reportExposure, { from: 'camera', at: 0 });
   const tapErr = clicks.map((p, i) => Math.hypot(p[0] - truePts[i][0], p[1] - truePts[i][1]));
   if (!calib) return { cam, calib, refused, tapErr, results: [], falseEvents: [], snapInfo };
   const ms = mirror ? -1 : 1;
