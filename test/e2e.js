@@ -455,7 +455,7 @@ async function runUpdate(browser, PREV) {
   };
   // One address serves the release before, then this one.
   let release = 'old';
-  const asked = [];
+  const asked = [], askedOld = [];
   const srv = http.createServer((req, res) => {
     const path = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/+/, '') || 'index.html';
     const file = join(appRoot, path);
@@ -463,7 +463,7 @@ async function runUpdate(browser, PREV) {
     if (file.startsWith(appRoot)) {
       try { body = release === 'old' ? readOld(path) : readFileSync(file); } catch { body = null; }
     }
-    if (release === 'new') asked.push(path);
+    if (release === 'new') asked.push(path); else askedOld.push(path);
     if (!body) { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'content-type': TYPES[extname(path)] || 'application/octet-stream', 'cache-control': 'no-store' });
     res.end(body);
@@ -509,25 +509,38 @@ async function runUpdate(browser, PREV) {
       for (const k of await caches.keys()) if (!k.endsWith(' meta') && (await (await caches.open(k)).keys()).length >= n) return true;
       return false;
     }, oldShell.length, { timeout: 15000 });
+    // (waits for what is to happen, not for a fixed time: on a busy machine
+    // a renewal or the new worker's clean-up can take longer than usual)
+    const until = async (done, ms) => { for (const end = Date.now() + ms; !(await done()) && Date.now() < end;) await page.waitForTimeout(250); };
+    const t1 = Date.now();
     await page.reload();
-    await page.waitForTimeout(5000); // (its renewal, 4 s after an open)
+    // (its renewal, 4 s after an open: 5 s, and on until no file has been
+    // asked for in the last second)
+    let seen = -1, still = 0;
+    await until(() => {
+      still = askedOld.length === seen ? still + 1 : 0;
+      seen = askedOld.length;
+      return Date.now() - t1 >= 5000 && still >= 4;
+    }, 20000);
     const before = await stores();
     release = 'new';
     page.on('pageerror', (e) => errors.push(e.message));
     await page.reload();
-    await page.waitForTimeout(5000);
-    const after = await stores();
-    await ctx.setOffline(true);
-    const serveMs = await startsIn('serve');
-    const strokeMs = await startsIn('stroke');
     // The old worker's renewal took place during the open: its file list
     // has court.js and lacks the files added since (v2.0: modes.js first;
     // v3.0: history.js; v3.1: night.js).
     const count = (f) => asked.filter((p) => p === f).length;
     const added = SHELL.find((f) => !oldShell.includes(f));
-    const oldRenewals = count('src/court.js') - count(added);
+    const renewed = () => count('src/court.js') - count(added);
+    let after = await stores();
+    await until(async () => renewed() > 0 && (after = await stores()).whole >= 1 && after.old === 0, 20000);
+    after = await stores();
+    await ctx.setOffline(true);
+    const serveMs = await startsIn('serve');
+    const strokeMs = await startsIn('stroke');
+    const oldRenewals = renewed();
     ok = before.old > 0 && oldRenewals > 0 && after.whole >= 1 && after.old === 0 && serveMs < 3000 && strokeMs < 3000 && !errors.length;
-    console.log(`\n[${PREV.name}에서 업데이트] 인터넷 되는 곳에서 한 번 열고 5초 뒤: 예전 워커의 사본 갱신 ${oldRenewals}번 · 이 버전 전체 사본 ${after.whole}개 · 예전 사본 ${before.old}개 → ${after.old}개`);
+    console.log(`\n[${PREV.name}에서 업데이트] 인터넷 되는 곳에서 한 번 열고 갱신이 끝난 뒤: 예전 워커의 사본 갱신 ${oldRenewals}번 · 이 버전 전체 사본 ${after.whole}개 · 예전 사본 ${before.old}개 → ${after.old}개`);
     console.log(`  인터넷 없이: 서브 모드 ${serveMs < Infinity ? `${serveMs}ms` : '열리지 않음'} · 스트로크 모드 ${strokeMs < Infinity ? `${strokeMs}ms` : '열리지 않음'}${ok ? '' : '  ✗'}`);
   } finally {
     await ctx.close();
@@ -1298,6 +1311,9 @@ async function runStrokeSlow(browser) {
   const events = await page.evaluate(() => window.__servecall.state.events);
   const spoken = await page.evaluate(() => window.__servecall.voice.spoken);
   const left = await page.evaluate(() => window.__servecall.pipe.s.maxPixels);
+  // (the smaller processing sizes, where 자동 would most likely take a
+  // daytime clip for night: it must not)
+  const guard = await dayGuardOf(page);
   // Each mode keeps its own processing size: serve practice in the same page
   // starts at its own size, not at stroke's lowered one, and stroke gets its
   // own back.
@@ -1310,7 +1326,8 @@ async function runStrokeSlow(browser) {
   const sizesOk = sizes.length === 2 && sizes[0] === 390000 && sizes[1] === 292500 && left === 292500 && inServe === 520000 && backInStroke === 292500;
   console.log(`\n[스트로크: 느린 폰] 분석 크기 ${[520000, ...sizes].join(' → ')} · 서브로 바꾸면 ${inServe}, 다시 스트로크 ${backInStroke}${sizesOk ? '' : '  ✗'}`);
   if (errors.length) console.log('page errors:', errors);
-  return compareStrokes('스트로크: 느린 폰, 영상 파일 (1배속)', events, spoken) && sizesOk && !errors.length;
+  const callsOk = compareStrokes('스트로크: 느린 폰, 영상 파일 (1배속)', events, spoken);
+  return reportDayGuard('스트로크: 느린 폰, 영상 파일', guard) && callsOk && sizesOk && !errors.length;
 }
 
 // A camera that cannot see past the baseline: warned on screen and by voice,
@@ -2041,6 +2058,8 @@ function checkNightWords() {
     [LIGHT({ setting: 'off', ...SLOW120 }), cam120, 'off', 'camera', '야간 판정 꺼 둠 · 셔터 1/120초'],
     [LIGHT({ setting: 'off', night: true, why: 'frames' }), null, 'off', 'camera', '낮 판정으로 바꾸는 중'],
     [LIGHT(FRAMES_NIGHT), null, 'auto', 'file', '야간 판정 중 · 화면으로 본 셔터 약 1/110초'],
+    // (a reading from when the camera started, set aside by the engine since: the frames' shutter)
+    [LIGHT(FRAMES_NIGHT), cam1000, 'auto', 'camera', '야간 판정 중 · 화면으로 본 셔터 약 1/110초'],
   ];
   for (const [l, c, set, src, t] of notes) want(W.nightNote(l, c, set, src) === t, `상태 줄 "${W.nightNote(l, c, set, src)}" (기대 "${t}")`);
   // each message in its situation
@@ -2067,6 +2086,13 @@ function checkNightWords() {
   expect('S4와 S5 (끔)', one(null, LIGHT({ setting: 'off', ...SLOW30 }), { setting: 'off', cam: cam30 }), ['S4', 'S5']);
   expect('S6', one(null, LIGHT({ setting: 'on', night: true, why: 'switch' }), { setting: 'on', cam: cam1000 }), ['S6'], [['셔터가 빠릅니다(1/1000초). 밝을 때는 [야간 판정]을 [자동]으로 두세요.', '']]);
   expect('S6 화면으로 본 셔터', one(null, LIGHT({ setting: 'on', night: true, why: 'switch', estimate: { exposure: 0.0012, sure: true, n: 3 } }), { setting: 'on' }), ['S6'], [['셔터가 빠릅니다. 밝을 때는 [야간 판정]을 [자동]으로 두세요.', '']]);
+  // a fast reading from when the camera started while the frames show a slow
+  // shutter (the light has changed; the engine has not yet set the reading
+  // aside): no S6; too slow by the frames: S5, with the frames' shutter
+  const camOld = { exposure: 1 / 1000, exposureFrom: 'camera' };
+  expect('S6 없음: 화면으로 본 셔터가 느림', one(null, LIGHT({ setting: 'on', night: true, why: 'switch', ...camOld, estimate: { exposure: 0.0165, sure: true, n: 3 } }), { setting: 'on', cam: cam1000 }), []);
+  expect('S5 화면으로 본 셔터', one(null, LIGHT({ setting: 'on', night: true, why: 'switch', ...camOld, estimate: { exposure: 0.033, sure: true, n: 4 } }), { setting: 'on', cam: cam1000, fps: 60 }), ['S5'],
+    [['빛이 너무 부족해 셔터가 아주 느립니다(화면으로 본 셔터 약 1/30초). 공이 길게 번져 야간 판정으로도 놓치는 공이 많을 수 있습니다.', '빛이 너무 부족해서 판정이 잘 안 될 수 있어요']]);
   expect('S7 (아는 것 없음)', one(null, LIGHT(), { setting: 'auto' }), []);
   expect('S7 (그대로)', one(LIGHT(), LIGHT(), { setting: 'auto' }), []);
   expect('켬에 느린 셔터', one(null, LIGHT({ setting: 'on', night: true, why: 'switch', ...SLOW120 }), { setting: 'on', cam: cam120 }), []);
@@ -2111,17 +2137,19 @@ function checkNightWords() {
 // control does: an init script over the fake camera (which reports none).
 // Chrome's copy reads `start` until an image-capture constraint renews it,
 // then `fresh`; window.__stub.asks counts the renewals asked for.
-function shutterStub({ start, fresh }) {
+// With zoom: the camera also has a zoom (1-4x); window.__stub.log lists
+// each constraint asked for, with when (performance.now()) and the zoom.
+function shutterStub({ start, fresh, zoom = false }) {
   const gs = MediaStreamTrack.prototype.getSettings, gc = MediaStreamTrack.prototype.getCapabilities, ac = MediaStreamTrack.prototype.applyConstraints;
-  const stub = (window.__stub = { asks: 0, renewed: new WeakSet() });
+  const stub = (window.__stub = { asks: 0, renewed: new WeakSet(), zoom: new WeakMap(), log: [] });
   MediaStreamTrack.prototype.getCapabilities = function () {
     const c = gc.call(this);
-    if (this.kind === 'video') { c.exposureTime = { min: 1, max: 10000, step: 0.1 }; c.exposureMode = ['continuous', 'manual']; }
+    if (this.kind === 'video') { c.exposureTime = { min: 1, max: 10000, step: 0.1 }; c.exposureMode = ['continuous', 'manual']; if (zoom) c.zoom = { min: 1, max: 4, step: 0.1 }; }
     return c;
   };
   MediaStreamTrack.prototype.getSettings = function () {
     const s = gs.call(this);
-    if (this.kind === 'video') { s.exposureMode = 'continuous'; s.exposureTime = 1e4 * (stub.renewed.has(this) ? fresh : start); }
+    if (this.kind === 'video') { s.exposureMode = 'continuous'; s.exposureTime = 1e4 * (stub.renewed.has(this) ? fresh : start); if (zoom) s.zoom = stub.zoom.get(this) ?? 1; }
     return s;
   };
   MediaStreamTrack.prototype.applyConstraints = function (c) {
@@ -2129,6 +2157,8 @@ function shutterStub({ start, fresh }) {
     if (this.kind === 'video' && Array.isArray(adv) && adv.length && adv.every((a) => Object.keys(a).every((k) => k === 'exposureMode' || k === 'zoom'))) {
       stub.asks++;
       stub.renewed.add(this);
+      for (const a of adv) if (a.zoom !== undefined) stub.zoom.set(this, a.zoom);
+      stub.log.push({ at: performance.now(), keys: adv.flatMap((a) => Object.keys(a)).join(), zoom: adv.find((a) => a.zoom !== undefined)?.zoom ?? null });
       return Promise.resolve();
     }
     return ac.call(this, c);
@@ -2243,6 +2273,21 @@ async function runNightUI(browser) {
     && t7.shown.join() === S5.text && t7.said.join() === S5.say && S5.text.includes('60fps')
     && t8.shown.join() === S6.text && t8.note === '야간 판정 켜 둠 · 셔터 1/1000초';
   await page.click('#nightSeg [data-night="auto"]');
+  // two remarks due while a call has just been made (as S4 and S5, with 끔
+  // and a very slow shutter, can be): both said once the call is 3 s old, in
+  // turn - the second does not push out the first - and the same remark
+  // asked for twice said once
+  const queued = await page.evaluate(async () => {
+    const v = window.__servecall.voice, n0 = v.spoken.length;
+    v.lastCallAt = Date.now();
+    v.notice('첫째 말이에요');
+    await new Promise((r) => setTimeout(r, 800));
+    v.notice('둘째 말이에요');
+    v.notice('첫째 말이에요');
+    await new Promise((r) => setTimeout(r, 5000));
+    return v.spoken.slice(n0).map((x) => x.text);
+  });
+  const queueOk = queued.join('|') === '첫째 말이에요|둘째 말이에요';
   // a phone held sideways: the row and the line under it not cut off, also
   // with the longest status lines
   const layout = async (w, h) => {
@@ -2320,11 +2365,12 @@ async function runNightUI(browser) {
   });
   const floorOk = floor.night.length === 0 && floor.day[0] === 292500;
   await ctx.close();
-  const ok = !onHome && tapsOk && reloadOk && layoutOk && statesOk && dbgOk && recsOk && floorOk && !errors.length;
+  const ok = !onHome && tapsOk && reloadOk && layoutOk && statesOk && queueOk && dbgOk && recsOk && floorOk && !errors.length;
   const yn = (b) => (b ? '맞음' : '틀림');
   console.log(`\n[야간 판정: 스위치] 홈 화면에는 없음 ${yn(!onHome)} · 판정 화면 처음 ${s0.checked} · 누르면 ${taps.map(([k, x]) => `${k}(저장 ${x.saved}, 엔진에 ${x.asked}${engine ? `, pipe.light ${x.engine}` : ''})`).join(' → ')} ${yn(tapsOk)} · 다시 열어도 ${reloaded.checked} (파이프라인 ${reloaded.made}) ${yn(reloadOk)}${engine ? '' : ' · (엔진에 야간 판정이 없어 pipe.light.setting은 확인하지 못함)'}`);
   console.log(`  가로 640×360·780×360: 잘린 것 ${[...l640, ...l780].flatMap((x) => x.cut).join(', ') || '없음'}, 버튼 한 줄 ${yn([...l640, ...l780].every((x) => x.oneRow && x.apart))} (상태 줄 "${l640[1].note}")`);
   console.log(`[야간 판정: 상태와 안내 (pipe.light 대신)] ${told.map((x) => `${x.name}: "${x.note}"${x.shown.length ? ` 화면 "${x.shown.join(' / ')}"` : ''}${x.said.length ? ` 말 "${x.said.join(' / ')}"` : ''}`).join(' · ')} ${yn(statesOk)}`);
+  console.log(`  판정 직후 두 안내: 말 "${queued.join(' / ')}" (둘 다, 차례로, 같은 말은 한 번) ${yn(queueOk)}`);
   console.log(`  분석 보기 "${dbg.lines?.[1] ?? ''}" / "${dbg.lines?.[0] ?? ''}", 번진 공은 선분 ${yn(cyan(dbg.mid) && !cyan(dbg.above))} ${yn(dbgOk)} · 기록 night: ${recs.stored.map((r) => r.night ?? '없음').join(',')} ${yn(recsOk)} · 느린 폰의 분석 크기 야간 하한 40만: 야간 ${floor.night.join('→') || '그대로'}, 낮 ${floor.day.join('→') || '그대로'} ${yn(floorOk)}${ok ? '' : '  ✗'}`);
   if (errors.length) console.log('page errors:', errors);
   return ok;
@@ -2405,6 +2451,46 @@ async function runNightShutter(browser) {
   return ok;
 }
 
+// A camera opened again with its zoom kept (the zoom the corners were placed
+// at), here while judging: the kept zoom is set 1.5 s after the camera opens,
+// not at once, so that the shutter read 3 s later is taken (Chrome's copy
+// stops at the first zoom, and one from the first 1.5 s after an open is not
+// taken), and judging goes on once the zoom is back.
+async function runNightZoom(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 900, height: 420 }, deviceScaleFactor: 1 });
+  await ctx.addInitScript(shutterStub, { start: 1 / 30, fresh: 1 / 120, zoom: true });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`http://localhost:${PORT}/`);
+  await spyLight(page);
+  await page.click('#startCam');
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  await page.waitForTimeout(3700); // (the first reading)
+  await page.evaluate(() => { const z = document.querySelector('#zoom'); z.value = '2'; z.dispatchEvent(new Event('input')); });
+  await page.waitForTimeout(300);
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), truth.corners);
+  await page.evaluate(() => window.__servecall.finish());
+  await page.waitForSelector('#judge:not([hidden])');
+  const before = await page.evaluate(() => ({ zoom: window.__servecall.state.zoom, state: window.__servecall.state.camState, n: window.__stub.log.length }));
+  await page.evaluate(() => window.__servecall.state.track.stop());
+  const back = await page.waitForFunction(() => window.__servecall.voice.spoken.some((x) => x.text.includes('카메라가 다시 켜졌어요')), null, { timeout: 15000 }).then(() => true).catch(() => false);
+  await page.waitForTimeout(3700);
+  const after = await page.evaluate(() => {
+    const a = window.__servecall;
+    return { state: a.state.camState, opened: a.state.camOpenedAt, log: window.__stub.log.slice(), exposure: window.__light.exposure.slice(), light: a.night.light(), zoomNow: a.state.track?.getSettings().zoom ?? null };
+  });
+  await ctx.close();
+  const zoomAsk = after.log.slice(before.n).find((x) => x.zoom === 2);
+  const zoomAt = zoomAsk ? zoomAsk.at - after.opened : null;
+  const ok = before.zoom === 2 && before.state === 'read' && back && !!zoomAsk && zoomAt >= 1500 && after.zoomNow === 2 && after.state === 'read'
+    && after.exposure.length === 2 && !!after.light && after.light.exposureFrom === 'camera' && !errors.length;
+  console.log(`\n[야간 판정: 줌을 당긴 채 카메라가 다시 켜질 때] 줌 ${before.zoom}배 · 다시 켠 뒤 ${zoomAt === null ? '줌을 되돌리지 않음' : `${(zoomAt / 1000).toFixed(1)}초 뒤 ${zoomAsk.zoom}배로`} · 셔터 ${after.state === 'read' ? '다시 읽음' : `읽지 못함(${after.state})`} · 엔진에 알린 셔터 ${after.exposure.length}번${ok ? '' : '  ✗'}`);
+  if (errors.length) console.log('page errors:', errors);
+  return ok;
+}
+
 // 설정 → 분석용 녹화: off by default (nothing recorded); on, judging with
 // the camera is recorded, and [끝내기] offers the WebM and the JSON of what
 // the app knew (the camera's capabilities without its identifiers, the
@@ -2417,6 +2503,7 @@ async function runNightRecorder(browser) {
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto(`http://localhost:${PORT}/`);
   const offBox = await page.isChecked('#setRecord');
+  const quality = await page.inputValue('#setRecQ');
   await quietJudging(page, truth.corners);
   await page.waitForTimeout(1200);
   const offRec = await page.evaluate(() => window.__servecall.night.recorder().on);
@@ -2451,11 +2538,12 @@ async function runNightRecorder(browser) {
   }
   await ctx.close();
   const infoOk = !!info && info.app === 'servecall' && info.video.bytes === video.size && info.video.seconds >= 2 && info.video.file === video.name && info.settings.record === true
+    && info.video.quality === 'high' && info.video.bitsPerSecond === 15000000
     && !!info.camera.capabilities && info.camera.capabilities.width && !('deviceId' in info.camera.capabilities) && !('deviceId' in (info.camera.settings || {}))
     && info.fps.stated > 0 && info.shutter && info.calls.length === 2 && info.calls.every((c) => Number.isFinite(c.t) && Number.isFinite(c.video)) && info.calls[1].unsure === true;
-  const ok = !offBox && !offRec && offCard && saved === true && during.on && during.state === 'recording' && during.calls === 2 && offered
+  const ok = !offBox && quality === 'high' && !offRec && offCard && saved === true && during.on && during.state === 'recording' && during.calls === 2 && offered
     && /^servecall-\d{4}-\d\d-\d\d-\d{4}\.webm$/.test(video.name) && video.size > 20000 && video.webm && info.name === video.name.replace(/\.webm$/, '.json') && infoOk && closed && !errors.length;
-  console.log(`\n[분석용 녹화] 기본 ${offBox ? '켜짐' : '꺼짐'} (녹화 ${offRec ? '함' : '안 함'}, [끝내기] 때 저장 안내 ${offCard ? '없음' : '있음'}) · 켜면 저장 ${saved} · 판정하는 동안 ${during.state || '녹화 없음'}, 판정 ${during.calls}개 · [끝내기] 저장 안내 ${offered ? `"${video.sub}"` : '없음'} · 영상 ${video ? `${video.name} ${(video.size / 1e6).toFixed(2)}MB${video.webm ? ' (WebM)' : ''}` : '없음'} · 분석 정보 ${info ? `${info.name}: ${info.video.seconds}초, 카메라 ${info.fps.stated}fps, 셔터 ${info.shutter.seconds ?? info.shutter.state}, 판정 ${info.calls.length}개` : '없음'} · 닫기 ${closed ? '됨' : '안 됨'}${ok ? '' : '  ✗'}`);
+  console.log(`\n[분석용 녹화] 기본 ${offBox ? '켜짐' : '꺼짐'}, 화질 ${quality} (녹화 ${offRec ? '함' : '안 함'}, [끝내기] 때 저장 안내 ${offCard ? '없음' : '있음'}) · 켜면 저장 ${saved} · 판정하는 동안 ${during.state || '녹화 없음'}, 판정 ${during.calls}개 · [끝내기] 저장 안내 ${offered ? `"${video.sub}"` : '없음'} · 영상 ${video ? `${video.name} ${(video.size / 1e6).toFixed(2)}MB${video.webm ? ' (WebM)' : ''}` : '없음'} · 분석 정보 ${info ? `${info.name}: ${info.video.seconds}초, ${info.video.quality} ${info.video.bitsPerSecond / 1e6}Mbit/s, 카메라 ${info.fps.stated}fps, 셔터 ${info.shutter.seconds ?? info.shutter.state}, 판정 ${info.calls.length}개` : '없음'} · 닫기 ${closed ? '됨' : '안 됨'}${ok ? '' : '  ✗'}`);
   if (errors.length) console.log('page errors:', errors);
   return ok;
 }
@@ -2573,9 +2661,15 @@ async function runNightReported(nb) {
 
 // (b) The night clip through the fake camera, which reports no shutter,
 // 자동: night judging from the frames (why 'frames') from the fourth ball on
-// at the latest (the engine takes it up after three balls in a row show a
-// long smear, night.js NightAuto, so the balls before are judged on the day
+// at the latest (the engine takes it up once balls in a row show a long
+// smear, night.js NightAuto, so the balls before are judged on the day
 // path), at least all balls but one right, no false call, the S2 note.
+// (The phase B spec asked for night by the 2nd ball. No rule from the
+// frames can do that: the first ball is measured only once it has flown.
+// The engine needs two balls in a row under lights, as on this clip's
+// 1/120 s, and three at dusk, so the third ball is the earliest; nightFrom
+// 3 allows the fourth, as the stretch the day path reads varies from ball
+// to ball.)
 async function runNightAuto(nb) {
   if (!nightCamera || !nb) return skip(`\n[야간: 셔터를 알리지 않는 가짜 카메라] ${NIGHT_NONE}`);
   const { ctx, page, errors } = await openPage(nb);
@@ -2727,6 +2821,7 @@ const RUNS = [
   ['stroke-portrait', () => runStrokePortrait(browser)],
   ['night-ui', () => runNightUI(browser)],
   ['night-ui-shutter', () => runNightShutter(browser)],
+  ['night-ui-zoom', () => runNightZoom(browser)],
   ['night-ui-recorder', () => runNightRecorder(browser)],
   ['night-camera-reported', () => runNightReported(nightBrowser)],
   ['night-camera-auto', () => runNightAuto(nightBrowser)],
