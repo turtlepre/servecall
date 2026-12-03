@@ -48,8 +48,8 @@ const CALLS_DAYS = 14;
 // is spoken (A2 below). night: the [야간 판정] switch on the judging screen,
 // 'auto' | 'on' | 'off' (the engine decides in 'auto', from the shutter the
 // camera reports or from the smeared balls). record: 분석용 녹화 (the
-// recorder below).
-const DEFAULTS = { res: '720', fps: 60, voiceMode: 'both', keepAlive: true, rate: 1.1, snap: true, threshold: 30, mode: 'serve', cameraEnd: 'back', strokeLines: 'doubles', setSummary: true, night: 'auto', record: false };
+// recorder below), recordQuality: its 녹화 화질, 'high' (1 min) or 'long'.
+const DEFAULTS = { res: '720', fps: 60, voiceMode: 'both', keepAlive: true, rate: 1.1, snap: true, threshold: 30, mode: 'serve', cameraEnd: 'back', strokeLines: 'doubles', setSummary: true, night: 'auto', record: false, recordQuality: 'high' };
 const settings = { ...DEFAULTS, ...loadJSON(KEYS.settings, {}) };
 if (!MODE_KEYS.includes(settings.mode)) settings.mode = DEFAULTS.mode;
 if (!CAMERA_ENDS.includes(settings.cameraEnd)) settings.cameraEnd = DEFAULTS.cameraEnd;
@@ -57,6 +57,7 @@ if (!LINES.includes(settings.strokeLines)) settings.strokeLines = DEFAULTS.strok
 if (!NIGHT_KEYS.includes(settings.night)) settings.night = DEFAULTS.night;
 settings.setSummary = settings.setSummary !== false;
 settings.record = settings.record === true;
+if (!['high', 'long'].includes(settings.recordQuality)) settings.recordQuality = DEFAULTS.recordQuality;
 const saveSettings = () => saveJSON(KEYS.settings, settings);
 
 // What the pipeline is set up with for a mode: stroke practice also takes
@@ -124,6 +125,7 @@ const state = {
   camRaw: null,
   camOpenedAt: 0,
   camFrozeAt: null,
+  zoomPending: false, // a camera opened again, its kept zoom not yet set (openCamera)
   shutterAsks: 0, // refreshes asked of the camera so far (read by the browser test)
   lightMemo: newMemo(), // what the night messages have told (nightwords.js)
   lastLight: null, // pipe.light at the last check, this run
@@ -240,6 +242,11 @@ function bindSettings() {
     record.checked = settings.record;
     record.onchange = () => { settings.record = record.checked; saveSettings(); };
   }
+  const recQ = $('#setRecQ');
+  if (recQ) {
+    recQ.value = settings.recordQuality;
+    recQ.onchange = () => { settings.recordQuality = recQ.value; saveSettings(); };
+  }
   res.onchange = () => { settings.res = res.value; saveSettings(); };
   fps.onchange = () => { settings.fps = Number(fps.value); saveSettings(); };
   mode.onchange = () => { settings.voiceMode = mode.value; voice.mode = mode.value; saveSettings(); };
@@ -268,8 +275,11 @@ function bindSettings() {
 // saved setting changed while judging and applied at once (the engine swaps
 // the detector between balls), for every mode and court.
 
+// (A tap on the setting already chosen changes nothing: the engine is not
+// asked again, which for 자동 would put the path back as the camera's
+// reading says although the frames may have overruled it since.)
 function chooseNight(key) {
-  if (!NIGHT_KEYS.includes(key)) return;
+  if (!NIGHT_KEYS.includes(key) || key === settings.night) return;
   settings.night = key;
   saveSettings();
   pipe.setNight?.(key);
@@ -461,10 +471,18 @@ async function openCamera(deviceId, { keepZoom = false } = {}) {
   state.camFrozeAt = null;
   if (keepZoom && state.zoom !== null) {
     // (an image-capture constraint: Chrome stops following the exposure from
-    // here, so the shutter read later would be this moment's, before auto
-    // exposure has settled)
-    state.camFrozeAt = performance.now();
-    try { await state.track.applyConstraints({ advanced: [{ zoom: state.zoom }] }); } catch { /* zoom not restored */ }
+    // here, so the shutter read later is this moment's. Set at once, that
+    // would be before auto exposure has settled, and the reading would not
+    // be taken (readShutter); so the kept zoom comes SHUTTER_FROZEN_OK_MS
+    // after the camera opened. The callers judge again, and the corners
+    // take touches again, only once it is set.)
+    state.zoomPending = true;
+    await new Promise((resolve) => setTimeout(resolve, SHUTTER_FROZEN_OK_MS));
+    state.zoomPending = false;
+    if (state.track === track && track.readyState !== 'ended') {
+      state.camFrozeAt = performance.now();
+      try { await track.applyConstraints({ advanced: [{ zoom: state.zoom }] }); } catch { /* zoom not restored */ }
+    }
   } else state.zoom = null;
   await fillCameraList();
   setupZoom();
@@ -495,7 +513,8 @@ function stopStream() {
 // fake camera) leaves it to the frames as well.
 // (A zoom set before the reading froze the copy at that moment: a value from
 // the first 1.5 s after the camera opened is not taken, as auto exposure may
-// not have settled; the zoom kept when the camera opens again is set at once.)
+// not have settled; the zoom kept when the camera opens again is set 1.5 s
+// after it opens, so that the reading then is taken.)
 const SHUTTER_SETTLE_MS = 3000;
 const SHUTTER_FROZEN_OK_MS = 1500;
 const SHUTTER_ASK_MS = 1500; // the camera answers the constraint within this, or the copy is not renewed
@@ -736,6 +755,7 @@ function bindCalibration() {
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   };
   canvas.addEventListener('pointerdown', (e) => {
+    if (state.zoomPending) return; // (the picture is not yet at the corners' zoom: openCamera)
     if (toasts.length) { toasts.length = 0; showToasts(); } // (seen; out of the way)
     const f = fit(stage);
     const p = local(e);
@@ -1784,10 +1804,13 @@ function wrapParts(g, text, maxW) {
 
 // A candidate's streak (night path) as its two ends in frame pixels, or
 // null for a ball found as a blob. (The engine gives the ends; else they
-// are the centre plus and minus half the length along the axis.)
+// are the centre plus and minus half the length along the axis. The night
+// path describes every blob by its moments, a round one too: one not
+// longer than 1.2 times its width is a ball seen round, drawn as one.)
 function streakEnds(cd) {
   const st = cd && cd.streak;
   if (!st) return null;
+  if (st.len > 0 && st.wid > 0 && st.len <= 1.2 * st.wid) return null;
   if ([st.x0, st.y0, st.x1, st.y1].every(Number.isFinite)) return [[st.x0, st.y0], [st.x1, st.y1]];
   if (!(st.len > 0) || !Number.isFinite(st.ax) || !Number.isFinite(st.ay)) return null;
   const h = st.len / 2;
@@ -2528,28 +2551,32 @@ function showRunCard(run) {
 // 설정 → 분석용 녹화 (off by default). While judging with the camera, the
 // stream the app judges is recorded, so that footage for tuning the night
 // judging is what the app saw: the phone's own camera app records with
-// another exposure, stabilisation, HDR and denoising. WebM at about 5 Mbps,
-// at most 3 minutes (about 110 MB, held in memory). At [끝내기] the video
-// can be saved, with a JSON file of what the app knew: the camera's
+// another exposure, stabilisation, HDR and denoising. WebM, held in memory
+// (about 110 MB either way): by default 1 minute at about 15 Mbps (녹화
+// 화질 고화질), or 3 minutes at about 5 Mbps (보통). The tuning needs the
+// camera's own noise and faint streaks: the blotches compression leaves
+// change from frame to frame and the night detector takes them for balls
+// (README, 압축한 영상), so the fewer of them the better. At [끝내기] the
+// video can be saved, with a JSON file of what the app knew: the camera's
 // capabilities and settings, the shutter reading and its age, the frame
 // rates, the light as the engine saw it, and the calls with their frame
 // times. All made in the page: no connection needed.
 
-const REC_MAX_MS = 180000;
-const REC_BPS = 5000000;
-const recorder = { mr: null, chunks: [], bytes: 0, start: 0, wall: 0, timer: 0, t0: null, calls: [], meta: null, done: null, blob: null, info: null };
+const REC_QUALITY = { high: { ms: 60000, bps: 15000000 }, long: { ms: 180000, bps: 5000000 } };
+const recorder = { mr: null, chunks: [], bytes: 0, start: 0, wall: 0, timer: 0, t0: null, calls: [], meta: null, done: null, blob: null, info: null, maxMs: 0 };
 const REC_DROP = new Set(['deviceId', 'groupId']); // (identifiers of this phone's camera: not needed)
 const plain = (o) => (o ? Object.fromEntries(Object.entries(o).filter(([k]) => !REC_DROP.has(k))) : null);
 
 function startRecording() {
   if (!settings.record || state.source !== 'camera' || !state.stream || recorder.mr || typeof MediaRecorder === 'undefined') return;
   const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
+  const q = REC_QUALITY[settings.recordQuality] || REC_QUALITY.high;
   let mr;
-  try { mr = new MediaRecorder(state.stream, { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: REC_BPS }); } catch { return; }
-  Object.assign(recorder, { mr, chunks: [], bytes: 0, start: performance.now(), wall: Date.now(), t0: null, calls: [], blob: null, info: null });
+  try { mr = new MediaRecorder(state.stream, { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: q.bps }); } catch { return; }
+  Object.assign(recorder, { mr, chunks: [], bytes: 0, start: performance.now(), wall: Date.now(), t0: null, calls: [], blob: null, info: null, maxMs: q.ms });
   const stated = Number(state.track?.getSettings?.().frameRate) || null;
   recorder.meta = {
-    mime: mr.mimeType || mime, stated,
+    mime: mr.mimeType || mime, stated, quality: settings.recordQuality, bitsPerSecond: q.bps,
     camera: { label: state.track?.label || '', capabilities: plain(state.caps), settings: plain(state.track?.getSettings?.()) },
     shutter: state.cam ? { seconds: state.cam.shutter, ageAtStart: +((performance.now() - state.cam.at) / 1000).toFixed(1) } : { seconds: null, state: state.camState, raw: state.camRaw },
   };
@@ -2559,7 +2586,7 @@ function startRecording() {
     mr.onstop = () => { clearTimeout(recorder.timer); resolve(); };
   });
   try { mr.start(1000); } catch { recorder.mr = null; return; }
-  recorder.timer = setTimeout(() => { if (recorder.mr?.state === 'recording') recorder.mr.stop(); }, REC_MAX_MS);
+  recorder.timer = setTimeout(() => { if (recorder.mr?.state === 'recording') recorder.mr.stop(); }, q.ms);
 }
 
 // A call or 놓쳤어요 while recording, with its frame time (and roughly where
@@ -2582,10 +2609,10 @@ async function stopRecording() {
   const seconds = +((performance.now() - recorder.start) / 1000).toFixed(1);
   recorder.blob = new Blob(recorder.chunks, { type: (recorder.meta.mime || 'video/webm').split(';')[0] });
   recorder.chunks = [];
-  const { mime, stated, camera, shutter } = recorder.meta;
+  const { mime, stated, quality, bitsPerSecond, camera, shutter } = recorder.meta;
   recorder.info = {
     app: 'servecall', made: new Date().toISOString(),
-    video: { mime, start: new Date(recorder.wall).toISOString(), seconds: Math.min(seconds, REC_MAX_MS / 1000), bytes: recorder.blob.size, firstFrameTime: recorder.t0 },
+    video: { mime, quality, bitsPerSecond, start: new Date(recorder.wall).toISOString(), seconds: Math.min(seconds, recorder.maxMs / 1000), bytes: recorder.blob.size, firstFrameTime: recorder.t0 },
     mode: pipe.mode.key, lines: judgedLines(), settings: { ...settings },
     camera, shutter, fps: { stated, measured: +state.fpsWindow.fps.toFixed(1) },
     light: light ? JSON.parse(JSON.stringify(light)) : null,

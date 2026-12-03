@@ -132,6 +132,7 @@ export class Voice {
     clearTimeout(this.afterBeep);
     clearTimeout(this.alertTimer);
     clearTimeout(this.noticeTimer);
+    this.notices = [];
     clearTimeout(this.asideTimer);
     if (this.hasSpeech) speechSynthesis.cancel();
   }
@@ -139,14 +140,23 @@ export class Voice {
   // A remark that is not urgent (poor light, screen lock not available). A
   // call must never be cut short by it, so it waits until nothing is being
   // said and the last call is a few seconds old; after half a minute of
-  // waiting it is dropped.
-  notice(text, waited = 0) {
+  // waiting it is dropped. Remarks wait in turn: a second one does not push
+  // out one still waiting (both are said, in order, the second once the
+  // first has been said), and the same remark asked for twice is said once.
+  notice(text) {
+    if (!this.notices) this.notices = [];
+    if (!this.notices.some((n) => n.text === text)) this.notices.push({ text, since: Date.now() });
+    this._nextNotice();
+  }
+
+  _nextNotice() {
     clearTimeout(this.noticeTimer);
+    const now = Date.now();
+    this.notices = this.notices.filter((n) => now - n.since < 30000);
+    if (!this.notices.length) return;
     const busy = this.hasSpeech && (speechSynthesis.speaking || speechSynthesis.pending);
-    const sinceCall = Date.now() - (this.lastCallAt || 0);
-    if (!busy && sinceCall > 3000) { this.say(text); return; }
-    if (waited >= 30000) return;
-    this.noticeTimer = setTimeout(() => this.notice(text, waited + 700), 700);
+    if (!busy && now - (this.lastCallAt || 0) > 3000) this.say(this.notices.shift().text);
+    if (this.notices.length) this.noticeTimer = setTimeout(() => this._nextNotice(), 700);
   }
 
   // A remark between balls (the set summary). Like a notice it waits until

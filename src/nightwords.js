@@ -10,6 +10,8 @@
 // 해요체, short, with no numbers and no brackets (as everywhere in the app).
 // Information is given once per judging run, warnings at most every 5 min.
 
+import { DAY_MAX_EXPOSURE, NIGHT_MAX_EXPOSURE } from './night.js';
+
 export const NIGHT_KEYS = Object.freeze(['auto', 'on', 'off']);
 export const NIGHT_NAMES = Object.freeze({ auto: '자동', on: '켬', off: '끔' });
 
@@ -36,16 +38,23 @@ export function shutterText(s, { about = false } = {}) {
 
 // The shutter to tell the player, and where it comes from: the camera's
 // reading (once per camera start; cam = { shutter } of a fresh reading),
-// else the value the engine uses, else what the frames show.
+// else the value the engine uses, else what the frames show. When the
+// engine goes by the frames although the camera gave a reading, the frames
+// have contradicted it since (the light has changed; pipeline.js
+// _reading): what they show is told then.
 //   { s, from: 'camera' | 'frames', text } or null
 export function shutterOf(light, cam) {
-  if (cam && cam.shutter > 0) return { s: cam.shutter, from: 'camera', text: shutterText(cam.shutter) };
   const L = light || {};
+  const frames = (e) => ({ s: e, from: 'frames', text: shutterText(e, { about: true }) });
+  if (L.exposureFrom === 'frames' && L.exposure > 0) return frames(L.exposure);
+  if (cam && cam.shutter > 0) return { s: cam.shutter, from: 'camera', text: shutterText(cam.shutter) };
   if (L.exposureFrom === 'camera' && L.exposure > 0) return { s: L.exposure, from: 'camera', text: shutterText(L.exposure) };
-  const e = L.exposureFrom === 'frames' && L.exposure > 0 ? L.exposure
-    : L.estimate && L.estimate.sure && L.estimate.exposure > 0 ? L.estimate.exposure : null;
-  return e ? { s: e, from: 'frames', text: shutterText(e, { about: true }) } : null;
+  const e = sureEstimate(L);
+  return e ? frames(e) : null;
 }
+
+// The frames' estimate of the shutter (s) once it is sure, else null.
+const sureEstimate = (L) => (L && L.estimate && L.estimate.sure && L.estimate.exposure > 0 ? L.estimate.exposure : null);
 
 // The setting in force: the engine's, else the app's.
 const settingOf = (light, setting) => (light && NIGHT_KEYS.includes(light.setting) ? light.setting : NIGHT_KEYS.includes(setting) ? setting : 'auto');
@@ -106,7 +115,8 @@ export function remember(memo, msgs, now) {
 // ('camera' | 'file'), fps (the frame rate asked for), now (ms), memo }.
 // Returns [{ id, kind ('info' | 'warn'), text, say }]: text '' when only the
 // words are due, say '' when nothing is to be said; at most one message per
-// call is spoken (a remark waiting to be said would give way to the next).
+// call is spoken (the next one at the next check; voice.notice says them in
+// turn).
 export function nightMessages(prev, light, ctx = {}) {
   if (!light) return [];
   const L = light, P = prev || null;
@@ -131,9 +141,14 @@ export function nightMessages(prev, light, ctx = {}) {
     add('S4', 'warn', `빛이 부족해 셔터가 느립니다${par}. 공이 번져서 판정이 안 될 수 있습니다. 판정 화면의 [야간 판정]을 [자동]이나 [켬]으로 바꾸세요.`,
       '공이 번져 보여요. 휴대폰에서 야간 판정을 켜 주세요');
   }
-  if (L.tooSlow) {
+  // (too slow by the shutter in use, or by what the frames show while the
+  // camera's reading still holds: the slower of the two)
+  const est = sureEstimate(L);
+  const estTooSlow = !L.tooSlow && est !== null && est > NIGHT_MAX_EXPOSURE;
+  if (L.tooSlow || estTooSlow) {
     const fps = !file && Number(ctx.fps) === 30 ? ' 홈 화면의 [설정]에서 [프레임]을 60fps로 두면 셔터가 빨라질 수 있습니다.' : '';
-    add('S5', 'warn', `빛이 너무 부족해 셔터가 아주 느립니다${par}. 공이 길게 번져 야간 판정으로도 놓치는 공이 많을 수 있습니다.${fps}`,
+    const p = estTooSlow ? `(화면으로 본 셔터 ${shutterText(est, { about: true })})` : par;
+    add('S5', 'warn', `빛이 너무 부족해 셔터가 아주 느립니다${p}. 공이 길게 번져 야간 판정으로도 놓치는 공이 많을 수 있습니다.${fps}`,
       '빛이 너무 부족해서 판정이 잘 안 될 수 있어요', true);
   }
   if (set === 'auto' && !L.tooSlow && ((L.night && L.why === 'camera') || (L.slow && L.exposureFrom === 'camera'))) {
@@ -147,9 +162,11 @@ export function nightMessages(prev, light, ctx = {}) {
   if (set === 'auto' && P && P.night === true && P.setting === 'auto' && L.night === false && L.why !== 'switch') {
     add('S3', 'info', file ? '공이 또렷해져 낮 판정으로 돌아왔습니다.' : '밝아져서 낮 판정으로 돌아왔습니다.');
   }
-  if (set === 'on') {
+  // (never while the frames show a slow shutter: then a fast reading is
+  // from when the camera started, and the light has changed since)
+  if (set === 'on' && !(est !== null && est > DAY_MAX_EXPOSURE)) {
     const camFast = sh && sh.from === 'camera' && sh.s <= FAST_CAMERA;
-    const framesDay = (!sh || sh.from !== 'camera') && L.estimate && L.estimate.sure && L.estimate.exposure > 0 && L.estimate.exposure <= FAST_FRAMES;
+    const framesDay = (!sh || sh.from !== 'camera') && est !== null && est <= FAST_FRAMES;
     if (camFast || framesDay) add('S6', 'info', `셔터가 빠릅니다${camFast ? par : ''}. 밝을 때는 [야간 판정]을 [자동]으로 두세요.`);
   }
   return out;
