@@ -2,7 +2,8 @@
 //
 //   node test/night.js             quick checks (npm test, about 4 minutes)
 //   node test/night.js --full      the night matrix against the targets, the
-//                                  auto margin table, the event logic on
+//                                  auto margin table (with long sessions and
+//                                  one the sun sets during), the event logic on
 //                                  streaks (events.js and stroke-events.js
 //                                  --streak), the replay of a night clip
 //                                  (replay.js --selftest) and the cost bench
@@ -62,10 +63,36 @@ const TINTS = { warm: [1.05, 1.0, 0.85], cool: [0.92, 1.0, 1.08] };
 //   streak = true, court, noise, flicker: { depth, hz, readout (s) }, tint,
 //   lighting, balls (lying about), shake (px), extras: ['roll', 'next',
 //   'machine'], gap (s), lines, mirror, settings (the pipeline's, e.g.
-//   maxPixels) }.
+//   maxPixels), dayFirst (serves: the first dayFirst at 1/1000 s, the
+//   others at the shutter: a session the sun sets during) }.
 // Stroke cases tap, snap, jitter and drop as stroke-accuracy.js --check does,
 // serve cases as accuracy.js --quick (1 px taps).
 export function runCase(c) {
+  const [r, balls] = measuring(() => runCaseOnce(c));
+  if (r.refused) return r;
+  // (the balls the observer measured: all of them, where it keeps the last
+  // NIGHT_AUTO.keep)
+  const { time, ...rest } = r;
+  return { ...rest, balls: balls.map((b) => ({ t: +b.t.toFixed(2), e: +(b.e * 1000).toFixed(3), night: b.night, n: b.n })), time };
+}
+
+// Every ball the observer (NightAuto) completes while fn runs: [fn(), balls].
+function measuring(fn) {
+  const all = [], own = NightAuto.prototype._ball;
+  NightAuto.prototype._ball = function (rec) {
+    const last = this.balls[this.balls.length - 1];
+    own.call(this, rec);
+    const b = this.balls[this.balls.length - 1];
+    if (b !== last) all.push(b);
+  };
+  try {
+    return [fn(), all];
+  } finally {
+    NightAuto.prototype._ball = own;
+  }
+}
+
+function runCaseOnce(c) {
   const t0 = Date.now();
   const exposure = 1 / c.shutter, seed = c.seed ?? 11, night = c.night ?? 'on';
   const common = {
@@ -76,7 +103,8 @@ export function runCase(c) {
   let out;
   if (c.kind === 'serve') {
     const serves = serveAcc.makeServes(c.n, seed + 3);
-    const res = serveAcc.runConfig(serveAcc.CONFIGS[c.cfg], { ...common, n: c.n, serves, clickSigma: c.click ?? 1.0, mirror: !!c.mirror });
+    const exposureOf = c.dayFirst ? (i) => (i < c.dayFirst ? 1 / 1000 : exposure) : null;
+    const res = serveAcc.runConfig(serveAcc.CONFIGS[c.cfg], { ...common, n: c.n, serves, clickSigma: c.click ?? 1.0, mirror: !!c.mirror, exposureOf });
     const s = serveAcc.summarize(res);
     const det = res.results.filter((r) => r.match);
     out = {
@@ -102,15 +130,15 @@ export function runCase(c) {
     };
   }
   const { pipe, results, ...r } = out;
-  const L = pipe.light, A = pipe._nt && pipe._nt.auto;
+  const L = pipe.light;
   return {
     case: c, ...r,
     light: { night: L.night, why: L.why, changedAt: L.changedAt, exposure: L.exposure, exposureFrom: L.exposureFrom, estimate: L.estimate, noise: L.noise, flicker: L.flicker, stats: L.stats },
     // the first ball (index) judged on the night path, the balls in view from
-    // it on and how many of them were judged, and the balls the observer measured
+    // it on and how many of them were judged (runCase adds the balls the
+    // observer measured)
     firstNight: results.findIndex((x) => x.match && x.match.night),
     fromNight: fromNight(results, c.kind),
-    balls: A ? A.balls.map((b) => ({ t: +b.t.toFixed(2), e: +(b.e * 1000).toFixed(3), night: b.night, n: b.n })) : [],
     time: (Date.now() - t0) / 1000,
   };
 }
@@ -246,6 +274,8 @@ export function label(c) {
   if (c.gap) parts.push(`a ball every ${c.gap}s`);
   if (c.mirror) parts.push('mirrored');
   if (c.settings && c.settings.maxPixels) parts.push(`max ${Math.round(c.settings.maxPixels / 1000)}k px`);
+  if (c.streak === true) parts.push('streak');
+  if (c.dayFirst) parts.push(`after ${c.dayFirst} at 1/1000`);
   if (c.n) parts.push(`n ${c.n}`);
   const night = c.night ?? 'on';
   parts.push(c.day ? 'DAY' : `night ${night}${night !== 'off' && (c.report ?? true) ? (c.reading ? `+reading 1/${Math.round(1 / c.reading)} (from before)` : '+reading') : ''}`);
@@ -739,12 +769,13 @@ async function matrix(jobs) {
 
 // ---- The auto margin table (--full, --margins) ---------------------------------------
 //
-// Every daytime configuration of the existing harnesses, with the pipeline on
-// 'auto' and no camera reading: the observer measures each ball's stretch
-// (the per-ball median of E_s) and the shutter it shows (times dayGain, ms),
-// and must never switch. Margins: each trigger (night.js NIGHT_AUTO: 3
-// balls in a row showing onExposure or slower, 2 showing darkExposure) over
-// the largest smallest value of that many balls in a row.
+// Every daytime configuration of the existing harnesses, and a few long
+// sessions, with the pipeline on 'auto' and no camera reading: the observer
+// measures each ball's stretch (the per-ball median of E_s) and the shutter
+// it shows (times dayGain, ms), and must never switch. Margins: each trigger
+// (night.js NIGHT_AUTO: 3 balls in a row showing onExposure or slower, 2
+// showing darkExposure) over the largest smallest value of that many balls
+// in a row. And a session the sun sets during, which must switch.
 export function marginCases() {
   const C = [];
   const auto = { night: 'auto', report: false, streak: false };
@@ -764,7 +795,39 @@ export function marginCases() {
   C.push({ kind: 'stroke', cfg: 'FENCE30', fps: 60, shutter: 1000, n: 20, drop: 0.5, ...auto });
   C.push({ kind: 'stroke', cfg: 'FENCE16', fps: 30, shutter: 1000, n: 24, gap: 2, ...auto });
   C.push({ kind: 'stroke', cfg: 'FENCE30', fps: 30, shutter: 1000, n: 20, mirror: true, ...auto });
+  // long sessions on one camera stream, more balls than the observer keeps
+  // (NIGHT_AUTO.keep; it takes every one into account): at 1/250 s, the
+  // slowest daylight shutter, with the ball drawn as a camera leaves it (a
+  // continuous streak reads a little longer than the five sub-samples
+  // above), and the tripod spot, whose single balls read longest at 1/1000 s
+  C.push({ kind: 'serve', cfg: 'A25', fps: 30, shutter: 250, n: 150, ...auto, streak: true });
+  C.push({ kind: 'serve', cfg: 'SIDE16', fps: 60, shutter: 250, n: 150, ...auto, streak: true });
+  C.push({ kind: 'stroke', cfg: 'FENCE30', fps: 30, shutter: 250, n: 100, ...auto, streak: true });
+  C.push({ kind: 'stroke', cfg: 'FENCE16', fps: 30, shutter: 1000, n: 100, ...auto });
   return C;
+}
+
+// A session the sun sets during (one camera stream, no reading, the ball
+// drawn as a camera leaves it): serves in daylight, more balls than the
+// observer keeps (NIGHT_AUTO.keep), then under lights at 1/120 s. 'auto'
+// must stay on the day path in daylight, take up the night path from the
+// frames by the third ball at dusk (nightBy), and judge the balls as the
+// matrix's 'auto' cases do (verdict).
+export function sessionCases() {
+  const dayFirst = NIGHT_AUTO.keep + 4;
+  return [{ kind: 'serve', cfg: 'A25', fps: 30, shutter: 120, n: dayFirst + 8, dayFirst, night: 'auto', report: false, nightBy: dayFirst + 3 }];
+}
+
+// The session's verdict: verdict() (from its first ball judged at night on)
+// and its daylight part (on the day path, judged as by day).
+function sessionVerdict(r) {
+  const v = verdict(r);
+  if (r.refused) return v;
+  const why = [...v.why], dayN = r.nView - r.fromNight.n, dayJudged = r.judged - r.fromNight.judged;
+  if (r.firstNight >= 0 && r.firstNight < r.case.dayFirst) why.push(`night from ball ${r.firstNight + 1}, before dusk (ball ${r.case.dayFirst + 1})`);
+  if (r.firstNight >= 0 && r.light.why !== 'frames') why.push(`night from ${r.light.why}, not the frames`);
+  if (dayJudged < 0.9 * dayN) why.push(`judged ${dayJudged}/${dayN} before the night path`);
+  return { ok: !why.length, why };
 }
 
 export function marginOf(r) {
@@ -775,11 +838,12 @@ export function marginOf(r) {
 }
 
 async function margins(jobs) {
-  const cases = marginCases();
+  const cases = marginCases(), sessions = sessionCases();
   const on = NIGHT_AUTO.onExposure * 1000, dark = NIGHT_AUTO.darkExposure * 1000;
-  console.log(`auto margin table: ${cases.length} daytime configurations on 'auto' without a camera reading, ${jobs} at a time\n`);
+  console.log(`auto margin table: ${cases.length} daytime configurations on 'auto' without a camera reading, and ${sessions.length} session the sun sets during, ${jobs} at a time\n`);
   const t0 = Date.now();
-  const res = await runParallel(cases, jobs, (r, i, done) => console.error(`  [${done}/${cases.length} ${((Date.now() - t0) / 60000).toFixed(1)} min] ${label(r.case)}`));
+  const all = await runParallel([...cases, ...sessions], jobs, (r, i, done) => console.error(`  [${done}/${cases.length + sessions.length} ${((Date.now() - t0) / 60000).toFixed(1)} min] ${label(r.case)}`));
+  const res = all.slice(0, cases.length), ses = all.slice(cases.length);
   let worst = 0, worst2 = 0, switched = 0;
   const x = (bar, v) => (v > 0 ? `${(bar / v).toFixed(2)}x` : '-');
   console.log(`configuration | balls measured | largest per-ball shutter shown | largest of ${NIGHT_AUTO.inRow} in a row | margin to ${on.toFixed(1)} ms | largest of ${NIGHT_AUTO.darkInRow} in a row | margin to ${dark.toFixed(1)} ms | switched`);
@@ -793,7 +857,17 @@ async function margins(jobs) {
     console.log(`${label(r.case)} | ${m.balls} | ${m.max.toFixed(2)} ms | ${m.run3.toFixed(2)} ms | ${x(on, m.run3)} | ${m.run2.toFixed(2)} ms | ${x(dark, m.run2)} | ${m.switched ? 'SWITCHED' : 'no'}`);
   }
   console.log(`\nlargest ${NIGHT_AUTO.inRow}-in-a-row value ${worst.toFixed(2)} ms against the ${on.toFixed(1)} ms bar (${x(on, worst)} margin), largest ${NIGHT_AUTO.darkInRow}-in-a-row value ${worst2.toFixed(2)} ms against the ${dark.toFixed(1)} ms bar (${x(dark, worst2)}); switched in ${switched} of ${res.length}`);
-  return { res, worst, worst2, switched };
+  // the session the sun sets during
+  console.log('\na session the sun sets during (one camera stream; the first balls in daylight, at 1/1000 s):');
+  let sessionFailed = 0;
+  for (const r of ses) {
+    const v = sessionVerdict(r);
+    if (!v.ok) sessionFailed++;
+    r.verdict = v;
+    const at = r.firstNight >= 0 ? `first ball judged at night: ${r.firstNight + 1} (ball ${r.firstNight - r.case.dayFirst + 1} at dusk), from it on ${r.fromNight.judged}/${r.fromNight.n} judged` : 'never judged at night';
+    console.log(`${v.ok ? 'ok  ' : 'FAIL'} ${line(r)} | ${r.balls.length} balls measured | ${at}${v.ok ? '' : `\n       ${v.why.join('; ')}`}`);
+  }
+  return { res, worst, worst2, switched, sessions: ses, sessionFailed };
 }
 
 // ---- The cost (--full, --bench) ----------------------------------------------------------
@@ -884,7 +958,12 @@ async function main() {
   const out = {};
   const bad = [];
   if (full || flag('--matrix')) { out.matrix = await matrix(jobs); if (out.matrix.failed) bad.push(`matrix: ${out.matrix.failed} case(s) short of the targets`); console.log(''); }
-  if (full || flag('--margins')) { out.margins = await margins(jobs); if (out.margins.switched) bad.push(`margins: switched in ${out.margins.switched} daytime run(s)`); console.log(''); }
+  if (full || flag('--margins')) {
+    out.margins = await margins(jobs);
+    if (out.margins.switched) bad.push(`margins: switched in ${out.margins.switched} daytime run(s)`);
+    if (out.margins.sessionFailed) bad.push(`margins: ${out.margins.sessionFailed} session(s) the sun sets during short of the targets`);
+    console.log('');
+  }
   // the event logic on streaks and the replay of a night clip, each in its own process
   if (full || flag('--others')) {
     for (const cmd of [['test/events.js', '--streak'], ['test/stroke-events.js', '--quick', '--streak'], ['test/replay.js', '--selftest']]) {
