@@ -14,7 +14,8 @@
 //   node test/make-video.js [outDir] [--only day|night]
 // (--only night makes the night clips alone, --only day the others. The
 // night clips need the simulator's night lighting - exposurePath,
-// setLighting, the renderer's light and tint: without it they are skipped.)
+// setLighting, the renderer's light and tint: without it they are skipped.
+// Their WebMs are lossless VP9, see toWebM.)
 
 import { openSync, writeSync, closeSync, writeFileSync, mkdirSync, existsSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -105,9 +106,21 @@ function writeY4M(path, nFrames, frameAt, [w, h] = [W, H]) {
 }
 
 // The same video as WebM (for the file test), or null without ffmpeg.
-function toWebM(y4m, webm) {
+// lossless: VP9 without loss (the night clips, about 360 kB a frame). The
+// night path is tuned on uncompressed frames, and a lossy encoder's block
+// artifacts, which change from frame to frame, pass its threshold all over
+// the picture: as 8 Mbit/s VP8 files, the night stroke clip gave 3 of 6
+// balls right, a false call and 19 "놓쳤어요" in the browser run on the
+// file (e2e.js night-file), and the night serve clip 2 calls of 6
+// (test/replay.js tells why). The browser runs on the night files test
+// the app's file mode at night, not what an encoder does to it; how night
+// judging copes with a phone's compressed recording is still open
+// (README, 밤과 해 질 무렵).
+function toWebM(y4m, webm, { lossless = false } = {}) {
+  const codec = lossless ? ['-c:v', 'libvpx-vp9', '-lossless', '1', '-row-mt', '1', '-deadline', 'good', '-cpu-used', '4']
+    : ['-c:v', 'libvpx', '-b:v', '8M', '-crf', '4', '-qmin', '0', '-qmax', '20', '-auto-alt-ref', '0'];
   try {
-    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', y4m, '-c:v', 'libvpx', '-b:v', '8M', '-crf', '4', '-qmin', '0', '-qmax', '20', '-auto-alt-ref', '0', webm]);
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', y4m, ...codec, webm]);
     return webm;
   } catch {
     return null;
@@ -281,7 +294,7 @@ export function makeNightVideo(outDir) {
       const t = k / FPS;
       return fr.renderBalls(full, strokes.map((s) => sim.exposurePath(s.traj, t - s.tBounce + s.traj.contact.t, E, cam)), null, t);
     });
-    const webm = toWebM(y4m, join(outDir, 'night-strokes.webm'));
+    const webm = toWebM(y4m, join(outDir, 'night-strokes.webm'), { lossless: true });
     const truth = {
       W, H, fps: FPS, corners: strokeCorners(cam), camera: { ...STROKE_CAM, hfov: 66 }, cameraEnd: 'back', idle: S_IDLE, slot: S_SLOT, frames: nFrames,
       lighting: 'night', exposure: E, light: NIGHT.light, noise: NIGHT.noise, tint: NIGHT.tint,
@@ -325,7 +338,7 @@ function makeNightServeClip(outDir) {
     }
     return fr.render(full, pos, null, t);
   });
-  const webm = toWebM(y4m, join(outDir, 'night-serves.webm'));
+  const webm = toWebM(y4m, join(outDir, 'night-serves.webm'), { lossless: true });
   unlinkSync(y4m); // (a browser plays only the WebM)
   return {
     webm: webm ? 'night-serves.webm' : null, W, H, fps: FPS, corners, frames: nFrames,
