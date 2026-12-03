@@ -25,6 +25,23 @@
 // candidates [{ x, y, len, wid }] (full px); ink-rejected and skipped so
 // far; tracks followed; events (calls and 놓쳤어요) with where and why.
 // At the end: a summary of the calls, the 놓쳤어요 and the night path.
+//
+// Compressed video (a phone's recording, a WebM) is what to look at first:
+// the encoder smooths the camera's noise, so the night detector's noise
+// (the MAD of its feature) reads low, while the encoder's block artifacts,
+// which change from frame to frame, have a heavy tail and pass the seed
+// threshold all over the region. The UI's night stroke clip (make-video.js:
+// 1/120 s, 100 Hz flicker bands, noise 5) gives 6 calls and no 놓쳤어요 as
+// y4m, but as an 8 Mbit/s VP8 WebM noise 1.6 instead of 4.7, 12.8 candidates
+// a frame instead of 1.1, and 23 (auto) to 51 (on) false 놓쳤어요: the 99.5 %
+// point of |feature - median| lies at 5.2 noise sigmas there, at 2.9 in the
+// y4m (2.8 for gaussian noise). Taking the noise from that tail as well
+// (sigma at least the 99.9 % point / 3.29) gave 6 calls and no 놓쳤어요 on
+// this clip with night 'on' (and on the serve clip), but it would rise just
+// the same whenever a large moving object
+// (a player inside the watched region) covers 0.1 % of it, which the sim
+// does not have: left for tuning on the player's footage. (The live camera
+// stream is not compressed.)
 
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
