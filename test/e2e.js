@@ -365,13 +365,18 @@ async function runFile(browser) {
 
 // The stored copy: the app must start without a connection, and without a
 // long wait on a connection that accepts requests but does not answer.
+// A worker that cannot install (a file of the app missing) never lets
+// serviceWorker.ready settle: wait at most 15 s, and let the checks after it
+// fail rather than hang.
+const workerReady = (page) => page.evaluate(() => Promise.race([navigator.serviceWorker.ready.then(() => true), new Promise((r) => { setTimeout(() => r(false), 15000); })]));
+
 async function runOffline(browser, server) {
   const ctx = await browser.newContext({ viewport: { width: 900, height: 420 }, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`http://localhost:${PORT}/`);
-  await page.evaluate(() => navigator.serviceWorker.ready);
+  await workerReady(page);
   // (the stored copy is one cache among a few: the one holding every file)
   const files = await page.waitForFunction(async (shell) => {
     const want = shell.map((f) => new URL(f, location.href).href);
@@ -498,7 +503,7 @@ async function runUpdate(browser, PREV) {
   let ok = false;
   try {
     await page.goto(url);
-    await page.evaluate(() => navigator.serviceWorker.ready);
+    await workerReady(page);
     const oldShell = shellOf(git('show', `${PREV.commit}:sw.js`).toString());
     await page.waitForFunction(async (n) => {
       for (const k of await caches.keys()) if (!k.endsWith(' meta') && (await (await caches.open(k)).keys()).length >= n) return true;
