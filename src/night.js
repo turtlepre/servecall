@@ -21,8 +21,12 @@
 // Exposure (s) from which the day path misses balls: 1/250 s still works by
 // day (test/scenarios.js test 6), 1/180 s does not.
 export const DAY_MAX_EXPOSURE = 1 / 240;
-// Exposure (s) from which the night path, too, misses many balls (measured:
-// test/night.js, see the README).
+// Exposure (s) from which the night path, too, misses many balls. Measured
+// in the sim (test/night.js --full): at 1/60 s it meets its targets; at
+// 1/30 s (30 fps) it judges all strokes but 85-100 % of serves at the
+// recommended spots, landing 1.5-4 times as far off as by day; at 1/20 s
+// (20 fps) 8 of 20 serves, at 1/15 s none. The limit lies between 1/60 and
+// 1/30 s.
 export const NIGHT_MAX_EXPOSURE = 1 / 45;
 export const NIGHT_SETTINGS = Object.freeze(['auto', 'on', 'off']);
 

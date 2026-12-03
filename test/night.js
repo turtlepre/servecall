@@ -96,11 +96,22 @@ export function runCase(c) {
   return {
     case: c, ...r,
     light: { night: L.night, why: L.why, changedAt: L.changedAt, exposure: L.exposure, exposureFrom: L.exposureFrom, estimate: L.estimate, noise: L.noise, flicker: L.flicker, stats: L.stats },
-    // the first ball (index) judged on the night path, and the balls the observer measured
+    // the first ball (index) judged on the night path, the balls in view from
+    // it on and how many of them were judged, and the balls the observer measured
     firstNight: results.findIndex((x) => x.match && x.match.night),
+    fromNight: fromNight(results, c.kind),
     balls: A ? A.balls.map((b) => ({ t: +b.t.toFixed(2), e: +(b.e * 1000).toFixed(3), night: b.night, n: b.n })) : [],
     time: (Date.now() - t0) / 1000,
   };
+}
+
+// The balls in view from the first one judged on the night path on, and
+// how many of them were judged: { n, judged } (n 0 when none was).
+function fromNight(results, kind) {
+  const k = results.findIndex((x) => x.match && x.match.night);
+  if (k < 0) return { n: 0, judged: 0 };
+  const after = results.slice(k).filter((x) => kind === 'serve' || x.inView);
+  return { n: after.length, judged: after.filter((x) => x.match).length };
 }
 
 // The strokes of a stroke case (with stroke-accuracy.js main's extras).
@@ -143,14 +154,23 @@ const RECOMMENDED = { serve: ['A25', 'SIDE16', 'FENCE'], stroke: ['FENCE30', 'FE
 // named gaps: measured and reported, not failed
 const gapOf = (c) => (c.cfg === 'FENCE16' ? 'FENCE16' : c.cfg === 'NETSIDE3M' ? 'NETSIDE3M' : c.court === 'turf' ? 'turf' : c.balls && c.shake ? 'shake with resting balls' : null);
 
+// (A case on 'auto' without a camera reading starts on the day path and
+// takes up the night path from the frames: its balls count from the first
+// one judged at night, and the landing errors, which include the day path's
+// balls, are not compared.)
 export function verdict(r, day = null) {
   if (r.refused) return { ok: false, why: [`calibration refused: ${r.refused}`] };
   const why = [];
-  if (r.judged < 0.9 * r.nView) why.push(`judged ${r.judged}/${r.nView}`);
+  const fromFrames = (r.case.night ?? 'on') === 'auto' && !(r.case.report ?? true);
+  if (fromFrames) {
+    if (r.firstNight < 0) why.push('never on the night path');
+    else if (r.fromNight.judged < 0.9 * r.fromNight.n) why.push(`judged ${r.fromNight.judged}/${r.fromNight.n} from the first night ball on`);
+    day = null;
+  } else if (r.judged < 0.9 * r.nView) why.push(`judged ${r.judged}/${r.nView}`);
   if (r.falseCalls) why.push(`false calls ${r.falseCalls}`);
   if (r.clearWrong) why.push(`clear calls wrong ${r.clearWrong}`);
   if (r.both) why.push(`call and 놓쳤어요 ${r.both}`);
-  if (r.silent > Math.max(1, Math.floor(r.nView / 30))) why.push(`silent ${r.silent}`);
+  if (!fromFrames && r.silent > Math.max(1, Math.floor(r.nView / 30))) why.push(`silent ${r.silent}`);
   if (day && !day.refused) {
     if (!(r.errMed <= 1.5 * day.errMed + 1e-9)) why.push(`median ${cm(r.errMed)} > 1.5x day ${cm(day.errMed)}`);
     if (!(r.err90 <= 2 * day.err90 + 1e-9)) why.push(`90% ${cm(r.err90)} > 2x day ${cm(day.err90)}`);
@@ -442,6 +462,14 @@ export function matrixCases() {
   // other balls in the picture, and a stream of balls from the low tripod
   for (const extra of ['roll', 'next', 'machine']) add({ kind: 'stroke', cfg: 'FENCE30', fps: 30, shutter: 60, n: 20, extras: [extra] });
   add({ kind: 'stroke', cfg: 'FENCE16', fps: 30, shutter: 60, n: 24, gap: 2 });
+  // the slowest shutters: a phone whose auto exposure lowers the frame rate
+  // in the dark (a 30 fps request can become 20 or 15 fps at 1/20 or 1/15 s)
+  add({ kind: 'serve', cfg: 'A25', fps: 20, shutter: 20, n: 20 });
+  add({ kind: 'serve', cfg: 'A25', fps: 15, shutter: 15, n: 20 });
+  add({ kind: 'stroke', cfg: 'FENCE30', fps: 20, shutter: 20, n: 20 });
+  // the app's smallest processing sizes (its speed control for slow phones)
+  add({ kind: 'serve', cfg: 'A25', fps: 30, shutter: 60, n: 20, settings: { maxPixels: 220000 } });
+  add({ kind: 'stroke', cfg: 'FENCE30', fps: 30, shutter: 60, n: 20, settings: { maxPixels: 300000 } });
   // the setting and the reading: 'on' without a reading, 'auto' without one
   add({ kind: 'serve', cfg: 'A25', fps: 30, shutter: 60, n: 20, report: false });
   add({ kind: 'stroke', cfg: 'FENCE30', fps: 30, shutter: 60, n: 20, report: false });

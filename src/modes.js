@@ -93,7 +93,11 @@ const serve = {
   flags: {},
   // The night path's detector (night.js NightDetector; read only while the
   // night path is in use, pipeline.js): its tuning, and minPixels, the
-  // processing size below which it loses balls (light.minPixels).
+  // processing size below which it loses balls (light.minPixels). (Measured
+  // in the sim at 1/60 s: serve A25 at 220k px 20/20 judged, 1.7/3.2 cm;
+  // stroke FENCE30 at 300k px 20/20 in each of three runs, 0.8-1.1 cm median
+  // and 2.4-7.8 cm 90 %, against 0.7-1.0 / 2.1-3.0 cm at 520k: the app's own
+  // floors hold.)
   night: { k: 4.5, kLo: 2.5, tMin: 4, kappaUp: 0.5, kappaDown: 1, ink: 25, half: true, refine: true, bands: 16, refTau: 0.4, minGapMs: 2, edgeShake: 1, growEither: true, minPixels: 220000 },
 };
 
