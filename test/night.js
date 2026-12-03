@@ -25,8 +25,9 @@
 // and 60 fps also a landing error with median <= 1.5x and 90 % <= 2x the day
 // reference. Named gaps (reported, not failed): FENCE16, NETSIDE3M, turf,
 // shake with balls lying on the court, and 'auto' between 1/240 and 1/215 s.
-// Cases on 'auto' that start on the day path count their balls from the
-// first one judged at night (and nightBy: that is at most the nightBy-th).
+// Cases on 'auto' that start on the day path in a light the day path loses
+// balls in (nightBy) count their balls from the first one judged at night,
+// which is at most the nightBy-th; the others count all their balls.
 // Slower than NIGHT_MAX_EXPOSURE: reported, not failed. Known shortfalls
 // (KNOWN, with the numbers they measured): pass while no worse. The full
 // run exits 0 only when every other case meets its targets, no daytime
@@ -170,14 +171,16 @@ const gapOf = (c) => (c.cfg === 'FENCE16' ? 'FENCE16' : c.cfg === 'NETSIDE3M' ? 
 const fromDay = (c) => (c.night ?? 'on') === 'auto' && (!(c.report ?? true) || !!c.reading);
 
 // (A case on 'auto' starting on the day path may take up the night path
-// from the frames. If it does, its balls count from the first one judged at
-// night on, the landing errors (which include the day path's balls) are not
-// compared, and c.nightBy: that first ball is at most the nightBy-th. If it
-// stays on the day path, all its balls count.)
+// from the frames; its landing errors (which include the day path's balls)
+// are not compared. With c.nightBy - a light the day path loses balls in -
+// the first ball judged at night is at most the nightBy-th, and once the
+// night path is taken up the balls count from that one on. Without - a light
+// the day path judges as well - all its balls count, whether it switches or
+// not.)
 export function verdict(r, day = null) {
   if (r.refused) return { ok: false, why: [`calibration refused: ${r.refused}`] };
   const why = [];
-  const auto = fromDay(r.case), fromFrames = auto && r.firstNight >= 0;
+  const auto = fromDay(r.case), fromFrames = auto && !!r.case.nightBy && r.firstNight >= 0;
   if (auto) {
     day = null;
     if (r.case.nightBy && !(r.firstNight >= 0 && r.firstNight < r.case.nightBy)) why.push(`night from ball ${r.firstNight >= 0 ? r.firstNight + 1 : '-'}, not by ball ${r.case.nightBy}`);
