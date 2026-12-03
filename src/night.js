@@ -94,10 +94,11 @@ function gridPass(n, step, Yc, Lc, Y1, L1, Y2, L2, kU, kD, G, G2) {
 // The feature of every pixel (F: the larger difference with either, else
 // the smaller), its seeds (both differences above hi: M 2, listed in seeds
 // while there is room) and growth pixels (F above lo: M 1). At the pixels
-// of the edge map E (or none: null), a seed must also be new against D1, D2,
-// the compared frames' 3x3 maxima there (see NightDetector._edges). Returns
-// the number of seeds.
-function featurePass(n, Yc, Lc, Y1, L1, Y2, L2, kU, kD, hi, lo, either, F, M, seeds, E, D1, D2) {
+// of the edge map E (or none: null; never set on the border), a seed must
+// also be new against the compared frames' largest yellowness in its 3x3
+// neighbourhood (see NightDetector._edgeMap; w: the row length). Returns the
+// number of seeds.
+function featurePass(n, Yc, Lc, Y1, L1, Y2, L2, kU, kD, hi, lo, either, F, M, seeds, E, w) {
   const a = 0.5 * (kU + kD), b = 0.5 * (kU - kD), e = either ? 1 : -1;
   const cap = seeds.length;
   let ns = 0;
@@ -108,9 +109,21 @@ function featurePass(n, Yc, Lc, Y1, L1, Y2, L2, kU, kD, hi, lo, either, F, M, se
     const sm = 0.5 * (f1 + f2), df = 0.5 * Math.abs(f1 - f2);
     const g = sm + e * df;
     F[i] = g;
-    if (sm - df > hi && (E === null || !E[i] || (yc - D1[i] - p1 > hi && yc - D2[i] - p2 > hi))) { M[i] = 2; if (ns < cap) seeds[ns] = i; ns++; } else M[i] = g > lo ? 1 : 0;
+    if (sm - df > hi && (E === null || !E[i] || (yc - max3x3(Y1, i, w) - p1 > hi && yc - max3x3(Y2, i, w) - p2 > hi))) { M[i] = 2; if (ns < cap) seeds[ns] = i; ns++; } else M[i] = g > lo ? 1 : 0;
   }
   return ns;
+}
+
+// The largest of Y in the 3x3 neighbourhood of pixel i (not on the border)
+// of an image w wide.
+function max3x3(Y, i, w) {
+  let m = Y[i];
+  for (let k = i - w - 1; k <= i + w + 1; k += w) {
+    if (Y[k] > m) m = Y[k];
+    if (Y[k + 1] > m) m = Y[k + 1];
+    if (Y[k + 2] > m) m = Y[k + 2];
+  }
+  return m;
 }
 
 // ---- Lamp flicker ------------------------------------------------------------
@@ -446,24 +459,6 @@ export class NightDetector {
     this._edgeAge = Math.round(this.fps);
   }
 
-  // The compared frame Yj with its edge pixels raised to their 3x3 maxima
-  // (a buffer per slot).
-  _dilated(Yj, slot) {
-    const { bw, bh } = this, n = bw * bh, E = this.edge;
-    const bufs = this._edgeBufs || (this._edgeBufs = []);
-    const R = bufs[slot] && bufs[slot].length === n ? bufs[slot] : (bufs[slot] = new Int16Array(n));
-    R.set(Yj);
-    for (let y = 1; y < bh - 1; y++) {
-      for (let x = 1, i = y * bw + 1; x < bw - 1; x++, i++) {
-        if (!E[i]) continue;
-        let hi = Yj[i];
-        for (let dy = -bw; dy <= bw; dy += bw) for (let k = i + dy - 1; k <= i + dy + 1; k++) if (Yj[k] > hi) hi = Yj[k];
-        R[i] = hi;
-      }
-    }
-    return R;
-  }
-
   process(rgba, w, h) {
     if (w !== this.w || h !== this.h || !this.Y) this._alloc(w, h);
     const { bw, bh } = this, n = bw * bh, N = this.Y.length, s = this._s;
@@ -485,12 +480,10 @@ export class NightDetector {
       const j1 = (this.cur + N - s) % N, j2 = (this.cur + N - 2 * s) % N;
       const L1 = this.L[j1], L2 = this.L[j2];
       const Y1 = this.Y[j1], Y2 = this.Y[j2];
-      let E = null, D1 = null, D2 = null;
+      let E = null;
       if (this.edgeShake) {
         this._edgeMap(Y1);
         E = this.edge;
-        D1 = this._dilated(Y1, 0);
-        D2 = this._dilated(Y2, 1);
       }
       const kU = this.kappaUp, kD = this.kappaDown;
       // noise, on a sparse grid: of the feature, and of the larger of its two
@@ -518,7 +511,7 @@ export class NightDetector {
       const base = either ? this._medMax4 : this._med4;
       const hi = this._med4 + Math.max(4 * this.tMin, this.k * this._sig4), lo = base + Math.max(2 * this.tMin, this.kLo * this._sig4);
       // the feature, seeds and growth mask
-      const ns = featurePass(n, Yc, Lc, Y1, L1, Y2, L2, kU, kD, hi, lo, either, this.F, this.M, this.seeds, E, D1, D2);
+      const ns = featurePass(n, Yc, Lc, Y1, L1, Y2, L2, kU, kD, hi, lo, either, this.F, this.M, this.seeds, E, bw);
       this.lastChangeFrac = ns / n;
       const full = keepRaw && this.rawFrames >= 2 * s + 1 ? { cur: this.P[this.cur], g0: g, r1: this.P[j1], g1: this.Pg[j1], r2: this.P[j2], g2: this.Pg[j2] } : null;
       if (ns > this.maxChangeFrac * n) { this.lastSkipped = true; this.stats.skipped++; } else if (ns > 0) cands = this._components(ns, base, full);
