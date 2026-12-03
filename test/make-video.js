@@ -7,7 +7,14 @@
 //                                           a still court from a camera that cannot see past the baseline
 //   portrait.webm (truth in truth-stroke.json)
 //                                           the stroke spot through a phone held upright
-//   node test/make-video.js [outDir]
+//   night-strokes.y4m, night-strokes.webm, truth-night.json
+//                                           groundstrokes under court lights (v3.2), the stroke spot
+//   night-serves.webm (truth in truth-night.json)
+//                                           serves under court lights, spot A
+//   node test/make-video.js [outDir] [--only day|night]
+// (--only night makes the night clips alone, --only day the others. The
+// night clips need the simulator's night lighting - exposurePath,
+// setLighting, the renderer's light and tint: without it they are skipped.)
 
 import { openSync, writeSync, closeSync, writeFileSync, mkdirSync, existsSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -16,6 +23,9 @@ import { CORNERS } from '../src/court.js';
 import { STROKE_CORNERS, judgeStroke, phraseStroke } from '../src/stroke.js';
 import { Pipeline } from '../src/pipeline.js';
 import { makeCamera, renderBackground, FrameRenderer, aimServe, aimStroke, exposurePositions, boxToWorld, worldToBox, markGap, NET_Y } from './sim.js';
+// (the night additions, looked up when used: a simulator without them still
+// makes the day clips)
+import * as sim from './sim.js';
 
 const W = 960, H = 540, FPS = 30;
 // A serve every 3.6 s: about as fast as anyone can serve from a basket.
@@ -211,17 +221,146 @@ function makePortraitClip(outDir) {
   return { webm: webm ? 'portrait.webm' : null, camera: { ...STROKE_CAM, hfov: PORTRAIT.hfov }, W: PORTRAIT.W, H: PORTRAIT.H, corners, refused };
 }
 
+// ---- night (v3.2)
+// Groundstrokes from the stroke spot under court lights: the camera, the
+// corners and the kind of balls of the stroke clip (all but the wide ball on
+// the camera's side), with what night does to the picture:
+// - a shutter of 1/120 s (auto exposure with anti-banding at night), each
+//   ball drawn as the continuous streak it smears into (sim.js exposurePath);
+// - the night palette (dark sky and surround, lit court), more noise (high
+//   ISO) and a warm cast (white balance under sodium or warm LED light);
+// - flicker that is deliberately not the ideal case: lamps on a 50 Hz
+//   supply flicker at 100 Hz while the camera's anti-banding is set for
+//   60 Hz, so a 1/120 s exposure does not average it out. About ±9 % is
+//   left (0.5 × sinc(100/120)), in bands down the frame (25 ms readout) that
+//   roll from frame to frame (3.3 flicker cycles per 30 fps frame).
+// The flicker is worked out per row over each row's exposure (sim.js
+// FrameRenderer light); frame time = start of exposure, as on a phone.
+export const NIGHT = Object.freeze({
+  exposure: 1 / 120,
+  light: Object.freeze({ depth: 0.5, hz: 100, readout: 0.025, phase: 0.7 }),
+  noise: 5,
+  tint: Object.freeze([1.06, 1.0, 0.84]),
+  strokes: Object.freeze([0, 1, 2, 3, 4, 6]), // of STROKE_TARGETS
+});
+
+// Whether this simulator can draw a night clip.
+export const canNight = () => typeof sim.exposurePath === 'function' && typeof sim.setLighting === 'function';
+
+// A renderer for the night picture of `cam` (the background drawn with the
+// night palette, which stays set while the frames are drawn: the caller
+// sets it back to day).
+function nightRenderer(cam, seed) {
+  sim.setLighting('night');
+  const light = { ...NIGHT.light, exposure: NIGHT.exposure };
+  return new FrameRenderer(cam, renderBackground(cam), { seed, chroma: false, noise: NIGHT.noise, light, tint: [...NIGHT.tint] });
+}
+
+// The night stroke clip (night-strokes.y4m and .webm, truth-night.json), and
+// the night serve clip (night-serves.webm). Null when the simulator cannot
+// draw them.
+export function makeNightVideo(outDir) {
+  if (!canNight()) return null;
+  mkdirSync(outDir, { recursive: true });
+  const E = NIGHT.exposure;
+  const cam = makeCamera({ ...STROKE_CAM, W, H, hfov: 66 });
+  try {
+    const fr = nightRenderer(cam, 21);
+    const strokes = NIGHT.strokes.map((k, i) => {
+      const [shot, [u, v], kmh, spin, start] = STROKE_TARGETS[k];
+      const traj = aimStroke({ start, X: u, Y: NET_Y + v, speed: kmh / 3.6, spin, e: 0.78, mu: 0.65, tMax: S_FLIGHT });
+      if (!traj) throw new Error(`cannot aim night stroke ${i} (${shot})`);
+      const c = traj.contact;
+      const call = judgeStroke(c.mark.map((m) => ({ u: m.X, v: m.Y - NET_Y, a: m.a })), { u: c.X, v: c.Y - NET_Y });
+      return { traj, shot, kmh, call, tBounce: S_IDLE + i * S_SLOT + S_LEAD };
+    });
+    const nFrames = Math.round((S_IDLE + strokes.length * S_SLOT + 0.5) * FPS);
+    const y4m = join(outDir, 'night-strokes.y4m');
+    const full = { x: 0, y: 0, w: W, h: H };
+    writeY4M(y4m, nFrames, (k) => {
+      const t = k / FPS;
+      return fr.renderBalls(full, strokes.map((s) => sim.exposurePath(s.traj, t - s.tBounce + s.traj.contact.t, E, cam)), null, t);
+    });
+    const webm = toWebM(y4m, join(outDir, 'night-strokes.webm'));
+    const truth = {
+      W, H, fps: FPS, corners: strokeCorners(cam), camera: { ...STROKE_CAM, hfov: 66 }, cameraEnd: 'back', idle: S_IDLE, slot: S_SLOT, frames: nFrames,
+      lighting: 'night', exposure: E, light: NIGHT.light, noise: NIGHT.noise, tint: NIGHT.tint,
+      strokes: strokes.map((s) => ({ ...s.call, shot: s.shot, kmh: s.kmh, phrase: phraseStroke(s.call), tBounce: s.tBounce })),
+      serve: makeNightServeClip(outDir),
+    };
+    writeFileSync(join(outDir, 'truth-night.json'), JSON.stringify(truth, null, 2));
+    return { y4m, webm, truth };
+  } finally {
+    sim.setLighting('day');
+  }
+}
+
+// Serves from spot A at night, as the serve clip, as WebM only (for the
+// file mode; the stroke clip is the one fed in as a camera).
+function makeNightServeClip(outDir) {
+  const cam = makeCamera({ pos: [6.5, 25.3, 2.5], target: [-2.05, 15.6, 0.3], W, H, hfov: 66 });
+  const fr = nightRenderer(cam, 22);
+  const corners = CORNERS.map((c) => { const [X, Y] = boxToWorld(...c.uv); return cam.project([X, Y, 0]).slice(0, 2); });
+  const serves = TARGETS.map(([u, v], i) => {
+    const [X, Y] = boxToWorld(u, v);
+    for (const speed of [40, 36, 32, 28]) {
+      const traj = aimServe({ start: [0.8, 0, 2.6], X, Y, speed, spin: 6, e: 0.75, mu: 0.65 });
+      if (traj && traj.netClear > 0.05) {
+        const [tu, tv] = worldToBox(traj.contact.X, traj.contact.Y);
+        return { traj, u: tu, v: tv, in: markGap(traj.contact) <= 0, gap: markGap(traj.contact), tBounce: IDLE + i * SLOT + LEAD };
+      }
+    }
+    throw new Error(`cannot aim night serve ${i}`);
+  });
+  const nFrames = Math.round((IDLE + serves.length * SLOT + 0.5) * FPS);
+  const y4m = join(outDir, 'night-serves.y4m');
+  const full = { x: 0, y: 0, w: W, h: H };
+  writeY4M(y4m, nFrames, (k) => {
+    const t = k / FPS;
+    const i = Math.floor((t - IDLE) / SLOT);
+    let pos = [];
+    if (i >= 0 && i < serves.length) {
+      const s = serves[i];
+      pos = sim.exposurePath(s.traj, t - s.tBounce + s.traj.contact.t, NIGHT.exposure, cam);
+    }
+    return fr.render(full, pos, null, t);
+  });
+  const webm = toWebM(y4m, join(outDir, 'night-serves.webm'));
+  unlinkSync(y4m); // (a browser plays only the WebM)
+  return {
+    webm: webm ? 'night-serves.webm' : null, W, H, fps: FPS, corners, frames: nFrames,
+    serves: serves.map((s) => ({ u: s.u, v: s.v, in: s.in, gap: s.gap, tBounce: s.tBounce })),
+  };
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const out = process.argv[2] || new URL('./out/', import.meta.url).pathname;
-  const r = makeVideo(out);
-  console.log(`wrote ${r.y4m}${r.webm ? ' and ' + r.webm : ''} (${r.truth.frames} frames)`);
-  for (const s of r.truth.serves) console.log(`  t=${s.tBounce.toFixed(2)}s (${s.u.toFixed(2)}, ${s.v.toFixed(2)}) ${s.in ? 'IN' : 'OUT'}`);
-  const st = makeStrokeVideo(out);
-  console.log(`wrote ${st.y4m}${st.webm ? ' and ' + st.webm : ''} (${st.truth.frames} frames)`);
-  for (const s of st.truth.strokes) console.log(`  t=${s.tBounce.toFixed(2)}s (${s.u.toFixed(2)}, ${s.v.toFixed(2)}) ${s.shot}, ${s.kmh} km/h ${s.in ? 'IN' : 'OUT'}  "${s.phrase}"`);
-  const cv = st.truth.coverage;
-  console.log(`wrote ${cv.webm ? join(out, cv.webm) : '(no WebM: ffmpeg missing)'}: sees ${cv.behind.toFixed(2)} m past the baseline, ${(cv.frac * 100).toFixed(0)}% of the view zone`);
-  const pt = st.truth.portrait;
-  console.log(`wrote ${pt.webm ? join(out, pt.webm) : '(no WebM: ffmpeg missing)'}: ${pt.W}x${pt.H}, ${pt.camera.hfov.toFixed(1)} degrees across, corners refused: ${pt.refused || 'no'}`);
+  const args = process.argv.slice(2);
+  const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
+  if (only && only !== 'day' && only !== 'night') { console.error('--only day | night'); process.exit(2); }
+  const out = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--only') || new URL('./out/', import.meta.url).pathname;
+  if (only !== 'night') {
+    const r = makeVideo(out);
+    console.log(`wrote ${r.y4m}${r.webm ? ' and ' + r.webm : ''} (${r.truth.frames} frames)`);
+    for (const s of r.truth.serves) console.log(`  t=${s.tBounce.toFixed(2)}s (${s.u.toFixed(2)}, ${s.v.toFixed(2)}) ${s.in ? 'IN' : 'OUT'}`);
+    const st = makeStrokeVideo(out);
+    console.log(`wrote ${st.y4m}${st.webm ? ' and ' + st.webm : ''} (${st.truth.frames} frames)`);
+    for (const s of st.truth.strokes) console.log(`  t=${s.tBounce.toFixed(2)}s (${s.u.toFixed(2)}, ${s.v.toFixed(2)}) ${s.shot}, ${s.kmh} km/h ${s.in ? 'IN' : 'OUT'}  "${s.phrase}"`);
+    const cv = st.truth.coverage;
+    console.log(`wrote ${cv.webm ? join(out, cv.webm) : '(no WebM: ffmpeg missing)'}: sees ${cv.behind.toFixed(2)} m past the baseline, ${(cv.frac * 100).toFixed(0)}% of the view zone`);
+    const pt = st.truth.portrait;
+    console.log(`wrote ${pt.webm ? join(out, pt.webm) : '(no WebM: ffmpeg missing)'}: ${pt.W}x${pt.H}, ${pt.camera.hfov.toFixed(1)} degrees across, corners refused: ${pt.refused || 'no'}`);
+  }
+  if (only !== 'day') {
+    const n = makeNightVideo(out);
+    if (!n) {
+      console.log('night clips skipped: the simulator has no night lighting (sim.js exposurePath, setLighting)');
+      if (only === 'night') process.exit(1);
+    } else {
+      console.log(`wrote ${n.y4m}${n.webm ? ' and ' + n.webm : ''} (${n.truth.frames} frames, shutter 1/${Math.round(1 / n.truth.exposure)} s, flicker ${n.truth.light.depth} at ${n.truth.light.hz} Hz, ${n.truth.light.readout * 1000} ms readout)`);
+      for (const s of n.truth.strokes) console.log(`  t=${s.tBounce.toFixed(2)}s (${s.u.toFixed(2)}, ${s.v.toFixed(2)}) ${s.shot}, ${s.kmh} km/h ${s.in ? 'IN' : 'OUT'}  "${s.phrase}"`);
+      const ns = n.truth.serve;
+      console.log(`wrote ${ns.webm ? join(out, ns.webm) : '(no WebM: ffmpeg missing)'}: ${ns.serves.length} serves at night (${ns.frames} frames)`);
+    }
+  }
   if (!existsSync(out)) process.exit(1);
 }

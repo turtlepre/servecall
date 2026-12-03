@@ -19,6 +19,7 @@ import {
   emptyEntry, count, sumEntries, balls, share, avgDepth, pctText, deltaPoints, deltaText, depthText, outsText,
   isHistory, countInto, buildHistory, daysOf, dayBefore, setSentence, historyCSV,
 } from './history.js';
+import { NIGHT_KEYS, nightNote, nightMessages, newMemo, newRun, remember, shutterText, debugLight, diagLine } from './nightwords.js';
 
 const $ = (s) => document.querySelector(s);
 const setText = (sel, text) => { const el = $(sel); if (el) el.textContent = text; };
@@ -44,13 +45,18 @@ const CALLS_DAYS = 14;
 // service line). Four taps cannot tell the two apart (stroke.js).
 // strokeLines: the court strokes are judged on, 'doubles' (the alleys are
 // in; most players play doubles) or 'singles'. setSummary: the set summary
-// is spoken (A2 below).
-const DEFAULTS = { res: '720', fps: 60, voiceMode: 'both', keepAlive: true, rate: 1.1, snap: true, threshold: 30, mode: 'serve', cameraEnd: 'back', strokeLines: 'doubles', setSummary: true };
+// is spoken (A2 below). night: the [야간 판정] switch on the judging screen,
+// 'auto' | 'on' | 'off' (the engine decides in 'auto', from the shutter the
+// camera reports or from the smeared balls). record: 분석용 녹화 (the
+// recorder below).
+const DEFAULTS = { res: '720', fps: 60, voiceMode: 'both', keepAlive: true, rate: 1.1, snap: true, threshold: 30, mode: 'serve', cameraEnd: 'back', strokeLines: 'doubles', setSummary: true, night: 'auto', record: false };
 const settings = { ...DEFAULTS, ...loadJSON(KEYS.settings, {}) };
 if (!MODE_KEYS.includes(settings.mode)) settings.mode = DEFAULTS.mode;
 if (!CAMERA_ENDS.includes(settings.cameraEnd)) settings.cameraEnd = DEFAULTS.cameraEnd;
 if (!LINES.includes(settings.strokeLines)) settings.strokeLines = DEFAULTS.strokeLines;
+if (!NIGHT_KEYS.includes(settings.night)) settings.night = DEFAULTS.night;
 settings.setSummary = settings.setSummary !== false;
+settings.record = settings.record === true;
 const saveSettings = () => saveJSON(KEYS.settings, settings);
 
 // What the pipeline is set up with for a mode: stroke practice also takes
@@ -59,7 +65,12 @@ const modeArgs = (key) => (key === 'stroke' ? { lines: settings.strokeLines } : 
 
 const video = $('#video');
 const voice = new Voice({ mode: settings.voiceMode, rate: settings.rate, keepAlive: settings.keepAlive });
-const pipe = new Pipeline({ threshold: settings.threshold, mode: settings.mode, ...modeArgs(settings.mode) });
+const pipe = new Pipeline({ threshold: settings.threshold, mode: settings.mode, ...modeArgs(settings.mode), night: settings.night });
+// What the engine reports about the light (pipe.light: whether the night
+// path is on and why, the shutter it goes by, flicker), or null from an
+// engine without night judging. (The test hook can stand in for it.)
+let fakeLight;
+const lightNow = () => (fakeLight !== undefined ? fakeLight : pipe.light || null);
 // The court strokes are judged on now ('singles' | 'doubles'), null for
 // serves: as the active profile has it, which is what the calls are judged
 // against. (A profile without the choice judges singles.)
@@ -100,7 +111,23 @@ const state = {
   slowSince: 0,
   events: [],
   unsureEvents: [],
-  shutter: null,
+  // The shutter the camera reported, read once per camera start (readShutter):
+  // cam = { shutter (s), at (performance.now()) } of a fresh reading, else
+  // null; camFor: the track it was read (or tried) for; camState: 'wait' |
+  // 'none' (not reported) | 'stale' (not refreshed: not used) | 'read';
+  // camRaw: the value read; camOpenedAt: when this camera opened; camFrozeAt:
+  // when an image-capture constraint (zoom) was first applied since then,
+  // before the reading (see readShutter).
+  cam: null,
+  camFor: null,
+  camState: 'wait',
+  camRaw: null,
+  camOpenedAt: 0,
+  camFrozeAt: null,
+  shutterAsks: 0, // refreshes asked of the camera so far (read by the browser test)
+  lightMemo: newMemo(), // what the night messages have told (nightwords.js)
+  lastLight: null, // pipe.light at the last check, this run
+  toastLog: [], // every message shown, newest last (read by the browser test)
   since: Object.fromEntries(Object.entries(SINCE_KEYS).map(([k, sk]) => [k, Number(loadJSON(sk, 0)) || 0])), // per history entry key: stats count from here
   run: null, // { key, start, e }: this judging run, for the card when it ends
   set: null, // { key, e, quietSince }: the balls since the last pause (set summary)
@@ -139,14 +166,20 @@ function show(name) {
 
 // Messages at the bottom of the screen. A new one is added under those still
 // showing (up to three), so that a warning is not wiped out by the next note.
+// first: put it before those showing, so that it is the first to go when a
+// fourth comes (the night information at [완료], ahead of the corner and
+// camera notes, which matter more then).
 const toasts = [];
 let toastTimer = 0;
-function toast(msg, ms = 3200) {
+function toast(msg, ms = 3200, { first = false } = {}) {
   const now = performance.now();
   const at = toasts.findIndex((x) => x.msg === msg);
   if (at >= 0) toasts.splice(at, 1);
-  toasts.push({ msg, until: now + ms });
+  if (first) toasts.unshift({ msg, until: now + ms });
+  else toasts.push({ msg, until: now + ms });
   while (toasts.length > 3) toasts.shift();
+  state.toastLog.push({ at: Date.now(), msg });
+  if (state.toastLog.length > 200) state.toastLog.shift();
   showToasts();
 }
 // A message taken off before its time (one that a newer message repeats).
@@ -202,6 +235,11 @@ function bindSettings() {
     summary.checked = settings.setSummary;
     summary.onchange = () => { settings.setSummary = summary.checked; saveSettings(); };
   }
+  const record = $('#setRecord');
+  if (record) {
+    record.checked = settings.record;
+    record.onchange = () => { settings.record = record.checked; saveSettings(); };
+  }
   res.onchange = () => { settings.res = res.value; saveSettings(); };
   fps.onchange = () => { settings.fps = Number(fps.value); saveSettings(); };
   mode.onchange = () => { settings.voiceMode = mode.value; voice.mode = mode.value; saveSettings(); };
@@ -223,6 +261,67 @@ function bindSettings() {
     saveSettings();
   };
   sens.oninput = applySens;
+}
+
+// ------------------------------------------------------------ night switch --
+// [야간 판정] 자동 / 켬 / 끔, on the judging screen under 감도: like 감도, a
+// saved setting changed while judging and applied at once (the engine swaps
+// the detector between balls), for every mode and court.
+
+function chooseNight(key) {
+  if (!NIGHT_KEYS.includes(key)) return;
+  settings.night = key;
+  saveSettings();
+  pipe.setNight?.(key);
+  renderNight();
+  // (what the change brings, such as the warning that 끔 now needs, at once)
+  if (state.screen === 'judge' && state.running) checkLight();
+}
+
+function renderNight() {
+  for (const b of document.querySelectorAll('#nightSeg [data-night]')) b.setAttribute('aria-checked', String(b.dataset.night === settings.night));
+  renderNightNote(lightNow());
+}
+
+// The line under the switch: what judges now, and the shutter. (Written
+// only when it changes: it is read out then. The shutter, "약 1/110초",
+// stays on one line in a narrow panel.)
+function renderNightNote(light) {
+  const el = $('#nightNote');
+  if (!el) return;
+  const text = nightNote(light, state.cam, settings.night, state.source || 'camera');
+  if (el.textContent === text) return;
+  const m = text.match(/(약 )?(1\/\d+|[\d.]+)초/);
+  if (!m) { el.textContent = text; return; }
+  const value = document.createElement('span');
+  value.className = 'nowrap';
+  value.textContent = m[0];
+  el.replaceChildren(text.slice(0, m.index), value, text.slice(m.index + m[0].length));
+}
+
+function bindNight() {
+  $('#nightSeg')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-night]');
+    if (b) chooseNight(b.dataset.night);
+  });
+  renderNight();
+}
+
+// Once a second while judging (camera or file), and when the camera's
+// reading comes in: the status line, and a message when the light has
+// changed (nightwords.js: information once per run, warnings at most every
+// 5 min, spoken remarks never over a call).
+function checkLight() {
+  const light = lightNow();
+  renderNightNote(light);
+  const now = performance.now();
+  const msgs = nightMessages(state.lastLight, light, { setting: settings.night, cam: state.cam, source: state.source, fps: settings.fps, now, memo: state.lightMemo });
+  remember(state.lightMemo, msgs, now);
+  for (const m of msgs) {
+    if (m.text) toast(m.text, m.kind === 'warn' ? 9000 : 7000, { first: m.id === 'S1' });
+    if (m.say) voice.notice(m.say);
+  }
+  state.lastLight = light ? JSON.parse(JSON.stringify(light)) : null;
 }
 
 // ---------------------------------------------------------- practice mode --
@@ -351,17 +450,95 @@ async function openCamera(deviceId, { keepZoom = false } = {}) {
     if (state.track === track && state.screen === 'calib' && document.visibilityState === 'visible') reopenForCalib();
   });
   state.deviceId = state.track.getSettings?.().deviceId || deviceId || null;
+  // A new stream: its shutter is read anew, and the engine forgets what it
+  // knew of the light of the last one (keeping the setting).
+  pipe.resetLight?.();
+  state.cam = null;
+  state.camFor = null;
+  state.camState = 'wait';
+  state.camRaw = null;
+  state.camOpenedAt = performance.now();
+  state.camFrozeAt = null;
   if (keepZoom && state.zoom !== null) {
+    // (an image-capture constraint: Chrome stops following the exposure from
+    // here, so the shutter read later would be this moment's, before auto
+    // exposure has settled)
+    state.camFrozeAt = performance.now();
     try { await state.track.applyConstraints({ advanced: [{ zoom: state.zoom }] }); } catch { /* zoom not restored */ }
   } else state.zoom = null;
   await fillCameraList();
   setupZoom();
+  scheduleShutter();
 }
 
 function stopStream() {
   if (state.stream) for (const t of state.stream.getTracks()) t.stop();
   state.stream = null;
   state.track = null;
+  clearTimeout(shutterTimer);
+  shutterTimer = 0;
+}
+
+// ------------------------------------------------------------- shutter --
+// The shutter time the camera uses tells day from night: the ball smears
+// into a streak once it is slower than about 1/240 s. Chrome reports it
+// (getSettings().exposureTime, in units of 100 µs, on cameras with manual
+// sensor control) as a copy taken when the camera starts - before auto
+// exposure has settled - and renews the copy only when an image-capture
+// constraint (zoom, exposure mode) is applied; after the first such call it
+// no longer follows the auto exposure at all. So the app reads it once per
+// camera start: 3 s after the camera opens (or at [완료], if that comes
+// first) it applies a constraint that changes nothing, which makes Chrome
+// renew the copy, and reads it. Reading it again later would only give the
+// same value; a light that changes during play is seen from the frames by
+// the engine. A camera that reports nothing (most budget phones, the test's
+// fake camera) leaves it to the frames as well.
+// (A zoom set before the reading froze the copy at that moment: a value from
+// the first 1.5 s after the camera opened is not taken, as auto exposure may
+// not have settled; the zoom kept when the camera opens again is set at once.)
+const SHUTTER_SETTLE_MS = 3000;
+const SHUTTER_FROZEN_OK_MS = 1500;
+const SHUTTER_ASK_MS = 1500; // the camera answers the constraint within this, or the copy is not renewed
+let shutterTimer = 0;
+const withTimeout = (p, ms) => {
+  let timer = 0;
+  return Promise.race([p, new Promise((_, no) => { timer = setTimeout(() => no(new Error('timeout')), ms); })]).finally(() => clearTimeout(timer));
+};
+
+function scheduleShutter() {
+  clearTimeout(shutterTimer);
+  shutterTimer = state.source === 'camera' ? setTimeout(readShutter, SHUTTER_SETTLE_MS) : 0;
+}
+
+async function readShutter() {
+  clearTimeout(shutterTimer);
+  shutterTimer = 0;
+  const track = state.track;
+  if (state.source !== 'camera' || !track || state.camFor === track) return; // (once per camera start)
+  state.camFor = track;
+  const caps = state.caps || {};
+  if (!caps.exposureTime) { state.camState = 'none'; return; }
+  // the same as the camera does now: Chrome sends the camera the request it
+  // already has, and renews its copy of the settings
+  const ask = Array.isArray(caps.exposureMode) && caps.exposureMode.includes('continuous') ? { exposureMode: 'continuous' }
+    : caps.zoom && caps.zoom.max > caps.zoom.min ? { zoom: track.getSettings?.().zoom ?? caps.zoom.min } : null;
+  let fresh = false;
+  if (ask) {
+    state.shutterAsks++;
+    try { await withTimeout(track.applyConstraints({ advanced: [ask] }), SHUTTER_ASK_MS); fresh = true; } catch { /* not renewed */ }
+  }
+  if (track !== state.track || track.readyState === 'ended') return; // the camera changed meanwhile
+  const e = Number(track.getSettings?.().exposureTime);
+  const s = e > 0 ? e / 1e4 : null;
+  state.camRaw = s;
+  const frozenEarly = state.camFrozeAt !== null && state.camFrozeAt - state.camOpenedAt < SHUTTER_FROZEN_OK_MS;
+  if (s !== null && s >= 1 / 20000 && s <= 0.25 && fresh && !frozenEarly) {
+    state.cam = { shutter: s, at: performance.now() };
+    state.camState = 'read';
+    pipe.setExposure?.(s, { from: 'camera', at: state.cam.at });
+  } else state.camState = s === null ? 'none' : 'stale';
+  updateCamInfo();
+  if (state.screen === 'judge' && state.running) checkLight();
 }
 
 function waitForSize() {
@@ -401,10 +578,22 @@ function setupZoom() {
   $('#zoomOut').textContent = `${Number(input.value).toFixed(1)}x`;
 }
 
+// The camera's picture size, frame rate and (once read) shutter.
 function cameraInfo() {
   const s = state.track?.getSettings?.() || {};
   const fps = s.frameRate ? `${Math.round(s.frameRate)}fps` : '';
-  return `${video.videoWidth}×${video.videoHeight}${fps ? ' · ' + fps : ''}`;
+  const shutter = state.cam ? ` · 셔터 ${shutterText(state.cam.shutter)}` : '';
+  return `${video.videoWidth}×${video.videoHeight}${fps ? ' · ' + fps : ''}${shutter}`;
+}
+
+// The line on the corner screen: the camera (or the file), and for strokes
+// the camera end and the court chosen. (The shutter comes a few seconds
+// after the camera opens: written again then.)
+function updateCamInfo() {
+  const el = $('#camInfo');
+  if (!el) return;
+  const stroke = pipe.mode.key === 'stroke';
+  el.textContent = `${state.source === 'file' ? '영상 파일' : cameraInfo()}${stroke ? ` · 카메라: ${END_NAMES[settings.cameraEnd]} · ${COURT_NAMES[settings.strokeLines]}` : ''}`;
 }
 
 function cameraError(err) {
@@ -456,7 +645,7 @@ function startCalibration({ keepPoints = false, keepHeld = false } = {}) {
   // against - the note under the corner map is hidden on a phone held
   // sideways)
   const stroke = pipe.mode.key === 'stroke';
-  $('#camInfo').textContent = `${state.source === 'file' ? '영상 파일' : cameraInfo()}${stroke ? ` · 카메라: ${END_NAMES[settings.cameraEnd]} · ${COURT_NAMES[settings.strokeLines]}` : ''}`;
+  updateCamInfo();
   if (stroke && isPortrait()) toast(portraitText(), 8000);
   $('#scrubRow').hidden = state.source !== 'file';
   if (state.source === 'file') {
@@ -626,7 +815,7 @@ function bindCalibration() {
   };
   $('#calibDone').onclick = finishCalibration;
   // (back home from a [다시 맞추기]: the run ends here, as with [끝내기])
-  $('#calibBack').onclick = () => { stopStream(); video.pause(); releaseWake(); state.last = null; state.lastCall = null; show('home'); endRun(); };
+  $('#calibBack').onclick = () => { endRecording(); stopStream(); video.pause(); releaseWake(); state.last = null; state.lastCall = null; show('home'); endRun(); };
   $('#camSelect').onchange = async (e) => {
     try {
       await openCamera(e.target.value);
@@ -641,6 +830,8 @@ function bindCalibration() {
     try {
       await state.track?.applyConstraints({ advanced: [{ zoom: z }] });
       state.zoom = z;
+      // (Chrome's copy of the shutter is frozen from here: readShutter)
+      if (state.camFor !== state.track && state.camFrozeAt === null) state.camFrozeAt = performance.now();
       if (state.pts.some(Boolean)) {
         state.pts = [null, null, null, null];
         state.active = 0;
@@ -720,6 +911,13 @@ function finishCalibration() {
   if (stroke) saved.cameraEnd = settings.cameraEnd;
   saveJSON(CALIB_KEYS[M.key] || KEYS.calib, saved);
   const c = pipe.calib;
+  // [완료] within 3 s of the camera opening: the shutter is read now (it
+  // comes in a moment, and the engine takes it when it does).
+  if (state.source === 'camera' && state.track && state.camFor !== state.track) readShutter();
+  // What is known of the light now comes first, before the notes on the
+  // corners and the camera's spot, which matter more if there are too many.
+  beginRun();
+  checkLight();
   if (stroke) {
     $('#calibInfo').textContent = `카메라 높이 약 ${c.cam.height.toFixed(1)}m · 백코트 가운데까지 약 ${distanceToBackCourt(c).toFixed(0)}m · ${behindText(c.coverage)} · ${wideText(c)} · ${COURT_NAMES[judgedLines()]} 코트로 판정`;
     // What snapping did, then what is wrong with the camera's spot, if
@@ -1004,6 +1202,7 @@ function startJudging() {
     video.play().catch(() => {});
   }
   startLoop();
+  startRecording(); // (분석용 녹화, if asked for: the camera only)
 }
 
 function startLoop() {
@@ -1088,6 +1287,7 @@ function processFrame(now, meta) {
   if (!c || !video.videoWidth) return;
   const ft = frameTime(now, meta);
   if (ft.skip) return; // no usable timestamp for this frame
+  if (recorder.mr && recorder.t0 === null) recorder.t0 = ft.t; // (where the recording's calls count from)
   const roi = c.roi;
   if (proc.width !== roi.outW || proc.height !== roi.outH) {
     proc.width = roi.outW;
@@ -1108,38 +1308,13 @@ function processFrame(now, meta) {
     w.t = now;
     w.n = 0;
     adaptSpeed();
-    if (state.source === 'camera') checkShutter();
+    checkLight();
   }
   for (const ev of res.events) {
     if (ev.type === 'unsure') onUnsure(ev);
     else onCall(ev);
   }
   if (state.debug || res.events.length) requestAnimationFrame(drawOverlay);
-}
-
-// Shutter time reported by the camera, in seconds (null if unknown).
-// Browsers give it in units of 100 microseconds.
-function shutterSeconds() {
-  const e = state.track?.getSettings?.().exposureTime;
-  return typeof e === 'number' && e > 0 ? e / 10000 : null;
-}
-
-// A slow shutter smears the ball into a faint streak that cannot be found.
-// The player is at the other end of the court, so the warning is spoken too
-// (less often than it is shown).
-let lastShutterWarn = 0, lastShutterSaid = 0;
-function checkShutter() {
-  const sh = shutterSeconds();
-  state.shutter = sh;
-  if (sh === null || sh <= 1 / 240) return;
-  const now = performance.now();
-  if (lastShutterWarn && now - lastShutterWarn < 300000) return;
-  lastShutterWarn = now;
-  toast(`빛이 부족해 셔터가 느립니다(1/${Math.round(1 / sh)}초). 공이 번져서 판정이 안 될 수 있습니다. 밝은 낮에 쓰세요.`, 8000);
-  if (!lastShutterSaid || now - lastShutterSaid > 300000) {
-    lastShutterSaid = now;
-    voice.notice('빛이 부족해서 공이 번져 보여요. 판정이 안 될 수 있어요');
-  }
 }
 
 // The processing size (pixels) is lowered for a slow phone while it is
@@ -1153,14 +1328,18 @@ function checkShutter() {
 // depends on the camera's resolution: a larger picture is scaled down more.)
 const MIN_PIXELS = { serve: 220000, stroke: 300000 };
 
-// Phones that cannot keep up get a smaller processing region.
+// Phones that cannot keep up get a smaller processing region. (At night
+// the engine may ask for a higher floor: a streak is thinner and fainter
+// than a ball, pipe.light.minPixels.)
 function adaptSpeed() {
   const period = 1000 / Math.max(15, Math.min(60, state.track?.getSettings?.().frameRate || 30));
   const slow = state.procMs > period * 0.85;
   const now = performance.now();
   if (!slow) { state.slowSince = 0; return; }
   if (!state.slowSince) { state.slowSince = now; return; }
-  if (now - state.slowSince > 3000 && pipe.s.maxPixels > (MIN_PIXELS[pipe.mode.key] ?? MIN_PIXELS.serve)) {
+  const light = lightNow();
+  const floor = Math.max(MIN_PIXELS[pipe.mode.key] ?? MIN_PIXELS.serve, light?.night ? (light.minPixels || 0) : 0);
+  if (now - state.slowSince > 3000 && pipe.s.maxPixels > floor) {
     // (not a new calibration: that would drop the ball in flight and the
     // memory of the last call, and in stroke practice a ball is always in play)
     pipe.setMaxPixels(Math.round(pipe.s.maxPixels * 0.75));
@@ -1222,12 +1401,16 @@ function onCall(ev) {
   const M = !ev.mode || ev.mode === pipe.mode.key ? pipe.mode : getMode(ev.mode);
   const rec = { at: Date.now(), mode: M.key, u: +ev.court.u.toFixed(3), v: +ev.court.v.toFixed(3), in: call.in, dir: call.dir, gap: +call.gap.toFixed(3), near: call.near };
   if (M.key === 'stroke') Object.assign(rec, { depth: call.depth === null ? null : +call.depth.toFixed(3), short: call.short, side: call.side, lines: eventLines(ev, M) });
+  // (judged on the night path: marked, so that day and night can be told
+  // apart later; a day call is stored as it always was)
+  if (ev.night) rec.night = true;
   addCall(rec);
+  recordCall(ev, rec);
   state.last = { ...rec, img: pipe.courtToImage(ev.court.u, ev.court.v), shownAt: performance.now() };
   // (stroke: on screen the depth and distance as judged, not as rounded for
   // storage, so that the label says what the voice says)
   if (M.key === 'stroke') Object.assign(state.last, { gap: call.gap, depth: call.depth });
-  state.events.push({ t: ev.t, u: ev.court.u, v: ev.court.v, in: call.in, method: ev.method, mode: M.key, call: { ...call } });
+  state.events.push({ t: ev.t, u: ev.court.u, v: ev.court.v, in: call.in, method: ev.method, mode: M.key, call: { ...call }, ...(ev.night ? { night: true } : {}) });
   state.lastCall = { t: ev.t, at: performance.now() };
   voice.announce(call, M.phrase(call));
   renderVerdict(state.last);
@@ -1249,8 +1432,11 @@ const eventLines = (ev, M = pipe.mode) => (LINES.includes(ev.lines) ? ev.lines :
 // The ball was followed over the net but its bounce could not be judged.
 function onUnsure(ev) {
   const mode = ev.mode || pipe.mode.key;
-  addCall(mode === 'stroke' ? { at: Date.now(), mode, unsure: true, lines: eventLines(ev) } : { at: Date.now(), mode, unsure: true });
-  state.unsureEvents.push({ t: ev.t });
+  const rec = mode === 'stroke' ? { at: Date.now(), mode, unsure: true, lines: eventLines(ev) } : { at: Date.now(), mode, unsure: true };
+  if (ev.night) rec.night = true;
+  addCall(rec);
+  recordCall(ev, rec);
+  state.unsureEvents.push(ev.night ? { t: ev.t, night: true } : { t: ev.t });
   const lc = state.lastCall;
   const stale = !!lc && ev.t < lc.t && performance.now() - lc.at < STALE_UNSURE_MS;
   // (an older ball's: counted, and only its beep while the call is said)
@@ -1582,7 +1768,31 @@ function drawAlleys(g, toStage, map, M) {
   overlayInfo.alleys = drawn; // (for the browser test)
 }
 // What the last overlay drew (read by the automated browser test).
-const overlayInfo = { alleys: 0 };
+const overlayInfo = { alleys: 0, debug: null };
+
+// A line of ' · '-separated parts as rows no wider than maxW.
+function wrapParts(g, text, maxW) {
+  const rows = [];
+  let row = '';
+  for (const part of text.split(' · ')) {
+    const next = row ? `${row} · ${part}` : part;
+    if (row && g.measureText(next).width > maxW) { rows.push(row); row = part; } else row = next;
+  }
+  if (row) rows.push(row);
+  return rows;
+}
+
+// A candidate's streak (night path) as its two ends in frame pixels, or
+// null for a ball found as a blob. (The engine gives the ends; else they
+// are the centre plus and minus half the length along the axis.)
+function streakEnds(cd) {
+  const st = cd && cd.streak;
+  if (!st) return null;
+  if ([st.x0, st.y0, st.x1, st.y1].every(Number.isFinite)) return [[st.x0, st.y0], [st.x1, st.y1]];
+  if (!(st.len > 0) || !Number.isFinite(st.ax) || !Number.isFinite(st.ay)) return null;
+  const h = st.len / 2;
+  return [[cd.x - st.ax * h, cd.y - st.ay * h], [cd.x + st.ax * h, cd.y + st.ay * h]];
+}
 
 function drawOverlay() {
   overlayInfo.alleys = 0;
@@ -1797,6 +2007,15 @@ function drawJudge() {
     g.setLineDash([]);
     g.strokeStyle = '#4fd8ff';
     for (const cd of pipe.lastCands) {
+      // (a streak found on the night path: its two ends, as a segment)
+      const ends = streakEnds(cd);
+      if (ends) {
+        const [a, b] = ends.map((q) => P(q[0], q[1]));
+        g.lineWidth = 3;
+        g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
+        g.lineWidth = 2;
+        continue;
+      }
       const [x, y] = P(cd.x, cd.y);
       g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.stroke();
     }
@@ -1810,8 +2029,19 @@ function drawJudge() {
     g.font = '12px ui-monospace, monospace';
     g.fillStyle = '#ffffff';
     const s = pipe.stats;
-    const sh = state.shutter ? ` · 셔터 1/${Math.round(1 / state.shutter)}초` : '';
-    g.fillText(`처리 ${state.procMs.toFixed(1)}ms · ${state.fpsWindow.fps.toFixed(0)}fps · ${state.timeSource}${sh} · 후보 ${pipe.lastCands.length} · 흔들림 건너뜀 ${s.skipped}`, 10, f.h - 12);
+    // the shutter and where it comes from, day or night and why, flicker
+    const lt = debugLight(lightNow(), state.cam);
+    const main = `처리 ${state.procMs.toFixed(1)}ms · ${state.fpsWindow.fps.toFixed(0)}fps · ${state.timeSource}${lt} · 후보 ${pipe.lastCands.length} · 흔들림 건너뜀 ${s.skipped}`;
+    // what the camera offers, for one screenshot from the player's phone
+    const diag = state.source === 'camera' ? diagLine({
+      caps: state.caps, stated: Number(state.track?.getSettings?.().frameRate) || 0, measured: state.fpsWindow.fps,
+      cam: state.cam, raw: state.camRaw, state: state.camState, now: performance.now(),
+    }) : '';
+    // (from the bottom up, each wrapped at its separators to the picture's width)
+    const rows = [...wrapParts(g, main, f.w - 20)];
+    if (diag) rows.unshift(...wrapParts(g, diag, f.w - 20));
+    rows.forEach((r, k) => g.fillText(r, 10, f.h - 12 - 17 * (rows.length - 1 - k)));
+    overlayInfo.debug = [diag, main];
   }
   const last = state.last;
   if (last && last.img) {
@@ -2156,6 +2386,9 @@ function beginRun() {
   const key = activeKey();
   state.run = { key, start: Date.now(), e: emptyEntry(modeOfKey(key)) };
   state.set = newSet(key);
+  // (the night information may be given again in this run)
+  state.lightMemo = newRun(state.lightMemo);
+  state.lastLight = null;
   const note = $('#setNote');
   if (note) { note.textContent = ''; note.hidden = true; }
   startSetWatch();
@@ -2289,6 +2522,106 @@ function showRunCard(run) {
   showToasts();
   card.hidden = false;
   card.focus({ preventScroll: true }); // (read out first; Escape puts it away too)
+}
+
+// --------------------------------------------------------------- recorder --
+// 설정 → 분석용 녹화 (off by default). While judging with the camera, the
+// stream the app judges is recorded, so that footage for tuning the night
+// judging is what the app saw: the phone's own camera app records with
+// another exposure, stabilisation, HDR and denoising. WebM at about 5 Mbps,
+// at most 3 minutes (about 110 MB, held in memory). At [끝내기] the video
+// can be saved, with a JSON file of what the app knew: the camera's
+// capabilities and settings, the shutter reading and its age, the frame
+// rates, the light as the engine saw it, and the calls with their frame
+// times. All made in the page: no connection needed.
+
+const REC_MAX_MS = 180000;
+const REC_BPS = 5000000;
+const recorder = { mr: null, chunks: [], bytes: 0, start: 0, wall: 0, timer: 0, t0: null, calls: [], meta: null, done: null, blob: null, info: null };
+const REC_DROP = new Set(['deviceId', 'groupId']); // (identifiers of this phone's camera: not needed)
+const plain = (o) => (o ? Object.fromEntries(Object.entries(o).filter(([k]) => !REC_DROP.has(k))) : null);
+
+function startRecording() {
+  if (!settings.record || state.source !== 'camera' || !state.stream || recorder.mr || typeof MediaRecorder === 'undefined') return;
+  const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
+  let mr;
+  try { mr = new MediaRecorder(state.stream, { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: REC_BPS }); } catch { return; }
+  Object.assign(recorder, { mr, chunks: [], bytes: 0, start: performance.now(), wall: Date.now(), t0: null, calls: [], blob: null, info: null });
+  const stated = Number(state.track?.getSettings?.().frameRate) || null;
+  recorder.meta = {
+    mime: mr.mimeType || mime, stated,
+    camera: { label: state.track?.label || '', capabilities: plain(state.caps), settings: plain(state.track?.getSettings?.()) },
+    shutter: state.cam ? { seconds: state.cam.shutter, ageAtStart: +((performance.now() - state.cam.at) / 1000).toFixed(1) } : { seconds: null, state: state.camState, raw: state.camRaw },
+  };
+  recorder.done = new Promise((resolve) => {
+    mr.ondataavailable = (e) => { if (e.data && e.data.size) { recorder.chunks.push(e.data); recorder.bytes += e.data.size; } };
+    // (also when the camera stops: the recorder ends with its stream)
+    mr.onstop = () => { clearTimeout(recorder.timer); resolve(); };
+  });
+  try { mr.start(1000); } catch { recorder.mr = null; return; }
+  recorder.timer = setTimeout(() => { if (recorder.mr?.state === 'recording') recorder.mr.stop(); }, REC_MAX_MS);
+}
+
+// A call or 놓쳤어요 while recording, with its frame time (and roughly where
+// it is in the video: frame times count from the first frame judged after
+// the recording began).
+function recordCall(ev, r) {
+  if (recorder.mr?.state !== 'recording') return;
+  recorder.calls.push({ t: ev.t, video: recorder.t0 === null ? null : +(ev.t - recorder.t0).toFixed(3), ...r });
+}
+
+// Stops the recording (at [끝내기]); resolves when the video is complete,
+// with whether there is one.
+async function stopRecording() {
+  const mr = recorder.mr;
+  if (!mr) return false;
+  const light = lightNow();
+  recorder.mr = null;
+  if (mr.state !== 'inactive') { try { mr.stop(); } catch { /* already stopped */ } }
+  await recorder.done;
+  const seconds = +((performance.now() - recorder.start) / 1000).toFixed(1);
+  recorder.blob = new Blob(recorder.chunks, { type: (recorder.meta.mime || 'video/webm').split(';')[0] });
+  recorder.chunks = [];
+  const { mime, stated, camera, shutter } = recorder.meta;
+  recorder.info = {
+    app: 'servecall', made: new Date().toISOString(),
+    video: { mime, start: new Date(recorder.wall).toISOString(), seconds: Math.min(seconds, REC_MAX_MS / 1000), bytes: recorder.blob.size, firstFrameTime: recorder.t0 },
+    mode: pipe.mode.key, lines: judgedLines(), settings: { ...settings },
+    camera, shutter, fps: { stated, measured: +state.fpsWindow.fps.toFixed(1) },
+    light: light ? JSON.parse(JSON.stringify(light)) : null,
+    calls: recorder.calls,
+  };
+  return recorder.blob.size > 0;
+}
+
+// [끝내기] with a recording: offer to save it, as two files (a second
+// download that the page starts by itself could be held back by the browser).
+function offerRecording() {
+  const card = $('#recCard');
+  if (!card || !recorder.blob || !recorder.blob.size) return;
+  const d = new Date(recorder.wall);
+  const name = `servecall-${dayKey(recorder.wall)}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
+  setText('#recSub', `${Math.round(recorder.info.video.seconds)}초를 녹화했습니다(${(recorder.blob.size / 1e6).toFixed(1)}MB). 영상과 분석 정보(JSON)를 저장하면 판정을 조정하는 데 쓸 수 있습니다.`);
+  const save = (blob, file) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = file;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  };
+  $('#recVideo').onclick = () => save(recorder.blob, `${name}.webm`);
+  $('#recInfo').onclick = () => save(new Blob([JSON.stringify({ ...recorder.info, video: { ...recorder.info.video, file: `${name}.webm` } }, null, 2)], { type: 'application/json' }), `${name}.json`);
+  $('#recClose').onclick = () => { card.hidden = true; recorder.blob = null; recorder.info = null; };
+  card.hidden = false;
+}
+
+// Judging is over (back to the home screen): the recording, if any, is
+// offered once it is complete.
+function endRecording() {
+  if (recorder.mr) stopRecording().then((ok) => { if (ok) offerRecording(); }).catch(() => {});
 }
 
 // -------------------------------------------------------- history screen --
@@ -2678,6 +3011,11 @@ function bindHome() {
     video.muted = true;
     video.playsInline = true;
     state.source = 'file';
+    // (a file's shutter is not known: the engine goes by what the frames
+    // show, starting afresh)
+    pipe.resetLight?.();
+    state.cam = null;
+    state.camState = 'none';
     e.target.value = '';
     const opened = await new Promise((resolve) => {
       const done = (ok) => { video.removeEventListener('loadedmetadata', onOk); video.removeEventListener('error', onErr); resolve(ok); };
@@ -2732,6 +3070,7 @@ function bindJudge() {
   $('#judgeSound').onclick = () => { voice.unlock(); voice.say('소리 확인'); };
   $('#stopBtn').onclick = () => {
     stopLoop();
+    endRecording(); // (then offered for saving, once complete)
     stopStream();
     video.pause();
     releaseWake();
@@ -2755,6 +3094,7 @@ bindModes();
 bindHome();
 bindCalibration();
 bindJudge();
+bindNight();
 bindHistory();
 renderStats();
 
@@ -2786,6 +3126,18 @@ window.__servecall = {
     if (state.screen === 'history') renderHistory();
   },
   history: { view: histView, open: () => openHistory() },
+  // Night judging: the light as the app reads it (fake: a stand-in for
+  // pipe.light, for testing the screens without the engine's; undefined puts
+  // the engine's back), the check made once a second, the camera's shutter
+  // reading, the switch as a tap sets it, and the recorder.
+  night: {
+    light: () => { const l = lightNow(); return l ? JSON.parse(JSON.stringify(l)) : null; },
+    fake(light) { fakeLight = light; },
+    check: () => checkLight(),
+    readShutter: () => readShutter(),
+    set: (key) => chooseNight(key),
+    recorder: () => ({ on: !!recorder.mr, state: recorder.mr?.state || null, calls: recorder.calls.length, blob: recorder.blob?.size || 0, info: recorder.info }),
+  },
   // The quiet time that ends a set (ms; normally SET_IDLE_MS).
   setIdle(ms) {
     setTiming.idleMs = ms;
