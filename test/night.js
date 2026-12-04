@@ -379,6 +379,9 @@ export function contract(check) {
       }
       return S;
     };
+    // (a second video file, or a seek back: the frame times start again
+    // from 0, with the same serves)
+    S.restart = () => { k = 0; };
     return S;
   };
   const types = (S) => S.events.every((e) => e.type === 'bounce' || e.type === 'unsure');
@@ -519,6 +522,58 @@ export function contract(check) {
   check('contract: auto, two balls under lights take up the night path; a ball lost before is announced as day', !!switchF && switchF.light.why === 'frames' && switchF.ball <= 2
     && !!lostF && lostF.at > switchF.at && !lostF.night && callsF.length >= 1 && callsF.every((x) => x.night === true),
     `changed at ${switchF ? `${switchF.at.toFixed(2)} s (ball ${switchF.ball + 1})` : '-'}; ball 2 lost, announced at ${lostF ? `${lostF.at.toFixed(2)} s, ${lostF.night ? 'night' : 'day'}` : '-'}; later calls at night ${callsF.filter((x) => x.night).length}/${callsF.length}`);
+
+  // ... and when the frame times start again while the path stays: a second
+  // video file (resetLight, then resetState as the app's seek to its start
+  // does) or a seek back (resetState). Every call made on the path in use
+  // carries its mark, whenever the change was made in the first run: night
+  // from [켬] chosen after the 2nd serve, then a second file; day from
+  // 'auto' with a fast reading, chosen on the night path after the 2nd
+  // serve, then a seek back.
+  const again = (S, file) => {
+    if (file) S.pipe.resetLight();
+    S.pipe.resetState();
+    S.restart();
+    const from = S.events.length;
+    S.step(30 * 3.5 * 4);
+    return calls({ events: S.events.slice(from) });
+  };
+  const nf = make({});
+  nf.step(30 * 3.5 * 2);
+  nf.pipe.setNight('on');
+  nf.step(30 * 3.5 * 3);
+  const chN = nf.pipe.light.changedAt, cN = again(nf, true);
+  const ds = make({ night: 'on' });
+  ds.step(30 * 3.5 * 2);
+  ds.pipe.setExposure(0.001, { from: 'camera', at: 7 });
+  ds.pipe.setNight('auto');
+  ds.step(30 * 3.5 * 3);
+  const chD = ds.pipe.light.changedAt, cD = again(ds, false);
+  const at1 = (x) => (x === null ? '-' : x.toFixed(1));
+  check('contract: the night marks after the frame times start again (a second file, a seek back)',
+    chN > 3.5 && nf.pipe.light.night && cN.length >= 3 && cN.every((x) => x.night === true) && chD > 3.5 && !ds.pipe.light.night && cD.length >= 3 && cD.every((x) => !x.night),
+    `night from ${at1(chN)} s, then a second file from 0 s: calls marked night ${cN.filter((x) => x.night).length}/${cN.length}; day from ${at1(chD)} s, then a seek back to 0 s: calls marked night ${cD.filter((x) => x.night).length}/${cD.length}`);
+  // The dwell counts in the same way: in a second file, under lights from
+  // its 3rd serve on, 'auto' takes up the night path as soon as the frames
+  // ask, not `dwell` seconds after a change made in the first file (night
+  // from the frames, then [끔] and [자동] again: the day path).
+  let second = false;
+  const dw = make({ night: 'auto' }, { dayE: (i) => (!second || i >= 2 ? 0.0058 : null) });
+  dw.step(30 * 3.5 * 2);
+  dw.pipe.setNight('off');
+  dw.step(30);
+  dw.pipe.setNight('auto');
+  dw.step(30);
+  const chA = dw.pipe.light.changedAt, dayA = !dw.pipe.light.night, nA = dw.lights.length;
+  second = true;
+  dw.pipe.resetLight();
+  dw.pipe.resetState();
+  dw.restart();
+  dw.step(30 * 3.5 * 6);
+  const nightB = dw.lights.slice(nA).find((x) => x.light.night);
+  check('contract: in a second file the frames\' change is not held by the dwell of one made in the first',
+    dayA && chA > 3.5 && !!nightB && nightB.light.why === 'frames' && nightB.at < chA + NIGHT_AUTO.dwell,
+    `first file: day again from ${at1(chA)} s; second file: night from the frames at ${nightB ? `${at1(nightB.at)} s (ball ${nightB.ball + 1})` : '-'}`);
 
   // The same at dusk after a long session in daylight (one camera stream, no
   // reading, as the sun sets during play): more balls than the observer

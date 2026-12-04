@@ -206,6 +206,10 @@ export class Pipeline {
     this._camera = null;
     this._nt = null;
     this._cold = true; // nothing followed yet: a change of path can be made at once
+    // The frame time of the last change of path as the frames' rules count
+    // it (the night marks on events, the dwell): light.changedAt, as long as
+    // the frame times that follow it run on from it (see _afterFrame).
+    this._changeT = null;
     this.mode = getMode(mode, { lines }); // the active profile
     this._applyMode();
     this.setNight(night);
@@ -275,12 +279,16 @@ export class Pipeline {
 
   // A new camera stream or video file: the camera's reading and what the
   // frames have shown are forgotten. The setting and the path in use stay
-  // (a camera that is opened again under the same lights).
+  // (a camera that is opened again under the same lights). The time of the
+  // last change, as the frames' rules count it, is forgotten too: the new
+  // frames' times need not run on from the old ones (those of a file start
+  // again near 0). light.changedAt keeps it.
   resetLight() {
     this._camera = null;
     const N = this._nt;
     if (N && N.auto) { N.auto.reset(); N.framesWant = null; }
     this.nightDetector.normalizer.reset();
+    this._changeT = null;
     this._lightNow();
   }
 
@@ -323,6 +331,7 @@ export class Pipeline {
     L.night = N.active;
     L.why = N.why;
     L.changedAt = t;
+    this._changeT = t;
     // (the frames have taken the path the reading speaks against)
     if (N.why === 'frames' && this._reading() !== null && N.active !== (this._camera.exposure > DAY_MAX_EXPOSURE)) this._setAside();
     // ('off' and back on the day path: nothing of the night path is left)
@@ -412,16 +421,25 @@ export class Pipeline {
     const t = this.lastT;
     // (an event is marked by the path its ball was followed on: the frame's,
     // unless the ball was seen before the last change of path - a ball lost
-    // on the day path can be announced a moment after the change)
-    const ch = this.light.changedAt;
+    // on the day path can be announced a moment after the change. A frame
+    // from before that change - a seek back, another file, a camera clock
+    // started again - begins another run of frame times, and the tracks
+    // have been reset since (resetState, or _frame when the time went
+    // back): no ball from before the change is left, and the change no
+    // longer counts. Else the calls of a second file, whose times start
+    // again near 0, would take the path of before the change in the first
+    // one until their times passed it.)
+    if (this._changeT !== null && t < this._changeT) this._changeT = null;
+    const ch = this._changeT;
     for (const e of res.events) if (ch !== null && e.t <= ch ? !N.frameNight : N.frameNight) this._markNight(e);
     if (N.auto && res.cands === this.lastCands) {
       N.auto.observe(t, this.tracker.tracks, this.lastCands, c.roi.w / c.roi.outW, N.frameNight);
       if (this._reading() !== null && N.auto.contradicts(this._camera.exposure, N.active)) this._setAside();
       const say = N.auto.decide(N.active);
       if (say !== null) N.framesWant = say;
-      // (a change the frames ask for: at least `dwell` seconds after the last change)
-      const since = this.light.changedAt === null || t < this.light.changedAt ? Infinity : t - this.light.changedAt;
+      // (a change the frames ask for: at least `dwell` seconds after the last
+      // change, in this run of frame times)
+      const since = this._changeT === null ? Infinity : t - this._changeT;
       if (this.light.setting === 'auto' && N.framesWant !== null && N.framesWant !== N.want && since >= N.auto.dwell) this._want(N.framesWant, 'frames');
     }
     if (N.want !== N.active) {
@@ -432,6 +450,7 @@ export class Pipeline {
     if (N.switched) {
       N.switched = false;
       if (this.light.changedAt === null) this.light.changedAt = t;
+      if (this._changeT === null) this._changeT = t;
       res = { ...res, light: this._lightCopy() };
     }
     return res;
