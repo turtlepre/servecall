@@ -64,7 +64,9 @@ const TINTS = { warm: [1.05, 1.0, 0.85], cool: [0.92, 1.0, 1.08] };
 //   lighting, balls (lying about), shake (px), extras: ['roll', 'next',
 //   'machine'], gap (s), lines, mirror, settings (the pipeline's, e.g.
 //   maxPixels), dayFirst (serves: the first dayFirst at 1/1000 s, the
-//   others at the shutter: a session the sun sets during) }.
+//   others at the shutter: a session the sun sets during; its reading, when
+//   reported, is the daylight one taken when the camera started, see
+//   readingOf; not with lamp light, see dayFirstOk) }.
 // Stroke cases tap, snap, jitter and drop as stroke-accuracy.js --check does,
 // serve cases as accuracy.js --quick (1 px taps).
 export function runCase(c) {
@@ -92,18 +94,45 @@ function measuring(fn) {
   }
 }
 
+// The daylight shutter of a dayFirst session's first serves (1/s).
+const DAY_SHUTTER = 1000;
+
+// The camera's reading a case gives the pipeline when the camera starts (as
+// the app reads it once then): false (none: night 'off', or report false),
+// true (the case's shutter) or seconds: c.reading, one taken in other
+// light; for a dayFirst session, the daylight shutter of its first serves.
+export function readingOf(c) {
+  if ((c.night ?? 'on') === 'off' || !(c.report ?? true)) return false;
+  if (c.reading) return c.reading;
+  return c.dayFirst ? 1 / DAY_SHUTTER : true;
+}
+
+// Can a dayFirst session be drawn as it says? The light changes only
+// through the shutter, from serve to serve (accuracy.js runConfig's
+// exposureOf): lamp flicker, a colour cast and the night palette would
+// light its daylight serves as well (the flicker integrated over the dusk
+// shutter), and strokes are drawn at one shutter throughout. null, or why
+// not.
+export function dayFirstOk(c) {
+  if (!c.dayFirst) return null;
+  const bad = [c.kind !== 'serve' && 'strokes', c.flicker && 'flicker', c.tint && 'tint', c.lighting && c.lighting !== 'day' && `lighting ${c.lighting}`].filter(Boolean);
+  return bad.length ? `dayFirst changes only the serves' shutter, not with ${bad.join(', ')}` : null;
+}
+
 function runCaseOnce(c) {
   const t0 = Date.now();
   const exposure = 1 / c.shutter, seed = c.seed ?? 11, night = c.night ?? 'on';
+  const notOk = dayFirstOk(c);
+  if (notOk) throw new Error(`${notOk}: ${label(c)}`);
   const common = {
     fps: c.fps, seed, exposure, court: c.court || 'blue', noise: c.noise ?? 2.5, shake: c.shake || 0, staticBalls: c.balls || 0,
     streak: c.streak ?? true, light: c.flicker ? { ...c.flicker } : null, tint: c.tint ? TINTS[c.tint] : null, lighting: c.lighting || 'day',
-    night, reportExposure: night !== 'off' && (c.report ?? true) ? (c.reading ?? true) : false, settings: c.settings || {},
+    night, reportExposure: readingOf(c), settings: c.settings || {},
   };
   let out;
   if (c.kind === 'serve') {
     const serves = serveAcc.makeServes(c.n, seed + 3);
-    const exposureOf = c.dayFirst ? (i) => (i < c.dayFirst ? 1 / 1000 : exposure) : null;
+    const exposureOf = c.dayFirst ? (i) => (i < c.dayFirst ? 1 / DAY_SHUTTER : exposure) : null;
     const res = serveAcc.runConfig(serveAcc.CONFIGS[c.cfg], { ...common, n: c.n, serves, clickSigma: c.click ?? 1.0, mirror: !!c.mirror, exposureOf });
     const s = serveAcc.summarize(res);
     const det = res.results.filter((r) => r.match);
@@ -195,8 +224,9 @@ const RECOMMENDED = { serve: ['A25', 'SIDE16', 'FENCE'], stroke: ['FENCE30', 'FE
 const gapOf = (c) => (c.cfg === 'FENCE16' ? 'FENCE16' : c.cfg === 'NETSIDE3M' ? 'NETSIDE3M' : c.court === 'turf' ? 'turf' : c.balls && c.shake ? 'shake with resting balls' : c.named || null);
 
 // Is this a case on 'auto' that starts on the day path (no camera reading,
-// or one from before: c.reading)?
-const fromDay = (c) => (c.night ?? 'on') === 'auto' && (!(c.report ?? true) || !!c.reading);
+// or one taken in other light: c.reading, or daylight before a dayFirst
+// session's dusk)?
+const fromDay = (c) => (c.night ?? 'on') === 'auto' && readingOf(c) !== true;
 
 // (A case on 'auto' starting on the day path may take up the night path
 // from the frames; its landing errors (which include the day path's balls)
@@ -275,10 +305,10 @@ export function label(c) {
   if (c.mirror) parts.push('mirrored');
   if (c.settings && c.settings.maxPixels) parts.push(`max ${Math.round(c.settings.maxPixels / 1000)}k px`);
   if (c.streak === true) parts.push('streak');
-  if (c.dayFirst) parts.push(`after ${c.dayFirst} at 1/1000`);
+  if (c.dayFirst) parts.push(`after ${c.dayFirst} at 1/${DAY_SHUTTER}`);
   if (c.n) parts.push(`n ${c.n}`);
-  const night = c.night ?? 'on';
-  parts.push(c.day ? 'DAY' : `night ${night}${night !== 'off' && (c.report ?? true) ? (c.reading ? `+reading 1/${Math.round(1 / c.reading)} (from before)` : '+reading') : ''}`);
+  const night = c.night ?? 'on', reading = readingOf(c);
+  parts.push(c.day ? 'DAY' : `night ${night}${reading === true ? '+reading' : reading ? `+reading 1/${Math.round(1 / reading)} (from before)` : ''}`);
   return parts.join(', ');
 }
 
