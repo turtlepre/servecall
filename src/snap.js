@@ -1154,3 +1154,66 @@ export function snapBackCourt(img, pts, { uv = BACK_UV, radius = 14, samples = 2
     onDoubles: onDoubles(),
   };
 }
+
+// snapSideLine (toss mode, phase C): the centre line of one straight painted
+// line seen from beside it, as the toss camera sees the baseline it stands on
+// the extension of: the line runs from the bottom of the picture up toward
+// its vanishing point, widening toward the camera (a 10 cm line is about 20
+// px wide at the processing size near the bottom). Brightness profiles are
+// sampled across the segment a..b (picture px of img) at `samples` points,
+// `radius` px each way; every bright band's weighted centre is a candidate
+// (the line's centre, not an edge: front/back is measured from the middle of
+// the baseline). The best straight line through them must run within about
+// 15 degrees of a..b; when none does and `sweep` (deg) is given, the segment
+// is turned about a in steps of 10 degrees up to sweep each way. `wide`:
+// profiles across the whole picture width (the line searched for anywhere).
+// Returns { a, b, rms, support, turned } with a and b the projections of the
+// given points onto the found line, or null.
+export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, wide = false, maxRms = 1.0 } = {}) {
+  const get = sampler(img);
+  const step = 0.5;
+  const minSupport = Math.max(6, Math.round(samples * 0.45));
+  const tryDir = (ang) => {
+    const c = Math.cos(ang), s = Math.sin(ang);
+    const dx0 = b[0] - a[0], dy0 = b[1] - a[1];
+    const q = [a[0] + c * dx0 - s * dy0, a[1] + s * dx0 + c * dy0];
+    const dx = q[0] - a[0], dy = q[1] - a[1], len = Math.hypot(dx, dy);
+    if (len < 20) return null;
+    const ux = dx / len, uy = dy / len, nx = -uy, ny = ux;
+    const points = [];
+    for (let k = 0; k < samples; k++) {
+      const f = k / (samples - 1);
+      const px = a[0] + dx * f, py = a[1] + dy * f;
+      // the whole width: from the left edge to the right one along the normal
+      let s0 = -radius, s1 = radius;
+      if (wide) {
+        const lim = (v, d, hi) => (Math.abs(d) < 1e-9 ? [-Infinity, Infinity] : [(0 - v) / d, (hi - v) / d].sort((x, y) => x - y));
+        const [ax0, ax1] = lim(px, nx, img.width), [ay0, ay1] = lim(py, ny, img.height);
+        s0 = Math.max(ax0, ay0) + 1; s1 = Math.min(ax1, ay1) - 1;
+        if (!(s1 - s0 > 10)) continue;
+      }
+      const nS = Math.round((s1 - s0) / step) + 1;
+      const prof = new Array(nS);
+      for (let i = 0; i < nS; i++) prof[i] = get(px + nx * (s0 + i * step), py + ny * (s0 + i * step));
+      for (const bd of bands(prof)) {
+        const sc = s0 + bd.pos * step;
+        points.push({ x: px + nx * sc, y: py + ny * sc, i: k, contrast: bd.contrast });
+      }
+    }
+    const fit = bestLine(points, [ux, uy], minSupport);
+    return fit && fit.rms <= maxRms ? fit : null;
+  };
+  const DEG = Math.PI / 180;
+  const angles = [0];
+  for (let d = 10; d <= sweep + 1e-9; d += 10) angles.push(d * DEG, -d * DEG);
+  let best = null, turned = 0;
+  for (const ang of angles) {
+    const fit = tryDir(ang);
+    if (fit && (!best || fit.support > best.support)) { best = fit; turned = ang / DEG; }
+    if (best && ang === 0) break; // the prior's direction found it
+  }
+  if (!best) return null;
+  const L = best.line, ux = L.ny, uy = -L.nx;
+  const onLine = (p) => { const s = (p[0] - L.px) * ux + (p[1] - L.py) * uy; return [L.px + ux * s, L.py + uy * s]; };
+  return { a: onLine(a), b: onLine(b), rms: best.rms, support: best.support, turned };
+}
