@@ -32,7 +32,7 @@ import { NIGHT_KEYS, nightNote, nightMessages, newMemo, newRun, remember, shutte
 // them; the engine is made on first use)
 import { TossPipeline } from './toss.js';
 import { LevelWatch, BumpWatch } from './level.js';
-import { countToss, tossMean, tossSd } from './history.js';
+import { countToss, tossMean, tossSd, flipTosses } from './history.js';
 import {
   tossLine, tossCard, tossAdvice, yellowAdvice, DROP_PROMPT, BUMP, LINE_LOST, newCalibMemo, calibMessages, courtSideText, COURT_SIDE_SAY,
   COURT_FLIPPED, BODY_CHECK, bodyCheck, slowText, lowFpsText, DIM_SHUTTER, NOW_CLOCK, setupText, resumeText, RESUME_NO_LINE, levelText,
@@ -3740,19 +3740,11 @@ function flipCourtSide() {
   settings.tossCourt = settings.tossCourt === 'left' ? 'right' : 'left';
   saveSettings();
   toss?.setCourtSide(courtSign());
-  const s = state.since.toss || 0;
-  const cleared = (r) => r.at < s && dayKey(r.at) === dayKey(s);
   const entries = [state.run, state.set].filter((x) => x && x.key === 'toss').map((x) => x.e);
-  for (const rec of state.tosses) {
-    if (!(rec.at >= jt.doneAt) || rec.unsure) continue;
-    const kept = !cleared(rec);
-    const holders = entries.filter((e) => heldIn.get(e)?.includes(rec));
-    if (kept) countInto(practice, rec, -1);
-    for (const e of holders) count(e, rec, -1);
-    for (const k of ['apexY', 'contactY']) if (Number.isFinite(rec[k])) rec[k] = -rec[k] || 0;
-    if (kept) countInto(practice, rec, 1);
-    for (const e of holders) count(e, rec, 1);
-  }
+  const recs = state.tosses.filter((r) => r.at >= jt.doneAt && !r.unsure);
+  flipTosses(practice, recs, state.since.toss || 0, (rec, sign) => {
+    for (const e of entries) if (heldIn.get(e)?.includes(rec)) count(e, rec, sign);
+  });
   tossDirty = true;
   saveCalls();
   if (jt.lastEv?.type === 'toss') jt.lastEv = { ...jt.lastEv, apex: mirrorY(jt.lastEv.apex), contact: mirrorY(jt.lastEv.contact), release: mirrorY(jt.lastEv.release) };

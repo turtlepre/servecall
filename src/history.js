@@ -223,6 +223,23 @@ export function buildHistory(calls, since = {}) {
   return h;
 }
 
+// A court-side flip in toss mode (v3.3): the front/back of each toss record
+// turned round, in place, and in the history, where each counts on its own
+// day unless [기록 지우기] took it out (`since`: the toss entry's last
+// clearing, the rule of buildHistory). `each(rec, sign)` re-counts a record
+// elsewhere as well (an open run or set). A second flip turns them back.
+export function flipTosses(h, recs, since = 0, each = null) {
+  for (const rec of recs) {
+    if (!rec || rec.unsure || !Number.isFinite(rec.at)) continue;
+    const kept = !(rec.at < since && dayKey(rec.at) === dayKey(since));
+    if (kept) countInto(h, rec, -1);
+    if (each) each(rec, -1);
+    for (const k of ['apexY', 'contactY']) if (Number.isFinite(rec[k])) rec[k] = -rec[k] || 0;
+    if (kept) countInto(h, rec, 1);
+    if (each) each(rec, 1);
+  }
+}
+
 // The days with balls under `key`, oldest first, from day `from` on (and
 // up to day `to`): [{ day, e }].
 export function daysOf(h, key, from = '', to = '9999-99-99') {
