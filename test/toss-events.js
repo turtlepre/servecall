@@ -544,6 +544,21 @@ export const SCENES = [
       checkScene(name, out, { fps, expect: usual, calibs: usualCalibs(out) });
     },
   },
+  {
+    name: 'side35',
+    run(name, fps) {
+      // the serving spot 3.5 m farther: past the scale gate, every toss
+      // 'sideways'; a dropped toss there that rebounds high still gives one
+      // event (its rebound is the player's ball: the settle after a drop
+      // stays, E6; before that rule two of these drops gave two events each)
+      const out = scene({ fps, sess: { spot: 3.5, trials: [
+        { kind: 'drop', calib: true, dribbles: 0, rise: 1.2, apexY: 0.2, xOff: 0, vx: 0 },
+        { kind: 'hit', dribbles: 0 }, { kind: 'drop', dribbles: 0, Zr: 1.9, rise: 2.0, apexY: 0.3, xOff: 0.1, vx: 0 },
+        { kind: 'hit', dribbles: 0 }, { kind: 'drop', dribbles: 0, Zr: 1.9, rise: 2.6, apexY: 0.3, xOff: 0.1, vx: 0 }, { kind: 'hit', dribbles: 0 },
+      ] } });
+      checkScene(name, out, { fps, expect: (row) => (row.i === 0 ? { type: null } : { type: 'toss-unmeasured', kind: row.T.kind, why: 'sideways' }), calibs: [{ from: 'drop', ok: true, n: 1, prev: null }] });
+    },
+  },
 ];
 
 // ---- main -----------------------------------------------------------------------------

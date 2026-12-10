@@ -361,8 +361,13 @@ export class TossPipeline {
     if (this.onMeasure) this.onMeasure(m, res);
     // A drop away from the serving spot (a lob from the next court landing)
     // is not the player's ball: its rebound is no reason for the 1.5 s settle
-    // after a drop (the rebound fix), which would miss a toss meanwhile.
-    if (res.end === 'drop' && (m.why === 'sideways' || m.why === 'far')) this.tracker.quietUntil = Math.min(this.tracker.quietUntil, t);
+    // after a drop (the rebound fix), which would miss a toss meanwhile. A
+    // drop released from a hand ('kink') is the player's, wherever they stand
+    // (a spot 3.5 m along the baseline is 'sideways'), and keeps the settle:
+    // its rebound, judged in the server's plane by the gate's rough scale,
+    // would otherwise start a second flight and a second event (E6). A lob
+    // has no hand phase before its free flight, so its release is 'half'.
+    if (res.end === 'drop' && (m.why === 'sideways' || m.why === 'far') && !(m.release && m.release.how === 'kink')) this.tracker.quietUntil = Math.min(this.tracker.quietUntil, t);
     // The gate judged the apex front/back on the early tail's scale, which
     // can be a third off: a flight whose whole fit puts its apex farther than
     // maxOff from the baseline is no serve after all (E3), and gives no event.
