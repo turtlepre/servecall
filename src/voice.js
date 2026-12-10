@@ -236,6 +236,23 @@ export class Voice {
     } else this.say(text);
   }
 
+  // A toss serve (v3.3): its line after a short tick, or, not measured,
+  // after the 'unsure' tones (text "못 쟀어요").
+  announceToss(text, measured = true) {
+    this.lastCallAt = Date.now();
+    const kind = measured ? 'tick' : 'unsure';
+    if (this.mode === 'beep') {
+      this.spoken.push({ at: Date.now(), text: `[beep] ${text}` });
+      this.beep(kind);
+      return;
+    }
+    if (this.mode === 'both') {
+      const d = this.beep(kind);
+      clearTimeout(this.afterBeep);
+      this.afterBeep = setTimeout(() => this.say(text), d * 1000);
+    } else this.say(text);
+  }
+
   countWord(i) {
     return i <= COUNT.length ? COUNT[i - 1] : String(i);
   }
