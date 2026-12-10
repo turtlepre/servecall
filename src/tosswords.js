@@ -260,6 +260,18 @@ export const slowText = (fps) => `처리가 밀려 ${Math.round(fps)}fps로 잽�
 export const lowFpsText = (fps) => `카메라가 ${Math.round(fps)}fps로 찍고 있습니다. 오차가 조금 커집니다.`;
 export const DIM_SHUTTER = '셔터가 1/30초보다 느려 공이 길게 번집니다. 더 밝은 곳에서 쓰세요.';
 export const NOW_CLOCK = Object.freeze({ text: '이 브라우저는 프레임 촬영 시각을 알려 주지 않아 토스를 잴 수 없습니다. 안드로이드 크롬 최신 버전을 쓰세요.', say: '이 폰에서는 프레임 시각을 몰라서 토스를 잴 수 없어요' });
+// The card before the first serve (Hc known), and while judging pauses.
+export const TOSS_IDLE = Object.freeze({ big: '대기 중', line: '서브하면 바로 알려 드립니다.' });
+// The picture changed size while judging: back to the set-up screen.
+export const SIZE_CHANGED = Object.freeze({
+  kept: '카메라 화면 크기가 바뀌어 판정을 멈췄습니다. 베이스라인을 확인하고 [완료]를 누르세요.',
+  flipped: '화면 방향이 바뀌어 판정을 멈췄습니다. 앞발이 놓일 베이스라인 위를 다시 누르세요.',
+  say: '카메라 화면이 바뀌어서 판정이 멈췄어요. 휴대폰을 확인해 주세요',
+});
+// ... on the set-up screen (the tap is dropped).
+export const SETUP_FLIPPED = '화면 방향이 바뀌었습니다. 앞발이 놓일 베이스라인 위를 다시 누르세요.';
+// The camera came back while judging (no word of corners: toss has none).
+export const REOPENED_SAY = '카메라가 다시 켜졌어요. 폰이 움직였으면 다시 맞춰 주세요';
 
 // ------------------------------------------------------ set-up and phone --
 
@@ -283,6 +295,7 @@ export const RESUME_NO_LINE = '지난번 베이스라인을 찾지 못했습니�
 
 // The level: { cls, text } from a reading (null: none yet), or 'none'.
 export const LEVEL_NONE = '기울기 센서를 읽지 못했습니다. 눈으로 수평을 맞춰 주세요.';
+export const LEVEL_WAIT = '기울기 센서를 읽는 중입니다.';
 export const levelClass = (m) => { const a = Math.max(Math.abs(m.pitch), Math.abs(m.roll)); return a <= 1 ? 'green' : a <= 3 ? 'yellow' : 'red'; };
 const deg1 = (x) => `${Math.abs(x).toFixed(1)}°`;
 export function levelText(m) {
@@ -316,6 +329,9 @@ export function phoneGuard({ standalone = false, lock = null, sideways = false, 
   return null;
 }
 export const ZOOM_TEXT = '줌을 1배로 두세요. 토스 모드는 1배 렌즈에서만 정확합니다.';
+// The overlay's arrow toward the court, and the chip under the lens field.
+export const courtArrow = (courtSide) => (courtSide < 0 ? '← 코트 쪽' : '코트 쪽 →');
+export const lensChipText = (cm) => `지난번 값 ${cm}cm 쓰기`;
 
 // The coverage check: the 3.6 m point at least 2.5 % of the picture height
 // below its top.
@@ -360,3 +376,47 @@ export const fallMeanText = (cm) => (cm === null ? '' : `평균 ${Math.round(cm)
 // A signed change in cm: "+4cm", "−2cm", "±0cm".
 export const deltaCm = (d) => `${d > 0 ? '+' : d < 0 ? '−' : '±'}${Math.abs(d)}cm`;
 export const VIEW_CAPTION = '옆에서 본 최근 20개 (○ 정점 · ● 타점 · 세로선 베이스라인)';
+
+// The run card's comparison with the last day practised (dayText "12.7";
+// the changes in whole cm of the apex mean, the apex sd and the front/back
+// mean): "지난 연습(12.7)보다 정점 +4cm, 편차 −2cm, 앞뒤 +6cm".
+export function compareText(dayText, d) {
+  const parts = [];
+  if (Number.isFinite(d.apex)) parts.push(`정점 ${deltaCm(d.apex)}`);
+  if (Number.isFinite(d.sd)) parts.push(`편차 ${deltaCm(d.sd)}`);
+  if (Number.isFinite(d.front)) parts.push(`앞뒤 ${deltaCm(d.front)}`);
+  return parts.length ? `지난 연습(${dayText})보다 ${parts.join(', ')}` : `지난 연습(${dayText})과 비교할 값이 없습니다.`;
+}
+
+// ------------------------------------------------------- analysis view --
+
+export const HC_FROM = Object.freeze({ entered: '입력한 렌즈 높이', prior: '지난번 설정', drop: '떨어뜨린 공', dribble: '튀긴 공' });
+export const PITCH_FROM = Object.freeze({ sensor: '센서', drops: '떨어뜨린 공', assumed: '수평으로 봄' });
+const deg = (x) => `${(Math.round(x * 10) / 10).toFixed(1)}°`;
+// The line under the judging panel: the camera height and the tilt in use.
+export function calibInfoText(c) {
+  if (!c) return '';
+  const hc = c.ready && Number.isFinite(c.Hc) ? `카메라 높이 ${hcText(c.Hc)}(${HC_FROM[c.hcFrom] || '잰 값'})` : '카메라 높이: 공 하나를 떨어뜨리면 잽니다';
+  const pitch = Number.isFinite(c.pitch) ? ` · 위아래 기울기 ${deg(c.pitch)}(${PITCH_FROM[c.pitchFrom] || c.pitchFrom})` : '';
+  return `${hc}${pitch}`;
+}
+// The analysis view's line on the picture: "Hc 1.52m · 피치 0.4° (센서) · 60fps · 1.6ms".
+export function analysisLine(c, fps, ms) {
+  const hc = c && c.ready && Number.isFinite(c.Hc) ? `Hc ${hcText(c.Hc)}` : 'Hc -';
+  const pitch = c && Number.isFinite(c.pitch) ? ` · 피치 ${deg(c.pitch)} (${PITCH_FROM[c.pitchFrom] || c.pitchFrom})` : '';
+  return `${hc}${pitch} · ${Math.round(fps || 0)}fps · ${(ms || 0).toFixed(1)}ms`;
+}
+// The analysis view's details of a serve on the card: its sds, the frames
+// it used and the engine's flags.
+export function cardDebugText(ev) {
+  if (!ev || ev.type !== 'toss') return '';
+  const sd = ev.sd || {}, q = ev.quality || {};
+  const cm = (x) => (Number.isFinite(x) ? `±${Math.round(x * 100)}cm` : '-');
+  const parts = [`정점 ${cm(sd.apexZ)}`, `앞뒤 ${cm(sd.apexY)}`];
+  if (hasContact(ev)) parts.push(`타점 ${cm(sd.contactZ)}`);
+  if (Number.isFinite(sd.dt)) parts.push(`시간 ±${sd.dt.toFixed(3)}초`);
+  if (Number.isFinite(q.fps)) parts.push(`${Math.round(q.fps)}fps`);
+  if (Number.isFinite(q.n)) parts.push(`점 ${q.n}개`);
+  if (Array.isArray(q.flags) && q.flags.length) parts.push(q.flags.join(', '));
+  return parts.join(' · ');
+}

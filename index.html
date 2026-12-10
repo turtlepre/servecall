@@ -24,6 +24,7 @@
         <h1>서브콜</h1>
         <p class="tagline serve-only">혼자 하는 서브 연습. 공이 떨어진 곳을 보고 이어폰으로 인·아웃을 불러 줍니다.</p>
         <p class="tagline stroke-only" hidden>혼자 하는 스트로크 연습. 반대편 코트에 떨어진 공을 보고 이어폰으로 인·아웃과 깊이를 불러 줍니다.</p>
+        <p class="tagline toss-only">혼자 하는 토스 연습. 옆에 세운 폰이 서브마다 토스 높이와 앞뒤 위치, 정점에서 칠 때까지의 시간을 재서 이어폰으로 알려 줍니다.</p>
       </div>
     </header>
 
@@ -31,9 +32,11 @@
       <div id="modeSeg" class="segmented" role="radiogroup" aria-label="연습 종류">
         <button type="button" role="radio" data-mode="serve" aria-checked="true">서브</button>
         <button type="button" role="radio" data-mode="stroke" aria-checked="false">스트로크</button>
+        <button type="button" role="radio" data-mode="toss" aria-checked="false">토스</button>
       </div>
       <p class="mode-note serve-only">반대편 서비스 박스에 떨어진 서브를 판정합니다.</p>
       <p class="mode-note stroke-only" hidden>내 베이스라인에서 친 공이 반대편 코트에 처음 떨어진 곳을 판정합니다.</p>
+      <p class="mode-note toss-only">인·아웃 판정은 하지 않습니다. 폰 하나를 서브 자리 옆에 세로로 세워 둡니다.</p>
     </div>
 
     <div class="actions">
@@ -134,6 +137,59 @@
       </div>
     </section>
 
+    <section class="card guide toss-only" aria-labelledby="guideTossTitle">
+      <h2 id="guideTossTitle">카메라 두는 곳 (토스)</h2>
+      <div class="guide-body toss-guide-body">
+        <div class="toss-figs">
+          <svg class="court-guide toss-guide" viewBox="-1.5 -3 8.5 5" role="img" aria-label="위에서 본 토스 카메라 자리. 폰은 베이스라인을 연장한 선 위, 서버의 가슴 쪽 4.5m에 세로로 서 있고 네트는 위쪽입니다.">
+            <rect x="-1.5" y="-3" width="8.5" height="3" class="g-court"/>
+            <rect x="-1.5" y="0" width="8.5" height="2" class="g-runoff"/>
+            <line x1="-1.5" y1="0" x2="1.5" y2="0" class="g-lines"/>
+            <line x1="1.5" y1="0" x2="6.5" y2="0" class="g-lines dashed"/>
+            <!-- (the portrait picture's short side, 2 x 20.4 degrees, turned 5
+                 degrees into the court: at the server it spans 2.14 m on the
+                 court side and 1.24 m behind) -->
+            <path d="M4.5 0 L0 -2.14 M4.5 0 L0 1.24" class="g-view-edge"/>
+            <circle cx="0" cy="0.15" r="0.35" class="g-server"/>
+            <g class="g-cam"><rect x="4.35" y="-0.25" width="0.3" height="0.5"/></g>
+            <text x="2.4" y="0.75" class="g-lbl">4.5m</text>
+            <text x="0" y="-2.4" class="g-lbl">네트 쪽 ↑</text>
+            <text x="0" y="1.2" class="g-lbl">나</text>
+          </svg>
+          <!-- (the picture from the recommended spot: portrait, 4.5 m, lens
+               1.5 m; the foot at 75 % of the height, 3.6 m at 15 %) -->
+          <svg class="toss-pic" viewBox="0 0 9 16" role="img" aria-label="폰 화면에 보이는 모습. 세로 화면 아래쪽 4분의 1 지점에 발이, 위쪽 15% 지점에 3.6m 높이가 오고, 토스는 그 사이에서 올라갔다 내려옵니다.">
+            <rect x="0" y="0" width="9" height="16" rx="0.4" class="tp-frame"/>
+            <path d="M5.3 8.2 L4.1 16" class="tp-base"/>
+            <line x1="0" y1="12" x2="9" y2="12" class="tp-aim"/>
+            <line x1="0" y1="2.4" x2="9" y2="2.4" class="tp-aim"/>
+            <text x="0.4" y="11.6" class="tp-lbl">발</text>
+            <text x="0.4" y="2.0" class="tp-lbl">3.6m</text>
+            <g class="tp-body">
+              <circle cx="4" cy="7.55" r="0.42"/>
+              <path d="M4 8 V10.2 M4 10.2 L3.55 12 M4 10.2 L4.45 12 M4 8.4 L4.3 6.9 M4 8.4 L3.35 9.4"/>
+            </g>
+            <path d="M4.3 6.9 Q4.6 0.5 4.85 5.1" class="tp-arc"/>
+            <circle cx="4.62" cy="3.2" r="0.24" class="tp-ball"/>
+            <text x="8.6" y="15.2" class="tp-lbl end">코트 쪽 →</text>
+          </svg>
+        </div>
+        <div class="guide-text">
+          <ol class="tips">
+            <li>폰은 <b>세로</b>로 세웁니다. 가로로 두면 4~5m에서는 발과 토스 꼭대기가 한 화면에 들어오지 않습니다(가로는 5.5m 넘게 떨어져야 하고 그만큼 덜 정확합니다).</li>
+            <li>서브할 때 앞발이 놓이는 곳에서 <b>베이스라인을 그대로 연장한 선</b> 위로 <b>4.5~5m</b>(권장 4.5m) 떨어진 곳, 내 <b>가슴 쪽</b>에 둡니다. 오른손잡이는 네트를 보고 오른쪽, 왼손잡이는 왼쪽입니다. 등 쪽에 두면 몸과 라켓 팔이 공을 가립니다.</li>
+            <li>렌즈는 <b>어깨 높이(1.4~1.6m)</b>, 폰은 <b>수평</b>으로 둡니다. 준비 화면의 수평 표시가 초록색이면 됩니다. 삼각대가 낮으면 수평 그대로 더 멀리(렌즈 1.0~1.3m면 5m쯤, 그보다 낮으면 5.5m쯤) 둡니다.</li>
+            <li>코트 쪽으로 조금(약 5°) 돌려, 화면에서 내가 가운데보다 조금 네트 반대쪽에 보이게 합니다. 줌은 1배로 둡니다.</li>
+            <li>준비는 30초면 됩니다. 앞발이 놓일 베이스라인 위를 한 번 누르고, 공 하나를 서브처럼 토스한 뒤 치지 말고 떨어뜨립니다(렌즈 높이를 재서 넣었다면 건너뛰어도 됩니다).</li>
+            <li>듀스·애드를 바꿀 때 새 자리가 폰에서 2.5m 넘게 더 멀어지지 않으면 폰을 그대로 두세요. 그보다 멀거나 폰에 더 가까우면 폰을 베이스라인을 따라 옮겨 새 자리에서 4.5~5m에 두고 [다시 맞추기]를 누르세요.</li>
+            <li>노란색·연두색 옷과 해를 마주 보는 자리는 피하세요. 프레임은 <b>60fps</b>(기본값)로 두세요. 30fps에서는 오차가 1.5~2배 커집니다.</li>
+            <li>공을 재지 못하면 <b>"못 쟀어요"</b>라고 하고, 이유는 화면에 나옵니다.</li>
+          </ol>
+          <p class="fine">준비 화면의 두 점선(발, 3.6m)은 렌즈가 1.4~1.6m 높이에서 4.5m 떨어져 있을 때 발과 3.6m 높이가 오는 자리입니다. 렌즈 높이를 넣으면 그 높이에 맞춰 그립니다.</p>
+        </div>
+      </div>
+    </section>
+
     <details class="card settings">
       <summary>설정</summary>
       <div class="set-grid">
@@ -171,6 +227,7 @@
       <div id="histMode" class="segmented" role="radiogroup" aria-label="연습 종류">
         <button type="button" role="radio" data-mode="serve" aria-checked="true">서브</button>
         <button type="button" role="radio" data-mode="stroke" aria-checked="false">스트로크</button>
+        <button type="button" role="radio" data-mode="toss" aria-checked="false">토스</button>
       </div>
       <div id="histLines" class="segmented" role="radiogroup" aria-label="판정한 코트" hidden>
         <button type="button" role="radio" data-lines="doubles" aria-checked="true">복식</button>
@@ -190,7 +247,7 @@
     </section>
     <div class="hist-actions">
       <button id="histCsv" class="btn">CSV로 저장</button>
-      <p class="fine">서브와 스트로크의 모든 기록을 날짜별로 한 파일에 저장합니다. 기록은 이 폰에만 있고, 공마다의 기록과 달리 지워지지 않고 남습니다.</p>
+      <p class="fine">서브·스트로크·토스의 모든 기록을 날짜별로 한 파일에 저장합니다. 기록은 이 폰에만 있고, 공마다의 기록과 달리 지워지지 않고 남습니다.</p>
     </div>
   </div>
 </main>
@@ -249,17 +306,84 @@
   </div>
 </section>
 
+<section id="tossSetup" class="screen" hidden>
+  <div id="tossStage" class="stage">
+    <canvas id="tossOverlay" class="overlay"></canvas>
+  </div>
+  <aside class="panel toss-panel">
+    <div id="tossGuard" class="alert" role="alert" hidden></div>
+    <div id="levelRow" class="level-row" data-level="wait">
+      <svg class="level-bubble" viewBox="-40 -40 80 80" aria-hidden="true">
+        <circle r="38" class="lv-face"/>
+        <circle r="30" class="lv-ring"/>
+        <circle r="10" class="lv-ring"/>
+        <path d="M-38 0H38M0 -38V38" class="lv-cross"/>
+        <circle id="levelDot" r="6" cx="0" cy="0" class="lv-dot"/>
+      </svg>
+      <div class="level-text">
+        <p id="levelText" class="level-main">기울기 센서를 읽는 중입니다.</p>
+        <p id="levelLine" class="level-line"></p>
+      </div>
+    </div>
+    <p id="tossStep" class="toss-step" aria-live="polite">앞발이 놓일 베이스라인 위를 누르세요.</p>
+    <p id="tossHint" class="hint" hidden></p>
+    <div class="toss-field">
+      <span id="tossCourtTitle" class="field-title">네트 쪽</span>
+      <div id="tossCourtSeg" class="segmented compact" role="radiogroup" aria-labelledby="tossCourtTitle">
+        <button type="button" role="radio" data-court="right" aria-checked="true">화면 오른쪽</button>
+        <button type="button" role="radio" data-court="left" aria-checked="false">화면 왼쪽</button>
+      </div>
+      <p class="fine">오른손잡이가 가슴 쪽에 두면 오른쪽입니다.</p>
+    </div>
+    <div class="toss-field">
+      <label for="tossLens" class="field-title">폰 렌즈 높이 (선택, 땅에서 렌즈까지 cm)</label>
+      <div class="field-row">
+        <input id="tossLens" type="number" inputmode="numeric" min="50" max="250" step="1" placeholder="예: 150">
+        <button id="tossLensChip" type="button" class="chip" hidden></button>
+      </div>
+      <p class="fine">모르면 비워 두세요. 공을 하나 떨어뜨려 잽니다.</p>
+    </div>
+    <div class="toss-field">
+      <label for="tossBody" class="field-title">내 키 (선택, cm) · 카메라 높이 확인용</label>
+      <input id="tossBody" type="number" inputmode="numeric" min="120" max="220" step="1" placeholder="예: 175">
+    </div>
+    <label id="tossScrubRow" class="inline grow" hidden><span>장면</span><input id="tossScrub" type="range" min="0" step="0.01"></label>
+    <p id="tossCamInfo" class="cam-info"></p>
+    <div class="toss-bar">
+      <button id="tossHome" class="btn">홈</button>
+      <button id="tossDone" class="btn primary" disabled>완료</button>
+    </div>
+  </aside>
+</section>
+
 <section id="judge" class="screen" hidden>
   <div id="judgeStage" class="stage">
     <canvas id="judgeOverlay" class="overlay"></canvas>
   </div>
   <aside class="panel">
     <div id="alertBar" class="alert" role="alert" hidden></div>
-    <div id="verdict" class="verdict" data-state="idle" aria-live="polite">
+    <div id="tossJudgeGuard" class="alert toss-only" role="alert" hidden></div>
+    <div id="tossCard" class="toss-card toss-only" data-state="idle" aria-live="polite">
+      <div id="tossBig" class="t-big">대기 중</div>
+      <div id="tossLine" class="t-line">서브하면 바로 알려 드립니다.</div>
+      <div id="tossSmall" class="t-small" hidden></div>
+      <div id="tossDebug" class="t-debug" hidden></div>
+    </div>
+    <p id="tossNotice" class="toss-notice toss-only" role="status" hidden></p>
+    <div id="tossFlipRow" class="toss-flip toss-only" hidden>
+      <p id="tossFlipText"></p>
+      <button id="tossFlip" class="btn">네트 쪽 바꾸기</button>
+    </div>
+    <div id="tossStats" class="tiles toss-stats toss-only"></div>
+    <figure id="tossView" class="toss-view toss-only">
+      <svg id="tossViewSvg" viewBox="0 0 300 120" role="img" aria-label="옆에서 본 최근 20개 (○ 정점 · ● 타점 · 세로선 베이스라인). 아직 잰 토스가 없습니다."></svg>
+      <figcaption>옆에서 본 최근 20개 (○ 정점 · ● 타점 · 세로선 베이스라인)</figcaption>
+    </figure>
+    <div id="verdict" class="verdict not-toss" data-state="idle" aria-live="polite">
       <div id="verdictMain" class="v-main">대기 중</div>
       <div id="verdictSub" class="v-sub"></div>
     </div>
-    <div class="court-wrap">
+    <div class="court-wrap not-toss">
       <svg id="court" class="court" role="img" aria-label="최근 서브가 떨어진 위치"></svg>
       <div class="stats-col serve-only">
         <dl class="stats">
@@ -278,10 +402,10 @@
         <p id="sDetail" class="detail"></p>
       </div>
     </div>
-    <div id="depthHist" class="hist stroke-only" role="img" aria-label="깊이별 공 수" hidden></div>
+    <div id="depthHist" class="hist stroke-only not-toss" role="img" aria-label="깊이별 공 수" hidden></div>
     <p id="setNote" class="detail set-note" hidden></p>
-    <label class="sens"><span>감도</span><input id="sens" type="range" min="15" max="60" step="1"><span class="sens-ends">둔하게 · 민감하게</span></label>
-    <div class="night-row">
+    <label class="sens not-toss"><span>감도</span><input id="sens" type="range" min="15" max="60" step="1"><span class="sens-ends">둔하게 · 민감하게</span></label>
+    <div class="night-row not-toss">
       <span id="nightTitle" class="night-title">야간 판정</span>
       <div id="nightSeg" class="segmented compact" role="radiogroup" aria-labelledby="nightTitle">
         <button type="button" role="radio" data-night="auto" aria-checked="true">자동</button>
@@ -310,6 +434,7 @@
     <h2>소리 테스트</h2>
     <p class="serve-only">이 폰을 카메라 자리에 두고 서브 넣을 자리로 걸어가세요. 2초마다 숫자를 읽습니다(2분 동안). 숫자가 끊기거나 건너뛰면 블루투스 거리가 부족한 것입니다.</p>
     <p class="stroke-only" hidden>이 폰을 카메라 자리에 두고 공을 칠 자리(내 베이스라인)로 걸어가세요. 카메라가 치는 자리에서 30m 넘게 떨어질 수 있습니다. 2초마다 숫자를 읽습니다(2분 동안). 숫자가 끊기거나 건너뛰면 블루투스 거리가 부족한 것입니다. 그때는 카메라를 더 높이 올리거나, 설정 → 알림을 "효과음만"으로 하고 이어폰 연결을 끊은 뒤 폰 스피커 볼륨을 최대로 해 보세요.</p>
+    <p class="toss-only">이 폰을 서브 자리 옆 4.5~5m에 두고 서브 자리로 걸어가세요. 2초마다 숫자를 읽습니다(2분 동안). 숫자가 끊기거나 건너뛰면 블루투스 거리가 부족한 것입니다.</p>
     <div id="soundCount" class="count">0</div>
     <button id="soundStop" class="btn primary">멈추기</button>
   </div>

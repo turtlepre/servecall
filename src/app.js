@@ -5,6 +5,14 @@
 // home screen; everything that differs between the two - which corners are
 // tapped, the line names, the judgement, the words, the map - comes from the
 // active profile (pipe.mode).
+//
+// v3.3 adds a third home mode, toss (serve toss analysis with one phone
+// beside the server), with its own engine (toss.js TossPipeline), set-up
+// screen (#tossSetup), panel and records. It lives in the app layer only:
+// the serve/stroke Pipeline never sees 'toss' (HOME_MODES, pipeModeOf), and
+// every shared function takes the toss path behind an isToss() guard at its
+// top or an `eng === pipe` choice, so serve and stroke run what they ran in
+// v3.2 (the toss section below has the rest).
 
 import { Pipeline, TimeSource } from './pipeline.js';
 import { BOX_W, BOX_L, NEAR_BAND } from './court.js';
@@ -20,18 +28,32 @@ import {
   isHistory, countInto, buildHistory, daysOf, dayBefore, setSentence, historyCSV,
 } from './history.js';
 import { NIGHT_KEYS, nightNote, nightMessages, newMemo, newRun, remember, shutterText, debugLight, diagLine } from './nightwords.js';
+// (toss mode: imported statically, so that the offline copy's check covers
+// them; the engine is made on first use)
+import { TossPipeline } from './toss.js';
+import { LevelWatch, BumpWatch } from './level.js';
+import { countToss, tossMean, tossSd } from './history.js';
+import {
+  tossLine, tossCard, tossAdvice, yellowAdvice, DROP_PROMPT, BUMP, LINE_LOST, newCalibMemo, calibMessages, courtSideText, COURT_SIDE_SAY,
+  COURT_FLIPPED, BODY_CHECK, bodyCheck, slowText, lowFpsText, DIM_SHUTTER, NOW_CLOCK, setupText, resumeText, RESUME_NO_LINE, levelText,
+  TILTED_SAY, SIDEWAYS, LANDSCAPE, phoneGuard, ZOOM_TEXT, covers, COVERAGE, aimRows, cmHeightText, sdCmText, cmFrontText, msTimeText,
+  sdMsText, fallMeanText, VIEW_CAPTION, heightText, frontText, TOSS_IDLE, SIZE_CHANGED, SETUP_FLIPPED, REOPENED_SAY, LEVEL_WAIT,
+  courtArrow, lensChipText, compareText, calibInfoText, analysisLine, cardDebugText,
+} from './tosswords.js';
 
 const $ = (s) => document.querySelector(s);
 const setText = (sel, text) => { const el = $(sel); if (el) el.textContent = text; };
-const KEYS = { settings: 'servecall.settings.v1', calib: 'servecall.calib.v1', calls: 'servecall.calls.v1', history: HISTORY_KEY };
+// (toss: the toss records, a store of their own: never in the calls)
+const KEYS = { settings: 'servecall.settings.v1', calib: 'servecall.calib.v1', calls: 'servecall.calls.v1', history: HISTORY_KEY, toss: 'servecall.toss.v1' };
 // Each mode keeps its own last corners (a serve box's corners make no sense
-// as the back court's). Serve keeps the key it always had.
-const CALIB_KEYS = { serve: KEYS.calib, stroke: 'servecall.calib.stroke.v1' };
+// as the back court's). Serve keeps the key it always had. (Toss keeps its
+// set-up: the tap, the line, the camera height and the tilt.)
+const CALIB_KEYS = { serve: KEYS.calib, stroke: 'servecall.calib.stroke.v1', toss: 'servecall.calib.toss.v1' };
 // The point each practice's stats count from today ([기록 지우기]), by
 // history entry key: stroke practice keeps one per court, as the singles and
 // the doubles court judge the alleys differently. Serve and singles strokes
 // (all strokes were singles before) keep the keys they always had.
-const SINCE_KEYS = { serve: 'servecall.since.v1', 'stroke.singles': 'servecall.since.stroke.v1', 'stroke.doubles': 'servecall.since.stroke.doubles.v1' };
+const SINCE_KEYS = { serve: 'servecall.since.v1', 'stroke.singles': 'servecall.since.stroke.v1', 'stroke.doubles': 'servecall.since.stroke.doubles.v1', toss: 'servecall.since.toss.v1' };
 // Calls kept (both modes together, oldest dropped first). An hour of stroke
 // practice, a ball every 2-3 s, makes well over a thousand. The stats count
 // today's calls only, so none older than CALLS_DAYS is kept either. (What
@@ -49,9 +71,25 @@ const CALLS_DAYS = 14;
 // 'auto' | 'on' | 'off' (the engine decides in 'auto', from the shutter the
 // camera reports or from the smeared balls). record: 분석용 녹화 (the
 // recorder below), recordQuality: its 녹화 화질, 'high' (1 min) or 'long'.
-const DEFAULTS = { res: '720', fps: 60, voiceMode: 'both', keepAlive: true, rate: 1.1, snap: true, threshold: 30, mode: 'serve', cameraEnd: 'back', strokeLines: 'doubles', setSummary: true, night: 'auto', record: false, recordQuality: 'high' };
+// Toss mode (v3.3): tossCourt, the side of the picture the court is on
+// ('right': a right-hander with the phone on the chest side); tossLens, the
+// lens height last typed (cm, offered on the set-up screen); tossBody, the
+// player's height (cm, only for a coarse check of the camera height).
+const DEFAULTS = { res: '720', fps: 60, voiceMode: 'both', keepAlive: true, rate: 1.1, snap: true, threshold: 30, mode: 'serve', cameraEnd: 'back', strokeLines: 'doubles', setSummary: true, night: 'auto', record: false, recordQuality: 'high', tossCourt: 'right', tossLens: null, tossBody: null };
 const settings = { ...DEFAULTS, ...loadJSON(KEYS.settings, {}) };
-if (!MODE_KEYS.includes(settings.mode)) settings.mode = DEFAULTS.mode;
+// The home screen's modes: the engine's two and toss, which has an engine of
+// its own (MODE_KEYS stays the serve/stroke Pipeline's: getMode('toss')
+// would quietly give the serve profile).
+const HOME_MODES = [...MODE_KEYS, 'toss'];
+const isToss = () => settings.mode === 'toss';
+// The mode the serve/stroke pipeline runs: in toss mode it keeps serve (and
+// gets no frames).
+const pipeModeOf = (key) => (MODE_KEYS.includes(key) ? key : 'serve');
+if (!HOME_MODES.includes(settings.mode)) settings.mode = DEFAULTS.mode;
+if (settings.tossCourt !== 'left') settings.tossCourt = 'right';
+const cmIn = (x, lo, hi) => { const v = Math.round(Number(x)); return x !== null && x !== '' && v >= lo && v <= hi ? v : null; };
+settings.tossLens = cmIn(settings.tossLens, 50, 250);
+settings.tossBody = cmIn(settings.tossBody, 120, 220);
 if (!CAMERA_ENDS.includes(settings.cameraEnd)) settings.cameraEnd = DEFAULTS.cameraEnd;
 if (!LINES.includes(settings.strokeLines)) settings.strokeLines = DEFAULTS.strokeLines;
 if (!NIGHT_KEYS.includes(settings.night)) settings.night = DEFAULTS.night;
@@ -66,7 +104,10 @@ const modeArgs = (key) => (key === 'stroke' ? { lines: settings.strokeLines } : 
 
 const video = $('#video');
 const voice = new Voice({ mode: settings.voiceMode, rate: settings.rate, keepAlive: settings.keepAlive });
-const pipe = new Pipeline({ threshold: settings.threshold, mode: settings.mode, ...modeArgs(settings.mode), night: settings.night });
+const pipe = new Pipeline({ threshold: settings.threshold, mode: pipeModeOf(settings.mode), ...modeArgs(pipeModeOf(settings.mode)), night: settings.night });
+// The toss engine (toss.js), made the first time toss mode needs it.
+let toss = null;
+const tossEngine = () => (toss ||= new TossPipeline({ fps: settings.fps }));
 // What the engine reports about the light (pipe.light: whether the night
 // path is on and why, the shutter it goes by, flicker), or null from an
 // engine without night judging. (The test hook can stand in for it.)
@@ -78,7 +119,7 @@ const lightNow = () => (fakeLight !== undefined ? fakeLight : pipe.light || null
 const judgedLines = (M = pipe.mode) => (M.key === 'stroke' ? (M.lines === 'doubles' ? 'doubles' : 'singles') : null);
 const isDoubles = (M = pipe.mode) => judgedLines(M) === 'doubles';
 // The history entry (history.js) of the practice being judged now.
-const activeKey = () => entryKey(pipe.mode.key, judgedLines());
+const activeKey = () => (isToss() ? 'toss' : entryKey(pipe.mode.key, judgedLines()));
 const proc = document.createElement('canvas');
 const pctx = proc.getContext('2d', { willReadFrequently: true });
 
@@ -99,6 +140,8 @@ const state = {
   running: false,
   vfc: 0,
   calls: (() => { const c = loadJSON(KEYS.calls, []); return Array.isArray(c) ? c.filter((x) => x && typeof x === 'object') : []; })(), // (pruneCalls below)
+  // toss mode's records (storeToss; their own store, pruned like the calls)
+  tosses: (() => { const c = loadJSON(KEYS.toss, []); return Array.isArray(c) ? c.filter((x) => x && typeof x === 'object') : []; })(),
   last: null,
   lastCall: null, // { t (the call's bounce time), at (performance.now()) } of the last call
   debug: false,
@@ -149,11 +192,12 @@ const state = {
 const practice = (() => {
   const h = loadJSON(KEYS.history, null);
   if (isHistory(h)) return h;
-  const built = buildHistory(state.calls, state.since);
+  const built = buildHistory([...state.calls, ...state.tosses], state.since);
   saveJSON(KEYS.history, built);
   return built;
 })();
 pruneCalls();
+pruneTosses();
 
 // ---------------------------------------------------------------- screens --
 
@@ -163,6 +207,7 @@ function show(name) {
   positionToast();
   const stage = name === 'calib' ? $('#calibStage') : name === 'judge' ? $('#judgeStage') : null;
   if (stage && video.parentElement !== stage) stage.insertBefore(video, stage.firstChild);
+  if (name === 'tossSetup' && video.parentElement !== $('#tossStage')) $('#tossStage').insertBefore(video, $('#tossStage').firstChild);
   requestAnimationFrame(drawOverlay);
 }
 
@@ -206,13 +251,15 @@ function showToasts() {
 // number on this one. Elsewhere they sit at their usual place.
 function positionToast() {
   const el = $('#toast');
-  const bar = state.screen === 'calib' ? document.querySelector('#calib .calib-bar') : null;
+  const bar = state.screen === 'calib' ? document.querySelector('#calib .calib-bar') : state.screen === 'tossSetup' ? document.querySelector('#tossSetup .toss-bar') : null;
   el.style.bottom = bar ? `${Math.round(bar.getBoundingClientRect().height) + 12}px` : '';
   el.style.pointerEvents = bar ? 'none' : '';
 }
 {
   const bar = document.querySelector('#calib .calib-bar');
   if (bar && window.ResizeObserver) new ResizeObserver(positionToast).observe(bar);
+  const tossBar = document.querySelector('#tossSetup .toss-bar');
+  if (tossBar && window.ResizeObserver) new ResizeObserver(positionToast).observe(tossBar);
 }
 // A message in the way (on the corner screen it can sit over the box): a tap
 // puts it away.
@@ -322,6 +369,7 @@ function bindNight() {
 // changed (nightwords.js: information once per run, warnings at most every
 // 5 min, spoken remarks never over a call).
 function checkLight() {
+  if (isToss()) return checkTossLight();
   const light = lightNow();
   renderNightNote(light);
   const now = performance.now();
@@ -384,10 +432,11 @@ function usePipeMode(key) {
 // The mode is chosen on the home screen only: a calibration, the stats and
 // the map on the other screens all belong to one mode.
 function chooseMode(key) {
-  if (!MODE_KEYS.includes(key) || state.screen !== 'home') return;
+  if (!HOME_MODES.includes(key) || state.screen !== 'home') return;
   settings.mode = key;
   saveSettings();
-  usePipeMode(key);
+  // (toss: the serve/stroke pipeline keeps its mode and gets no frames)
+  if (!isToss()) usePipeMode(key);
   state.last = null; state.lastCall = null;
   applyModeUI();
   // (the judging screen shows this mode's stats from now on)
@@ -457,7 +506,7 @@ async function openCamera(deviceId, { keepZoom = false } = {}) {
   track.addEventListener('ended', () => {
     // while judging the watchdog deals with it; on the corner screen the
     // camera opens again (now, or when the page shows again), corners kept
-    if (state.track === track && state.screen === 'calib' && document.visibilityState === 'visible') reopenForCalib();
+    if (state.track === track && (state.screen === 'calib' || state.screen === 'tossSetup') && document.visibilityState === 'visible') reopenForCalib();
   });
   state.deviceId = state.track.getSettings?.().deviceId || deviceId || null;
   // A new stream: its shutter is read anew, and the engine forgets what it
@@ -486,6 +535,7 @@ async function openCamera(deviceId, { keepZoom = false } = {}) {
   } else state.zoom = null;
   await fillCameraList();
   setupZoom();
+  if (isToss()) await tossZoomOne();
   scheduleShutter();
 }
 
@@ -639,6 +689,7 @@ function savedCalib() {
 }
 
 function startCalibration({ keepPoints = false, keepHeld = false } = {}) {
+  if (isToss()) return startTossSetup();
   stopLoop();
   clearTimeout(sizeWatch.timer);
   sizeWatch.timer = 0;
@@ -1229,11 +1280,13 @@ function startLoop() {
   stopLoop();
   state.running = true;
   pipe.resetState();
+  toss?.resetState();
   timeSource.reset();
   // The camera's stated frame rate tells the clock how long one frame is,
   // also when this phone only manages every other frame.
   const rate = state.source === 'camera' ? Number(state.track?.getSettings?.().frameRate) : 0;
   pipe.clock.nominal = rate > 0 ? 1 / rate : 0;
+  if (toss) toss.clock.nominal = pipe.clock.nominal;
   state.slowSince = 0;
   state.fpsWindow = { t: 0, n: 0, fps: 0 };
   startWatch();
@@ -1287,7 +1340,7 @@ function frameTime(now, meta) {
     ['capture', meta && meta.captureTime > 0 ? meta.captureTime / 1000 : undefined],
     ['now', now / 1000],
   ]);
-  if (p.switched) pipe.resetState(); // times before and after are not comparable
+  if (p.switched) { pipe.resetState(); toss?.resetState(); } // times before and after are not comparable
   state.timeSource = `${CLOCK_NAMES[p.source]}${p.trusted ? '' : ' · 보정'}`;
   // No camera clock on this phone or browser: frame times follow the
   // display and calls near the lines get worse. Say so once.
@@ -1295,15 +1348,21 @@ function frameTime(now, meta) {
   else if (!state.roughSince) state.roughSince = now;
   else if (!state.roughWarned && now - state.roughSince > 5000) {
     state.roughWarned = true;
-    toast('이 브라우저는 프레임 촬영 시각을 알려 주지 않아 라인 근처 판정이 부정확할 수 있습니다. 안드로이드 크롬 최신 버전을 쓰세요.', 9000);
-    voice.notice('이 폰에서는 프레임 시각이 부정확해서 라인 근처 판정이 틀릴 수 있어요');
+    // (toss mode refuses this clock: a few ms of jitter cost 6-9 cm)
+    if (isToss()) tossClockRefused();
+    else {
+      toast('이 브라우저는 프레임 촬영 시각을 알려 주지 않아 라인 근처 판정이 부정확할 수 있습니다. 안드로이드 크롬 최신 버전을 쓰세요.', 9000);
+      voice.notice('이 폰에서는 프레임 시각이 부정확해서 라인 근처 판정이 틀릴 수 있어요');
+    }
   }
   return p;
 }
 
 function processFrame(now, meta) {
   watch.lastFrame = performance.now();
-  const c = pipe.calib;
+  // (toss mode: the toss engine gets the frames; the serve/stroke pipeline none)
+  const eng = isToss() ? toss : pipe;
+  const c = eng?.calib;
   if (!c || !video.videoWidth) return;
   const ft = frameTime(now, meta);
   if (ft.skip) return; // no usable timestamp for this frame
@@ -1316,7 +1375,9 @@ function processFrame(now, meta) {
   const t0 = performance.now();
   pctx.drawImage(video, roi.x, roi.y, roi.w, roi.h, 0, 0, roi.outW, roi.outH);
   const img = pctx.getImageData(0, 0, roi.outW, roi.outH);
-  const res = pipe.process(ft.t, img.data, roi.outW, roi.outH, { trusted: ft.trusted });
+  const res = eng === pipe
+    ? pipe.process(ft.t, img.data, roi.outW, roi.outH, { trusted: ft.trusted })
+    : toss.process(ft.t, img.data, roi.outW, roi.outH, { trusted: ft.trusted, clock: ft.source || 'file' });
   const ms = performance.now() - t0;
   state.procMs = state.procMs ? state.procMs * 0.92 + ms * 0.08 : ms;
   state.frames++;
@@ -1331,9 +1392,11 @@ function processFrame(now, meta) {
     checkLight();
   }
   for (const ev of res.events) {
-    if (ev.type === 'unsure') onUnsure(ev);
+    if (eng === toss) onTossEvent(ev);
+    else if (ev.type === 'unsure') onUnsure(ev);
     else onCall(ev);
   }
+  if (eng === toss) tossFrameDone(res, ms);
   if (state.debug || res.events.length) requestAnimationFrame(drawOverlay);
 }
 
@@ -1352,6 +1415,7 @@ const MIN_PIXELS = { serve: 220000, stroke: 300000 };
 // the engine may ask for a higher floor: a streak is thinner and fainter
 // than a ball, pipe.light.minPixels.)
 function adaptSpeed() {
+  if (isToss()) return tossSpeed();
   const period = 1000 / Math.max(15, Math.min(60, state.track?.getSettings?.().frameRate || 30));
   const slow = state.procMs > period * 0.85;
   const now = performance.now();
@@ -1381,6 +1445,7 @@ function saveCalls() {
   clearTimeout(callsTimer);
   callsTimer = 0;
   saveJSON(KEYS.calls, state.calls);
+  if (tossDirty) { tossDirty = false; saveJSON(KEYS.toss, state.tosses); }
   saveJSON(KEYS.history, practice);
 }
 function flushCalls() {
@@ -1469,6 +1534,7 @@ function onUnsure(ev) {
 }
 
 function renderVerdict(rec) {
+  if (isToss()) return renderTossCard();
   const el = $('#verdict');
   if (!rec) {
     el.dataset.state = 'idle';
@@ -1495,6 +1561,7 @@ function renderVerdict(rec) {
 }
 
 function renderStats() {
+  if (isToss()) return renderTossStats();
   if (pipe.mode.key === 'stroke') { renderStrokeStats(); return; }
   const all = sessionCalls('serve');
   const calls = all.filter((c) => !c.unsure);
@@ -1557,6 +1624,7 @@ function boxIsAdSide() {
 }
 
 function renderCourt() {
+  if (isToss()) return; // (no court map in toss mode: the side view instead)
   if (pipe.mode.key === 'stroke') { renderStrokeCourt(); return; }
   const svg = $('#court');
   svg.classList.remove('stroke');
@@ -1821,6 +1889,7 @@ function drawOverlay() {
   overlayInfo.alleys = 0;
   if (state.screen === 'calib') drawCalib();
   else if (state.screen === 'judge') drawJudge();
+  else if (state.screen === 'tossSetup') drawTossSetup();
 }
 
 function drawCalib() {
@@ -1996,6 +2065,7 @@ function placeLoupe(loupe, pt) {
 }
 
 function drawJudge() {
+  if (isToss()) return drawTossOverlay();
   const stage = $('#judgeStage');
   const g = sizeCanvas($('#judgeOverlay'), stage);
   const c = pipe.calib;
@@ -2153,7 +2223,7 @@ document.addEventListener('visibilitychange', () => {
   if (state.screen === 'judge' || !$('#soundtest').hidden) keepAwake();
   // (the corner screen: a camera stopped meanwhile opens again, corners kept;
   // a size that changed meanwhile settles now)
-  if (state.screen === 'calib' && state.source === 'camera' && (!state.track || state.track.readyState === 'ended')) reopenForCalib();
+  if ((state.screen === 'calib' || state.screen === 'tossSetup') && state.source === 'camera' && (!state.track || state.track.readyState === 'ended')) reopenForCalib();
   else if (sizeWatch.timer || sizeWatch.paused) scheduleSizeSettle();
 });
 
@@ -2183,6 +2253,7 @@ function mapPoints(pts, from, to) {
 }
 
 function onVideoSize() {
+  if (isToss()) return tossVideoSize();
   if (!video.videoWidth) return;
   const size = [video.videoWidth, video.videoHeight];
   if (state.screen === 'judge' && pipe.calib) {
@@ -2204,6 +2275,7 @@ function scheduleSizeSettle() {
 }
 
 function settleSize() {
+  if (isToss()) return settleTossSize();
   sizeWatch.timer = 0;
   if (!video.videoWidth) return;
   // (hidden: the picture is not settled until the page shows again)
@@ -2277,7 +2349,8 @@ async function reopenForCalib() {
     await openCamera(state.deviceId, { keepZoom: true });
     if (state.screen === 'home') { stopStream(); video.pause(); return; }
     onVideoSize();
-    updateCalibUI();
+    if (isToss()) updateTossSetupUI();
+    else updateCalibUI();
   } catch {
     toast('카메라를 다시 켜지 못했습니다. [뒤로]를 누르고 다시 시작해 주세요.', 8000);
   } finally {
@@ -2356,6 +2429,7 @@ function checkWatch() {
   } else {
     showAlert('');
     pipe.resetState();
+    toss?.resetState();
     timeSource.reset();
     voice.hush();
     voice.say('다시 판정합니다');
@@ -2372,6 +2446,7 @@ async function reopenCamera() {
     // the player may have left meanwhile: no camera on the home screen
     if (state.screen === 'home') { stopStream(); video.pause(); return; }
     if (state.screen !== 'judge') return;
+    if (isToss()) { reopenTossJudging(); return; }
     if (pipe.calib && video.videoWidth === pipe.calib.frameW && video.videoHeight === pipe.calib.frameH) {
       startLoop();
       showAlert('');
@@ -2509,6 +2584,7 @@ function change(now, before, upIsGood) {
 function showRunCard(run) {
   const card = $('#runCard');
   if (!card) return;
+  if (run.key === 'toss') return showTossRunCard(run, card);
   const key = run.key, mode = modeOfKey(key), stroke = mode === 'stroke';
   const now = Date.now(), today = dayKey(now);
   const r = run.e;
@@ -2613,7 +2689,7 @@ async function stopRecording() {
   recorder.info = {
     app: 'servecall', made: new Date().toISOString(),
     video: { mime, quality, bitsPerSecond, start: new Date(recorder.wall).toISOString(), seconds: Math.min(seconds, recorder.maxMs / 1000), bytes: recorder.blob.size, firstFrameTime: recorder.t0 },
-    mode: pipe.mode.key, lines: judgedLines(), settings: { ...settings },
+    mode: isToss() ? 'toss' : pipe.mode.key, lines: judgedLines(), settings: { ...settings },
     camera, shutter, fps: { stated, measured: +state.fpsWindow.fps.toFixed(1) },
     light: light ? JSON.parse(JSON.stringify(light)) : null,
     calls: recorder.calls,
@@ -2700,7 +2776,9 @@ function chartSpecs(mode, list) {
   ];
 }
 
-const fmtValue = (y, unit) => (y === null ? '-' : unit === '%' ? `${Math.round(y)}%` : unit === 'm' ? `${(Math.round(y * 10) / 10).toFixed(1)}m` : `${Math.round(y)}${unit}`);
+// (toss: 'm2' heights and 's2' times with two decimals)
+const fmtValue = (y, unit) => (y === null ? '-' : unit === '%' ? `${Math.round(y)}%` : unit === 'm' ? `${(Math.round(y * 10) / 10).toFixed(1)}m`
+  : unit === 'm2' ? `${y.toFixed(2)}m` : unit === 's2' ? `${y.toFixed(2)}초` : `${Math.round(y)}${unit}`);
 
 function renderHistory() {
   if (state.screen !== 'history') return;
@@ -2715,6 +2793,7 @@ function renderHistory() {
   v.list = list;
   if (v.sel !== null && !(v.sel < list.length)) v.sel = null;
   $('#histCsv').disabled = !Object.keys(practice.days).length;
+  if (v.mode === 'toss') return renderTossHistory(list);
   const empty = $('#histEmpty');
   empty.hidden = list.length > 0;
   empty.textContent = `${v.range === 'all' ? '아직' : '최근 4주 동안'} ${keyName(key)} 기록이 없습니다. 판정한 공은 날마다 여기에 쌓입니다.`;
@@ -2844,13 +2923,18 @@ function drawChart(fig, spec, list) {
   // (whole numbers at the grid lines: an even top for a count, at least 10%)
   if (spec.unit === '개') top = Math.max(2, top % 2 ? top + 1 : top);
   if (spec.unit === '%') top = Math.max(10, top);
-  const ys = (y) => topPad + ph - (y / top) * ph;
+  // (a bottom other than 0: toss heights and front/back; spec.min is
+  // undefined for serve and stroke, and with lo 0 every number below is
+  // the one it always was)
+  const lo = spec.min ?? 0;
+  const ys = (y) => topPad + ph - ((y - lo) / (top - lo)) * ph;
   const f1 = (x) => x.toFixed(1);
   let out = '';
-  for (const t of [0, top / 2, top]) {
-    out += `<line class="${t ? 'grid' : 'axis'}" x1="${left}" x2="${left + pw}" y1="${f1(ys(t))}" y2="${f1(ys(t))}"/>`;
+  for (const t of [lo, (lo + top) / 2, top]) {
+    out += `<line class="${t !== lo ? 'grid' : 'axis'}" x1="${left}" x2="${left + pw}" y1="${f1(ys(t))}" y2="${f1(ys(t))}"/>`;
     out += `<text class="tick" x="${left - 6}" y="${f1(ys(t) + 4)}" text-anchor="end">${fmtValue(t, spec.unit === '개' ? '' : spec.unit)}</text>`;
   }
+  if (lo < 0 && top > 0) out += `<line class="axis" x1="${left}" x2="${left + pw}" y1="${f1(ys(0))}" y2="${f1(ys(0))}"/>`;
   // Day labels, as many as fit without running into one another (an 11 px
   // digit is about 6.3 px wide): the last day's, then (days across a new
   // year) the first day of each year, with its year, then the first day's
@@ -2998,12 +3082,1372 @@ function bindHistory() {
     histView.sel = null;
     renderHistory();
   });
-  seg('#histMode', 'mode', (x) => { if (MODE_KEYS.includes(x)) histView.mode = x; });
+  seg('#histMode', 'mode', (x) => { if (HOME_MODES.includes(x)) histView.mode = x; });
   seg('#histLines', 'lines', (x) => { if (LINES.includes(x)) histView.lines = x; });
   seg('#histRange', 'range', (x) => { if (x === '4w' || x === 'all') histView.range = x; });
   $('#histCsv')?.addEventListener('click', saveHistoryCSV);
   $('#runCard')?.addEventListener('click', () => { $('#runCard').hidden = true; });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#runCard') && !$('#runCard').hidden) $('#runCard').hidden = true; });
+}
+
+// -------------------------------------------------------------- toss mode --
+// v3.3: serve toss analysis with one phone standing upright beside the
+// server (src/toss.js TossPipeline; every text in src/tosswords.js). The
+// set-up screen (#tossSetup: the level, one tap on the baseline under the
+// front foot, the court side, an optional lens height and player height),
+// the judging panel (#tossCard, #tossStats, #tossView), the toss records
+// (a store of their own, KEYS.toss) and toss practice on the history screen.
+// Everything here runs in toss mode only: the shared functions above call
+// in behind isToss() guards or `eng === toss` choices.
+
+let tossDirty = false; // toss records not yet written (saveCalls writes them with the calls)
+const level = new LevelWatch(); // the phone's tilt (src/level.js)
+const bump = new BumpWatch(); // a tilt of more than 1 degree held 2 s while judging
+const courtSign = () => (settings.tossCourt === 'left' ? -1 : 1);
+const sameSize = (a, b) => !!a && !!b && a[0] === b[0] && a[1] === b[1];
+// The 'now' (display) clock, which toss refuses (5 ms of jitter cost 6-9 cm):
+// it has been the only clock for more than 5 s (frameTime) and still is.
+const clockRefused = () => state.source === 'camera' && state.roughWarned && state.roughSince > 0;
+const lensCm = () => cmIn($('#tossLens')?.value ?? '', 50, 250);
+
+// The set-up screen.
+const ts = {
+  size: null, // [W, H]: the picture the taps were made on
+  taps: [], // [{ x, y }] in its pixels
+  frame: null, // { rgba, w, h }: the picture when last tapped (setup() gets it on every call)
+  sensor: null, // level.mean() when that picture was taken (null: no reading yet)
+  sensorWait: false, // ... and the first reading after it takes its place
+  result: null, // what setup() last answered
+  need2: false, // it asked for a second tap: the next tap is that one
+  saved: null, // the stored set-up (CALIB_KEYS.toss) of a picture this size (resume)
+  prior: null, // the prior setup() was last given (the resume test passed)
+  resumed: false, // the taps are the stored set-up's
+  note: '', // a text in place of the step text, until the next tap
+  guard: null, // the phone guard shown (tossPhoneGuard)
+  lastArgs: null, // what setup() was last given, its frame as a size (the test hook)
+  timer: 0, // the 250 ms tick (tossTick)
+  clockBad: false, // the camera's frames carry no camera time (the 'now' clock)
+  zoomBad: false, // the zoom could not be set to 1x
+  lock: null, // the installed app's portrait lock: 'held' | 'refused' | null (not asked)
+  standalone: false, // the installed app (display-mode: standalone)
+};
+
+// Judging in toss mode.
+const jt = {
+  cands: [], // this frame's candidates (analysis view)
+  cost: [0, 0], // the cost of a frame (ms), odd and even frames apart (tossSpeed)
+  log: [], // the toss events of this page, newest last, without their debug part (test hook)
+  memo: newCalibMemo(), // what the camera-height messages have told (tosswords.js)
+  waiting: false, // a drop is wanted: Hc unknown, or the app asked for one
+  asked: false, // the app asked for a drop (remeasureHeight) and none has measured since
+  stopped: false, // the line watch stopped measuring (until [다시 맞추기])
+  notice: '', // the notice under the card: 'stop' | 'bump' | ''
+  whys: [], // the last serves' whys (null: measured), for the advice
+  flags: [], // the last measured serves' quality flags
+  advice: {}, // when each advice was last given
+  wrong: 0, // hits in a row that flew away from the court side set
+  flip: false, // the [네트 쪽 바꾸기] row is up
+  contacts: [], // contact heights (m) since [완료], for the player-height check
+  lastEv: null, // the event on the card
+  shownAt: 0, // when it came (performance.now())
+  cardNote: '', // a line on the card while waiting for the first serve
+  promptAt: 0, // when the drop prompt was last said
+  coverage: false, // the coverage check was made for this set-up
+  sensorAt: 0, // when the engine last got the level
+  once: new Set(), // the messages given once per session
+  stride: 1, slowSince: 0, fastSince: 0, // tossSpeed
+  doneAt: 0, // Date.now() at [완료]: the records a court-side flip re-signs
+  taps: null, lensCm: null, // the set-up at [완료] (stored with what the engine measures later)
+};
+// A voice line given once per session.
+function sayOnce(id, text) {
+  if (!text || jt.once.has(`say.${id}`)) return;
+  jt.once.add(`say.${id}`);
+  voice.notice(text);
+}
+
+// ------------------------------------------------------------ toss records --
+// One record per serve (spec U7): { at, mode: 'toss', kind, apex, apexY,
+// contact, contactY, dt, fall, toss, sd, fps } in whole cm and ms (null where
+// not measured), or { at, mode: 'toss', unsure: true, why }. Kept as the
+// calls are (CALLS_DAYS, MAX_CALLS) in their own store, written with them.
+
+// (Also called while the app starts, before the rest of this section is
+// set up: it touches only `state` and the two numbers.)
+function pruneTosses() {
+  const c = state.tosses, from = Date.now() - CALLS_DAYS * 86400000;
+  let k = 0;
+  while (k < c.length && !(c[k].at >= from)) k++;
+  k = Math.max(k, c.length - MAX_CALLS);
+  if (k > 0) c.splice(0, k);
+}
+// Stores a record (and counts it into the day's history).
+function storeToss(rec) {
+  state.tosses.push(rec);
+  pruneTosses();
+  countInto(practice, rec);
+  tossDirty = true;
+  if (!callsTimer) callsTimer = setTimeout(saveCalls, CALLS_SAVE_MS);
+}
+// The records counted into an open run or set entry (for a court-side flip,
+// which re-counts only those).
+const heldIn = new WeakMap();
+// A serve measured now: stored, and counted into this run and this set.
+function addToss(rec) {
+  storeToss(rec);
+  for (const x of [state.run, state.set]) {
+    if (!x || x.key !== 'toss') continue;
+    count(x.e, rec);
+    const list = heldIn.get(x.e);
+    if (list) list.push(rec);
+    else heldIn.set(x.e, [rec]);
+  }
+  if (state.set && state.set.key === 'toss') state.set.quietSince = performance.now();
+}
+const KINDS = ['hit', 'catch', 'drop', 'unknown'];
+const cmOf = (m) => (Number.isFinite(m) ? Math.round(m * 100) : null);
+const msOf = (s) => (Number.isFinite(s) ? Math.round(s * 1000) : null);
+const tossHit = (ev) => ev.kind === 'hit' && !!ev.contact && Number.isFinite(ev.contact.Z) && Number.isFinite(ev.contact.Y);
+function tossRecord(ev) {
+  const at = Date.now();
+  if (ev.type !== 'toss' || !ev.apex) return { at, mode: 'toss', unsure: true, why: String(ev.why || 'other') };
+  const hit = tossHit(ev);
+  const dt = hit ? (Number.isFinite(ev.dt) ? ev.dt : ev.contact.t - ev.apex.t) : null;
+  const fall = hit ? (Number.isFinite(ev.fall) ? ev.fall : ev.apex.Z - ev.contact.Z) : null;
+  return {
+    at, mode: 'toss', kind: KINDS.includes(ev.kind) ? ev.kind : 'unknown',
+    apex: cmOf(ev.apex.Z), apexY: cmOf(ev.apex.Y),
+    contact: hit ? cmOf(ev.contact.Z) : null, contactY: hit ? cmOf(ev.contact.Y) : null,
+    dt: msOf(dt), fall: cmOf(fall),
+    toss: ev.release?.how === 'kink' ? cmOf(ev.toss) : null,
+    sd: cmOf(ev.sd?.apexZ), fps: Number.isFinite(ev.quality?.fps) ? Math.round(ev.quality.fps) : null,
+  };
+}
+// [기록 지우기]: today's toss records since the last clearing leave the
+// history (they stay in the store, as calls do).
+function clearTosses(from, now) {
+  for (const r of state.tosses) if (r.at >= from && r.at < now) countInto(practice, r, -1);
+  jt.lastEv = null;
+}
+// Today's records since the stats were last cleared.
+function sessionTosses() {
+  const since = Math.max(state.since.toss || 0, dayStart(Date.now()));
+  return state.tosses.filter((r) => r.at >= since);
+}
+
+// --------------------------------------------------------- toss set-up --
+
+// The stored set-up, or null.
+function savedTossCalib() {
+  const s = loadJSON(CALIB_KEYS.toss, null);
+  if (!s || s.v !== 1 || !Array.isArray(s.taps) || !s.taps.length || s.taps.length > 2) return null;
+  if (!s.taps.every((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y))) return null;
+  return s;
+}
+// The stored camera height as setup()'s prior, when the resume test passes:
+// a stored height, and the phone's pitch within 0.5 degrees of the stored one.
+function resumePrior(saved, sensor) {
+  const hc = saved && saved.hc;
+  if (!hc || !Number.isFinite(hc.m) || !sensor || !Number.isFinite(saved.pitch?.deg)) return null;
+  if (Math.abs(sensor.pitch - saved.pitch.deg) > 0.5) return null;
+  return { Hc: hc.m, sdHc: Number.isFinite(hc.sd) ? hc.sd : null, pitch: saved.pitch.deg, roll: Number.isFinite(saved.roll) ? saved.roll : 0, at: hc.at || saved.at || null };
+}
+// The set-up as it stands now (after [완료] and after each toss-calib ok).
+function saveTossCalib() {
+  const c = toss?.calib;
+  if (!c || !jt.taps) return;
+  const prev = loadJSON(CALIB_KEYS.toss, null), now = Date.now();
+  const m = c.ready && Number.isFinite(c.Hc) ? Math.round(c.Hc * 1e4) / 1e4 : null;
+  const same = m !== null && prev?.hc && prev.hc.m === m && prev.hc.from === c.hcFrom;
+  saveJSON(CALIB_KEYS.toss, {
+    v: 1, vw: c.W, vh: c.H, taps: jt.taps, line: c.line, from: c.from, court: c.courtSide, lensCm: jt.lensCm,
+    hc: m === null ? null : { m, sd: Number.isFinite(c.sdHc) ? Math.round(c.sdHc * 1e4) / 1e4 : null, from: c.hcFrom, at: same ? prev.hc.at : now },
+    pitch: { deg: c.pitch, from: c.pitchFrom }, roll: c.roll, sensorAt: ts.sensor?.at ?? null, at: now,
+  });
+}
+// The picture now, for setup().
+function tossFrame() {
+  const img = grabFrame();
+  return { rgba: img.data, w: img.width, h: img.height };
+}
+// setup() with the taps, their picture and reading, and the values on the
+// screen now (spec U3): a lens height when one is typed, else the stored
+// height when the resume test passes; never both.
+function callTossSetup() {
+  if (!ts.taps.length || !ts.size) return null;
+  const lens = lensCm();
+  const prior = lens === null ? resumePrior(ts.saved, ts.sensor) : null;
+  const args = {
+    W: ts.size[0], H: ts.size[1], frame: ts.frame, taps: ts.taps.map((p) => ({ x: p.x, y: p.y })), courtSide: courtSign(),
+    lensHeight: lens === null ? null : lens / 100, sensor: ts.sensor, hfov: null, prior,
+  };
+  ts.lastArgs = { ...args, frame: ts.frame ? { w: ts.frame.w, h: ts.frame.h } : null };
+  let r;
+  try { r = tossEngine().setup(args); } catch (err) {
+    console.error(err);
+    r = { ok: false, line: null, from: null, need: null, why: 'noLine' };
+  }
+  ts.result = r;
+  ts.prior = prior;
+  return r;
+}
+// A tap on the picture (video pixels). Only right after a 'tap2' is a tap
+// the second one; any other tap starts the taps again.
+function tossTap(p) {
+  if (!video.videoWidth || !Number.isFinite(p?.x) || !Number.isFinite(p?.y)) return;
+  const size = [video.videoWidth, video.videoHeight];
+  const second = ts.need2 && ts.taps.length === 1 && sameSize(size, ts.size);
+  ts.taps = second ? [ts.taps[0], { x: p.x, y: p.y }] : [{ x: p.x, y: p.y }];
+  ts.size = size;
+  ts.frame = tossFrame();
+  ts.sensor = state.source === 'camera' ? level.mean() : null;
+  ts.sensorWait = !ts.sensor && state.source === 'camera' && level.on;
+  ts.resumed = false;
+  ts.note = '';
+  const r = callTossSetup();
+  ts.need2 = !!(r && r.ok && r.need === 'tap2');
+  updateTossSetupUI();
+}
+
+// The set-up screen (in place of the corner screen: startCalibration).
+// carry: { taps, size } kept from judging when the picture changed size (the
+// taps scaled), or { taps: null } when they could not be kept.
+function startTossSetup({ carry = null } = {}) {
+  stopLoop();
+  clearTimeout(sizeWatch.timer);
+  sizeWatch.timer = 0;
+  sizeWatch.paused = false;
+  tossEngine();
+  document.body.classList.toggle('file-mode', state.source === 'file');
+  // (a new session: the messages given once may come again)
+  if (!state.run) jt.once.clear();
+  Object.assign(ts, { size: null, taps: [], frame: null, sensor: null, sensorWait: false, result: null, need2: false, saved: null, prior: null, resumed: false, note: '', guard: null });
+  // the lens height starts empty (the last value typed is offered on the chip)
+  const lens = $('#tossLens');
+  if (lens) lens.value = '';
+  const chip = $('#tossLensChip');
+  if (chip) {
+    chip.hidden = !Number.isFinite(settings.tossLens);
+    chip.textContent = Number.isFinite(settings.tossLens) ? lensChipText(settings.tossLens) : '';
+  }
+  const body = $('#tossBody');
+  if (body) body.value = Number.isFinite(settings.tossBody) ? String(settings.tossBody) : '';
+  $('#tossScrubRow').hidden = state.source !== 'file';
+  if (state.source === 'file') {
+    video.pause();
+    const s = $('#tossScrub');
+    s.max = String(video.duration || 0);
+    s.value = String(video.currentTime || 0);
+    level.stop(); // (a file has no tilt reading: the phone that recorded it is not this one)
+  } else level.start(window);
+  show('tossSetup');
+  clearInterval(ts.timer);
+  ts.timer = setInterval(tossTick, 250);
+  probeTossClock();
+  const size = [video.videoWidth, video.videoHeight];
+  const saved = savedTossCalib();
+  ts.saved = saved && saved.vw === size[0] && saved.vh === size[1] ? saved : null;
+  const taps = carry ? carry.taps : ts.saved ? ts.saved.taps : null;
+  if (taps && taps.length && video.videoWidth) {
+    ts.taps = taps.map((p) => ({ x: p.x, y: p.y }));
+    ts.size = size;
+    ts.frame = tossFrame();
+    ts.sensor = state.source === 'camera' ? level.mean() : null;
+    ts.sensorWait = !ts.sensor && state.source === 'camera' && level.on;
+    ts.resumed = !carry;
+    const r = callTossSetup();
+    if (r && r.ok && r.need === 'tap2' && !carry) {
+      // the stored tap finds no line on this picture: a new tap is wanted
+      ts.taps = [];
+      ts.result = null;
+      ts.resumed = false;
+      ts.note = RESUME_NO_LINE;
+    } else ts.need2 = !!(r && r.ok && r.need === 'tap2');
+  } else if (carry) ts.note = SETUP_FLIPPED;
+  updateTossSetupUI();
+}
+
+// Whether the camera's frames carry a camera time (the 'now' clock is
+// refused): a look at the first frames of the set-up screen.
+function probeTossClock() {
+  ts.clockBad = false;
+  if (state.source !== 'camera') return;
+  if (!('requestVideoFrameCallback' in HTMLVideoElement.prototype)) { ts.clockBad = true; return; }
+  let n = 0;
+  const look = (now, meta) => {
+    if (state.screen !== 'tossSetup') return;
+    if (meta && (meta.mediaTime > 0 || meta.captureTime > 0)) return;
+    if (++n < 3) video.requestVideoFrameCallback(look);
+    else { ts.clockBad = true; updateTossSetupUI(); }
+  };
+  video.requestVideoFrameCallback(look);
+}
+
+// The step text: the resume texts, else what setup() answered.
+function tossStepText() {
+  if (ts.note) return ts.note;
+  if (ts.resumed && ts.result?.ok && !ts.need2 && lensCm() === null) return resumeText(ts.prior ? ts.prior.Hc : null);
+  return setupText(ts.result);
+}
+function updateTossSetupUI() {
+  if (state.screen !== 'tossSetup') return;
+  setText('#tossStep', tossStepText());
+  const hints = [];
+  if (ts.guard === 'landscape') hints.push(LANDSCAPE[state.source === 'file' ? 'file' : 'camera']);
+  if (ts.zoomBad) hints.push(ZOOM_TEXT);
+  const c = toss?.calib;
+  const covered = !(ts.result?.ok && c?.ready && c.marks) || covers(c.marks.top36, c.H);
+  if (!covered) {
+    hints.push(COVERAGE.setup);
+    sayOnce('coverage', COVERAGE.say);
+  }
+  const hint = $('#tossHint');
+  hint.textContent = hints.join(' ');
+  hint.hidden = !hints.length;
+  renderPhoneGuard();
+  $('#tossDone').disabled = !(ts.result && ts.result.ok && ts.result.line);
+  for (const b of document.querySelectorAll('#tossCourtSeg [data-court]')) b.setAttribute('aria-checked', String(b.dataset.court === settings.tossCourt));
+  requestAnimationFrame(drawOverlay);
+}
+
+// The phone texts (spec U5): the installed app locked to landscape, a
+// picture lying on its side, a landscape picture.
+function tossPhoneGuard() {
+  const camera = state.source === 'camera';
+  return phoneGuard({
+    standalone: camera && ts.standalone, lock: ts.lock, sideways: camera && level.state().sideways,
+    landscape: !!video.videoWidth && video.videoWidth > video.videoHeight,
+  });
+}
+function renderPhoneGuard() {
+  const g = tossPhoneGuard();
+  const changed = g !== ts.guard;
+  ts.guard = g;
+  const s = g && g !== 'landscape' ? SIDEWAYS[g] : null;
+  // (the set-up screen: the clock refusal too; written only when changed,
+  // as this runs 4 times a second)
+  const put = (el, text) => {
+    if (!el) return;
+    if (el.textContent !== text) el.textContent = text;
+    if (el.hidden !== !text) el.hidden = !text;
+  };
+  put($('#tossGuard'), [s?.text, ts.clockBad && state.source === 'camera' ? NOW_CLOCK.text : ''].filter(Boolean).join(' '));
+  put($('#tossJudgeGuard'), s ? s.text : '');
+  if (s) sayOnce(`guard.${g}`, s.say);
+  if (g === 'landscape' && state.screen === 'tossSetup' && !jt.once.has('landscape')) {
+    jt.once.add('landscape');
+    toast(LANDSCAPE[state.source === 'file' ? 'file' : 'camera'], 8000);
+    if (state.source === 'camera') sayOnce('landscape', LANDSCAPE.say);
+  }
+  if (changed && state.screen === 'tossSetup') updateTossSetupUI();
+}
+
+// The level on the set-up screen: the bubble (10 px a degree, rings at 1
+// and 3 degrees), the colour and the line.
+function renderLevel() {
+  const row = $('#levelRow');
+  if (!row) return;
+  row.hidden = state.source !== 'camera';
+  if (row.hidden) return;
+  const s = level.state();
+  const v = s.status === 'ok' ? levelText({ pitch: s.pitch, roll: s.roll })
+    : s.status === 'none' || s.status === 'off' ? levelText(null) : { cls: 'wait', text: LEVEL_WAIT, line: '' };
+  row.dataset.level = v.cls;
+  setText('#levelText', v.text);
+  setText('#levelLine', v.line);
+  const dot = $('#levelDot');
+  if (dot) {
+    let dx = s.status === 'ok' ? s.roll * 10 : 0, dy = s.status === 'ok' ? -s.pitch * 10 : 0;
+    const d = Math.hypot(dx, dy);
+    if (d > 32) { dx *= 32 / d; dy *= 32 / d; }
+    dot.setAttribute('cx', dx.toFixed(1));
+    dot.setAttribute('cy', dy.toFixed(1));
+  }
+}
+
+// [완료] (and the test hook, with { taps, courtSide, lensCm, bodyCm } as
+// the screen would set them): setup() once more and judging starts when a
+// line results. Returns whether it started.
+function finishTossSetup(args = null) {
+  if (args && typeof args === 'object') {
+    if (args.courtSide !== undefined) { settings.tossCourt = args.courtSide === -1 || args.courtSide === 'left' ? 'left' : 'right'; saveSettings(); }
+    if (args.lensCm !== undefined && $('#tossLens')) $('#tossLens').value = args.lensCm === null ? '' : String(args.lensCm);
+    if (args.bodyCm !== undefined) {
+      if ($('#tossBody')) $('#tossBody').value = args.bodyCm === null ? '' : String(args.bodyCm);
+      settings.tossBody = cmIn(args.bodyCm, 120, 220);
+      saveSettings();
+    }
+    if (Array.isArray(args.taps) && args.taps.length && video.videoWidth) {
+      ts.taps = args.taps.slice(0, 2).map((p) => ({ x: Number(p.x), y: Number(p.y) }));
+      ts.size = [video.videoWidth, video.videoHeight];
+      ts.frame = tossFrame();
+      ts.sensor = state.source === 'camera' ? level.mean() : null;
+      ts.sensorWait = false;
+      ts.resumed = false;
+      ts.note = '';
+    }
+  }
+  if (!ts.taps.length || !video.videoWidth) return false;
+  const r = callTossSetup();
+  ts.need2 = !!(r && r.ok && r.need === 'tap2');
+  if (!r || !r.ok || !r.line) { updateTossSetupUI(); return false; }
+  const lens = lensCm();
+  if (lens !== null) { settings.tossLens = lens; saveSettings(); }
+  const c = toss.calib;
+  Object.assign(jt, {
+    memo: newCalibMemo(), waiting: !(c && c.ready), asked: false, stopped: false, notice: '', whys: [], flags: [], wrong: 0, flip: false,
+    contacts: [], lastEv: null, cardNote: '', promptAt: 0, coverage: false, doneAt: Date.now(), taps: ts.taps.map((p) => ({ ...p })), lensCm: lens,
+  });
+  bump.reset(state.source === 'camera' ? ts.sensor : null);
+  saveTossCalib();
+  setText('#calibInfo', calibInfoText(c));
+  $('#tossFlipRow').hidden = true;
+  renderTossNotice();
+  // [완료] within 3 s of the camera opening: the shutter is read now
+  if (state.source === 'camera' && state.track && state.camFor !== state.track) readShutter();
+  beginRun();
+  checkLight();
+  startJudging();
+  if (c && !c.ready && !clockRefused()) {
+    jt.promptAt = performance.now();
+    voice.notice(DROP_PROMPT.say);
+  }
+  const lv = level.state();
+  if (state.source === 'camera' && lv.status === 'ok' && levelText(lv).cls === 'red') voice.notice(TILTED_SAY);
+  return true;
+}
+
+// The start tap in toss mode (a user gesture): the motion sensor, and the
+// portrait lock of the installed app, before the camera opens.
+async function tossStartTap() {
+  // (asked without waiting: Chrome answers 'prompt' with or without a
+  // gesture and sends the events anyway; the listener is always added)
+  try { const p = globalThis.DeviceMotionEvent?.requestPermission?.(); p?.catch?.(() => {}); } catch { /* ignore */ }
+  level.start(window);
+  ts.standalone = !!window.matchMedia?.('(display-mode: standalone)')?.matches;
+  ts.lock = null;
+  if (ts.standalone && screen.orientation?.lock) {
+    let p;
+    try { p = screen.orientation.lock('portrait'); } catch (err) { p = Promise.reject(err); }
+    const kept = Promise.resolve(p).then(() => { ts.lock = 'held'; }, () => { ts.lock = 'refused'; });
+    await Promise.race([kept, new Promise((r) => setTimeout(r, 1500))]);
+  }
+}
+// Leaving toss mode's screens (home): the sensor, the tick and the lock go.
+function leaveToss() {
+  level.stop();
+  clearInterval(ts.timer);
+  ts.timer = 0;
+  if (ts.standalone) { try { screen.orientation?.unlock?.(); } catch { /* not locked */ } }
+  ts.lock = null;
+}
+
+// The 250 ms tick of the set-up and judging screens: the level, the phone
+// texts, the level for the engine (about once a second), the bump check,
+// and the card fading.
+function tossTick() {
+  if (!isToss() || (state.screen !== 'tossSetup' && state.screen !== 'judge')) return;
+  const now = performance.now();
+  if (state.screen === 'tossSetup') {
+    renderLevel();
+    if (ts.sensorWait) {
+      const m = level.mean();
+      if (m) {
+        // the first reading after the tap's picture: setup() again with it
+        ts.sensor = m;
+        ts.sensorWait = false;
+        if (ts.taps.length) callTossSetup();
+        updateTossSetupUI();
+      }
+    }
+    const info = $('#tossCamInfo'), text = state.source === 'file' ? '영상 파일' : cameraInfo();
+    if (info && info.textContent !== text) info.textContent = text;
+  }
+  renderPhoneGuard();
+  if (state.screen === 'judge' && state.running && state.source === 'camera') {
+    const m = level.mean();
+    if (now - jt.sensorAt >= 1000) {
+      jt.sensorAt = now;
+      toss?.setSensor(m);
+    }
+    // (while the line watch has stopped measuring, a bump is not news)
+    if (!jt.stopped && bump.step(m, now)) onBump();
+  }
+  if (state.screen === 'judge') {
+    $('#tossCard')?.classList.toggle('stale', !!jt.lastEv && now - jt.shownAt > 8000);
+    renderTossDebug();
+  }
+}
+
+// The phone moved (more than 1 degree, held 2 s): one drop measures the
+// camera height again.
+function onBump() {
+  toss?.remeasureHeight();
+  jt.asked = true;
+  jt.waiting = true;
+  jt.notice = 'bump';
+  renderTossNotice();
+  toast(BUMP.text, 10000);
+  voice.notice(BUMP.say);
+}
+
+// --------------------------------------------------------- toss events --
+
+function onTossEvent(ev) {
+  if (!ev || typeof ev !== 'object') return;
+  const { debug: _debug, ...rest } = ev; // (the points of the track: kept on the card's event only)
+  jt.log.push(rest);
+  if (jt.log.length > 200) jt.log.shift();
+  if (ev.type === 'toss-calib') onTossCalib(ev);
+  else if (ev.type === 'toss') onToss(ev);
+  else if (ev.type === 'toss-unmeasured') onTossUnmeasured(ev);
+  requestAnimationFrame(drawOverlay);
+}
+
+// A measured serve.
+function onToss(ev) {
+  const rec = tossRecord(ev);
+  addToss(rec);
+  recordCall(ev, rec);
+  showTossEvent(ev);
+  jt.whys.push(null);
+  jt.flags.push(Array.isArray(ev.quality?.flags) ? ev.quality.flags.slice() : []);
+  if (jt.whys.length > 5) jt.whys.shift();
+  if (jt.flags.length > 5) jt.flags.shift();
+  voice.announceToss(tossLine(ev), true);
+  renderTossStats();
+  checkCourtSide(ev);
+  if (tossHit(ev)) {
+    jt.contacts.push(ev.contact.Z);
+    checkBody();
+  }
+  checkTossFps(ev);
+  const y = yellowAdvice(jt.flags, jt.advice, performance.now());
+  if (y) {
+    toast(y.text, 8000);
+    voice.notice(y.say);
+  }
+}
+
+// A serve not measured. Before the camera height is known (why 'height')
+// it is not stored: the card asks for the drop again, and so does the
+// voice, at most every 20 s.
+function onTossUnmeasured(ev) {
+  if (ev.why === 'height') {
+    recordCall(ev, { mode: 'toss', unsure: true, why: 'height' });
+    showTossEvent(ev);
+    const now = performance.now();
+    if (!clockRefused() && !jt.stopped && now - jt.promptAt >= 20000) {
+      jt.promptAt = now;
+      voice.notice(DROP_PROMPT.say);
+    }
+    return;
+  }
+  const rec = tossRecord(ev);
+  addToss(rec);
+  recordCall(ev, rec);
+  showTossEvent(ev);
+  jt.whys.push(rec.why);
+  if (jt.whys.length > 5) jt.whys.shift();
+  voice.announceToss('못 쟀어요', false);
+  renderTossStats();
+  const a = tossAdvice(jt.whys, jt.advice, performance.now());
+  if (a) {
+    toast(a.text, 8000);
+    voice.notice(a.say);
+  }
+}
+
+// The camera height and the line watch (toss-calib): the texts of
+// tosswords.js calibMessages, in their order.
+function onTossCalib(ev) {
+  recordCall(ev, { mode: 'toss', calib: true, ok: !!ev.ok, from: ev.from, Hc: Number.isFinite(ev.Hc) ? +ev.Hc.toFixed(3) : null, n: ev.n ?? null, why: ev.why || null });
+  const msgs = calibMessages(ev, jt.memo, { waiting: jt.waiting, asked: jt.asked, file: state.source === 'file' });
+  if (ev.ok && (ev.from === 'drop' || ev.from === 'dribble')) {
+    // what the app waited for: the card and the notice stop asking
+    jt.waiting = false;
+    jt.asked = false;
+    jt.cardNote = '';
+    if (jt.notice === 'bump') jt.notice = '';
+    if (jt.lastEv?.why === 'height') jt.lastEv = null;
+  }
+  for (const m of msgs) {
+    if (m.how === 'card') { jt.cardNote = m.text; continue; }
+    if (m.how === 'stop') {
+      // the line watch stopped measuring: its notice replaces a bump notice
+      jt.stopped = true;
+      jt.notice = 'stop';
+      if (jt.lastEv?.why === 'height') jt.lastEv = null;
+      if (m.say) voice.notice(m.say);
+      continue;
+    }
+    toast(m.text, 9000);
+    if (m.say) voice.notice(m.say);
+  }
+  const c = toss?.calib;
+  if (ev.ok) {
+    saveTossCalib();
+    setText('#calibInfo', calibInfoText(c));
+    // the coverage check, once the camera height is known
+    if (!jt.coverage && c?.ready && c.marks) {
+      jt.coverage = true;
+      if (!covers(c.marks.top36, c.H)) {
+        toast(COVERAGE.judge, 10000);
+        sayOnce('coverage', COVERAGE.say);
+      }
+    }
+  }
+  renderTossNotice();
+  renderTossCard();
+}
+
+// A serve on the card (and its marks on the picture for 5 s).
+function showTossEvent(ev) {
+  jt.lastEv = ev;
+  jt.shownAt = performance.now();
+  renderTossCard();
+  const el = $('#tossCard');
+  if (el) {
+    el.classList.remove('pop');
+    void el.offsetWidth;
+    el.classList.add('pop');
+  }
+}
+
+// 3 hits in a row flying toward the other side of the picture than the
+// court side set: the court side is probably the wrong way round.
+function checkCourtSide(ev) {
+  if (ev.kind !== 'hit' || !(ev.exitDir === 1 || ev.exitDir === -1)) return;
+  if (ev.exitDir === courtSign()) {
+    jt.wrong = 0;
+    if (jt.flip) { jt.flip = false; $('#tossFlipRow').hidden = true; }
+    return;
+  }
+  jt.wrong++;
+  if (jt.wrong < 3 || jt.flip) return;
+  jt.flip = true;
+  setText('#tossFlipText', courtSideText(courtSign()));
+  $('#tossFlipRow').hidden = false;
+  voice.notice(COURT_SIDE_SAY);
+}
+const mirrorY = (p) => (p && Number.isFinite(p.Y) ? { ...p, Y: -p.Y } : p);
+// [네트 쪽 바꾸기]: the engine's court side, and the front/back of every
+// record since [완료] (a second flip turns them back): in the store, in the
+// history (each record on its own day; one taken out by [기록 지우기] is
+// changed in the store only), and in the open run and set (only the records
+// they hold).
+function flipCourtSide() {
+  settings.tossCourt = settings.tossCourt === 'left' ? 'right' : 'left';
+  saveSettings();
+  toss?.setCourtSide(courtSign());
+  const s = state.since.toss || 0;
+  const cleared = (r) => r.at < s && dayKey(r.at) === dayKey(s);
+  const entries = [state.run, state.set].filter((x) => x && x.key === 'toss').map((x) => x.e);
+  for (const rec of state.tosses) {
+    if (!(rec.at >= jt.doneAt) || rec.unsure) continue;
+    const kept = !cleared(rec);
+    const holders = entries.filter((e) => heldIn.get(e)?.includes(rec));
+    if (kept) countInto(practice, rec, -1);
+    for (const e of holders) count(e, rec, -1);
+    for (const k of ['apexY', 'contactY']) if (Number.isFinite(rec[k])) rec[k] = -rec[k] || 0;
+    if (kept) countInto(practice, rec, 1);
+    for (const e of holders) count(e, rec, 1);
+  }
+  tossDirty = true;
+  saveCalls();
+  if (jt.lastEv?.type === 'toss') jt.lastEv = { ...jt.lastEv, apex: mirrorY(jt.lastEv.apex), contact: mirrorY(jt.lastEv.contact), release: mirrorY(jt.lastEv.release) };
+  jt.wrong = 0;
+  jt.flip = false;
+  $('#tossFlipRow').hidden = true;
+  renderTossStats();
+  renderTossCard();
+  toast(COURT_FLIPPED, 6000);
+}
+
+// The player's height (Decision 4): after 5 measured hits, the median
+// contact height within 1.10-1.75 times it, or one drop is asked for (once).
+function checkBody() {
+  if (jt.once.has('body') || bodyCheck(jt.contacts, settings.tossBody) !== 'off') return;
+  jt.once.add('body');
+  toss?.remeasureHeight();
+  jt.asked = true;
+  jt.waiting = true;
+  toast(BODY_CHECK.text, 10000);
+  voice.notice(BODY_CHECK.say);
+}
+// The frame rate the engine measured at (once a session each).
+function checkTossFps(ev) {
+  const q = ev.quality || {};
+  if (!Number.isFinite(q.fps)) return;
+  if (Array.isArray(q.flags) && q.flags.includes('slow')) {
+    if (!jt.once.has('slow')) { jt.once.add('slow'); toast(slowText(q.fps), 8000); }
+  } else if (q.fps < 45 && !jt.once.has('lowFps')) {
+    jt.once.add('lowFps');
+    toast(lowFpsText(q.fps), 8000);
+  }
+}
+// An exposure slower than 1/30 s smears the ball (once a session).
+function checkTossLight() {
+  const s = state.cam?.shutter;
+  if (!(s > 1 / 30 + 1e-6) || jt.once.has('dim')) return;
+  jt.once.add('dim');
+  toast(DIM_SHUTTER, 10000);
+}
+// No camera clock (frameTime, once): toss cannot measure on the display's.
+function tossClockRefused() {
+  toast(NOW_CLOCK.text, 10000);
+  voice.alert(NOW_CLOCK.say);
+  renderTossCard();
+}
+// A slow phone (spec U1): every other frame when a frame costs more than
+// 70 % of the frame period for 2 s, back when it stays under 40 % for 5 s.
+// (The cost is kept for odd and even frames apart: with every other frame
+// skipped, the frames processed are the dearer of the two.)
+function tossFrameDone(res, ms) {
+  jt.cands = res.cands || [];
+  const k = state.frames % 2;
+  jt.cost[k] = jt.cost[k] ? jt.cost[k] * 0.85 + ms * 0.15 : ms;
+}
+function tossSpeed() {
+  if (!toss) return;
+  const period = 1000 / Math.max(15, Math.min(60, state.track?.getSettings?.().frameRate || 30));
+  const cost = Math.max(jt.cost[0], jt.cost[1]), now = performance.now();
+  if (jt.stride === 1) {
+    jt.fastSince = 0;
+    if (cost <= 0.7 * period) { jt.slowSince = 0; return; }
+    if (!jt.slowSince) { jt.slowSince = now; return; }
+    if (now - jt.slowSince < 2000) return;
+    jt.stride = 2;
+    jt.slowSince = 0;
+    toss.setStride(2);
+  } else {
+    jt.slowSince = 0;
+    if (cost >= 0.4 * period) { jt.fastSince = 0; return; }
+    if (!jt.fastSince) { jt.fastSince = now; return; }
+    if (now - jt.fastSince < 5000) return;
+    jt.stride = 1;
+    jt.fastSince = 0;
+    toss.setStride(1);
+  }
+}
+
+// ---------------------------------------------------------- toss panel --
+
+function renderTossNotice() {
+  const el = $('#tossNotice');
+  if (!el) return;
+  const text = jt.notice === 'stop' ? LINE_LOST.text : jt.notice === 'bump' ? BUMP.text : '';
+  el.textContent = text;
+  el.hidden = !text;
+}
+// The card: the last serve, or what judging waits for.
+function renderTossCard() {
+  const el = $('#tossCard');
+  if (!el) return;
+  const c = toss?.calib;
+  let v;
+  if (clockRefused()) v = { big: '—', line: NOW_CLOCK.text, small: '', state: 'unsure' };
+  else if (jt.lastEv) {
+    const k = tossCard(jt.lastEv);
+    v = { ...k, state: jt.lastEv.why === 'height' ? 'ready' : jt.lastEv.type === 'toss' ? 'ok' : 'unsure' };
+  } else if (c && !c.ready && !jt.stopped) v = { big: '준비', line: DROP_PROMPT.text, small: '', state: 'ready' };
+  else v = { big: TOSS_IDLE.big, line: TOSS_IDLE.line, small: jt.cardNote, state: 'idle' };
+  el.dataset.state = v.state;
+  setText('#tossBig', v.big);
+  setText('#tossLine', v.line);
+  setText('#tossSmall', v.small);
+  $('#tossSmall').hidden = !v.small;
+  el.classList.toggle('stale', !!jt.lastEv && performance.now() - jt.shownAt > 8000);
+  renderTossDebug();
+}
+// The analysis view's line on the card: the serve's sds, frames and flags,
+// and the camera height and tilt in use.
+function renderTossDebug() {
+  const el = $('#tossDebug');
+  if (!el) return;
+  const c = toss?.calib;
+  const parts = state.debug ? [jt.lastEv ? cardDebugText(jt.lastEv) : '', c ? calibInfoText(c) : ''].filter(Boolean) : [];
+  const text = parts.join(' · ');
+  if (el.textContent !== text) el.textContent = text;
+  el.hidden = !text;
+}
+
+// Today's stats (since the last clearing), from the records through the
+// history's own counting.
+function renderTossStats() {
+  const el = $('#tossStats');
+  if (!el) return;
+  const recs = sessionTosses();
+  const e = emptyEntry('toss');
+  for (const r of recs) countToss(e, r);
+  const m = (k) => tossMean(e, k), sd = (k) => tossSd(e, k);
+  fillTiles(el, [
+    { label: '토스', value: `${e.n}개`, sub: e.unsure ? `못 잼 ${e.unsure}` : '' },
+    { label: '정점 높이', value: cmHeightText(m('apex')), sub: e.n ? sdCmText(sd('apex')) : '' },
+    { label: '정점 앞뒤', value: cmFrontText(m('apexY')), sub: e.n ? sdCmText(sd('apexY')) : '' },
+    { label: '타점 높이', value: cmHeightText(m('contact')), sub: e.contactN ? sdCmText(sd('contact')) : '' },
+    { label: '타점 앞뒤', value: cmFrontText(m('contactY')), sub: e.contactN ? sdCmText(sd('contactY')) : '' },
+    { label: '정점→타점', value: msTimeText(m('dt')), sub: e.contactN ? [sdMsText(sd('dt')), fallMeanText(m('fall'))].filter(Boolean).join(' · ') : '' },
+  ]);
+  for (const t of el.children) t.classList.add('wrap');
+  renderTossView(recs, e);
+}
+
+// The side view (#tossView): the last 20 serves seen from the side, front
+// and back across (the court always to the right: the records' front/back
+// is + into the court whichever side the court is in the picture), height
+// up; apex ○, contact ●, the newest stronger, the means with ±sd.
+function renderTossView(recs, e) {
+  const svg = $('#tossViewSvg');
+  if (!svg) return;
+  const last = recs.filter((r) => !r.unsure && Number.isFinite(r.apex) && Number.isFinite(r.apexY)).slice(-20);
+  let x0 = -60, x1 = 120, y0 = 150, y1 = 380; // cm
+  for (const r of last) {
+    for (const [x, y] of [[r.apexY, r.apex], [r.contactY, r.contact]]) {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      x0 = Math.min(x0, Math.floor((x - 10) / 10) * 10);
+      x1 = Math.max(x1, Math.ceil((x + 10) / 10) * 10);
+      y0 = Math.min(y0, Math.floor((y - 10) / 10) * 10);
+      y1 = Math.max(y1, Math.ceil((y + 10) / 10) * 10);
+    }
+  }
+  const W = 300, H = 120, L = 26, R = 8, T = 6, B = 14;
+  const X = (cm) => L + ((cm - x0) / (x1 - x0)) * (W - L - R);
+  const Y = (cm) => T + (1 - (cm - y0) / (y1 - y0)) * (H - T - B);
+  const f1 = (v) => v.toFixed(1);
+  let out = '';
+  for (const h of [200, 300]) {
+    if (h <= y0 || h >= y1) continue;
+    out += `<line class="tv-grid" x1="${L}" x2="${W - R}" y1="${f1(Y(h))}" y2="${f1(Y(h))}"/>`;
+    out += `<text class="tv-lbl" x="${L - 4}" y="${f1(Y(h) + 3.5)}" text-anchor="end">${h / 100}m</text>`;
+  }
+  out += `<line class="tv-base" x1="${f1(X(0))}" x2="${f1(X(0))}" y1="${T}" y2="${H - B}"/>`;
+  out += `<text class="tv-lbl" x="${W - R}" y="${H - 3}" text-anchor="end">네트 쪽 →</text>`;
+  last.forEach((r, i) => {
+    const newest = i === last.length - 1;
+    const a = [X(r.apexY), Y(r.apex)];
+    const cls = newest ? ' new' : '';
+    if (Number.isFinite(r.contact) && Number.isFinite(r.contactY)) {
+      const c = [X(r.contactY), Y(r.contact)];
+      out += `<line class="tv-seg${cls}" x1="${f1(a[0])}" y1="${f1(a[1])}" x2="${f1(c[0])}" y2="${f1(c[1])}"/>`;
+      out += `<circle class="tv-contact${cls}" cx="${f1(c[0])}" cy="${f1(c[1])}" r="${newest ? 3.6 : 2.6}"/>`;
+    }
+    out += `<circle class="tv-apex${cls}" cx="${f1(a[0])}" cy="${f1(a[1])}" r="${newest ? 4.2 : 3.2}"/>`;
+  });
+  // the means, with their sds as whiskers
+  const cross = (kx, ky, cls) => {
+    const mx = tossMean(e, kx), my = tossMean(e, ky);
+    if (mx === null || my === null) return;
+    const sx = tossSd(e, kx) || 0, sy = tossSd(e, ky) || 0;
+    out += `<path class="tv-mean ${cls}" d="M${f1(X(mx - sx))} ${f1(Y(my))}H${f1(X(mx + sx))}M${f1(X(mx))} ${f1(Y(my - sy))}V${f1(Y(my + sy))}"/>`;
+  };
+  cross('apexY', 'apex', 'apex');
+  cross('contactY', 'contact', 'contact');
+  svg.innerHTML = out;
+  const r = last[last.length - 1];
+  svg.setAttribute('aria-label', r
+    ? `${VIEW_CAPTION}. 가장 최근: 정점 ${heightText(r.apex / 100)}, ${frontText((Number.isFinite(r.contactY) ? r.contactY : r.apexY) / 100)}`
+    : `${VIEW_CAPTION}. 아직 잰 토스가 없습니다.`);
+}
+
+// ------------------------------------------------------- toss overlays --
+
+const ptOf = (p) => (Array.isArray(p) ? { x: p[0], y: p[1] } : p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null);
+// The line through p and q lengthened by a share of its length at each end,
+// kept inside the picture.
+function lineAcross(p, q, W, H, more = 0.4) {
+  const dx = q.x - p.x, dy = q.y - p.y;
+  let a = -more, b = 1 + more;
+  const clip = (d, v0, lo, hi) => {
+    if (Math.abs(d) < 1e-9) return;
+    const t0 = (lo - v0) / d, t1 = (hi - v0) / d;
+    a = Math.max(a, Math.min(t0, t1));
+    b = Math.min(b, Math.max(t0, t1));
+  };
+  clip(dx, p.x, 0, W);
+  clip(dy, p.y, 0, H);
+  if (!(b > a)) return [p, q];
+  return [{ x: p.x + a * dx, y: p.y + a * dy }, { x: p.x + b * dx, y: p.y + b * dy }];
+}
+// The marks the engine gives once it knows the camera height: the ground
+// at the serving spot, the 1/2/3 m ticks at the left edge, the 3.6 m line.
+function drawTossMarks(g, P, c, { top = false } = {}) {
+  const m = c && c.marks;
+  if (!m) return;
+  const ground = m.ground && m.ground.map(ptOf);
+  if (ground && ground[0] && ground[1]) {
+    g.strokeStyle = 'rgba(214,240,0,0.9)';
+    g.lineWidth = 2;
+    const [a, b] = [P(ground[0].x, ground[0].y), P(ground[1].x, ground[1].y)];
+    g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
+  }
+  g.font = '12px system-ui, sans-serif';
+  g.fillStyle = 'rgba(255,255,255,0.9)';
+  g.strokeStyle = 'rgba(255,255,255,0.9)';
+  g.lineWidth = 2;
+  for (const t of m.ticks || []) {
+    if (!Number.isFinite(t.y)) continue;
+    const [x, y] = P(0, t.y);
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + 14, y); g.stroke();
+    g.fillText(`${t.h}m`, x + 17, y + 4);
+  }
+  if (top && Number.isFinite(m.top36)) {
+    const [xa, y] = P(0, m.top36), [xb] = P(c.W, m.top36);
+    g.setLineDash([6, 5]);
+    g.beginPath(); g.moveTo(xa, y); g.lineTo(xb, y); g.stroke();
+    g.setLineDash([]);
+    g.fillText('3.6m', xa + 17, y - 4);
+  }
+}
+
+function drawTossSetup() {
+  const stage = $('#tossStage');
+  const g = sizeCanvas($('#tossOverlay'), stage);
+  if (!video.videoWidth) return;
+  const f = fit(stage);
+  const P = (x, y) => [f.ox + x * f.s, f.oy + y * f.s];
+  const W = video.videoWidth, H = video.videoHeight;
+  g.font = '13px system-ui, sans-serif';
+  g.lineWidth = 2;
+  if (!ts.taps.length) {
+    // where the foot and the top of the toss should be (a level phone at
+    // the guide's distance; for the lens height typed, when there is one)
+    const lens = lensCm();
+    const a = aimRows(lens === null ? null : lens / 100);
+    g.strokeStyle = 'rgba(255,255,255,0.85)';
+    g.fillStyle = 'rgba(255,255,255,0.95)';
+    g.setLineDash([8, 6]);
+    for (const [row, label] of [[a.foot, '발'], [a.top, '3.6m']]) {
+      if (!(row > 0 && row < 1)) continue;
+      const [xa, y] = P(0, row * H), [xb] = P(W, row * H);
+      g.beginPath(); g.moveTo(xa, y); g.lineTo(xb, y); g.stroke();
+      g.fillText(label, xa + 8, y - 6);
+    }
+    g.setLineDash([]);
+    return;
+  }
+  const r = ts.result;
+  const c = r && r.ok ? toss?.calib : null;
+  if (r && r.ok && r.line && r.line[0] && r.line[1]) {
+    const [p, q] = lineAcross(ptOf(r.line[0]), ptOf(r.line[1]), W, H);
+    g.strokeStyle = r.from === 'snap' ? '#2fd27a' : 'rgba(214,240,0,0.95)';
+    g.lineWidth = 3;
+    const [a, b] = [P(p.x, p.y), P(q.x, q.y)];
+    g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
+  }
+  g.lineWidth = 2;
+  g.strokeStyle = '#ffffff';
+  for (const t of ts.taps) {
+    const [x, y] = P(t.x, t.y);
+    g.beginPath(); g.arc(x, y, 9, 0, Math.PI * 2); g.stroke();
+    g.beginPath(); g.moveTo(x - 14, y); g.lineTo(x + 14, y); g.moveTo(x, y - 14); g.lineTo(x, y + 14); g.stroke();
+  }
+  // which side the court is
+  const t0 = ts.taps[0], [tx, ty] = P(t0.x, t0.y);
+  const label = courtArrow(courtSign());
+  g.font = 'bold 14px system-ui, sans-serif';
+  const w = g.measureText(label).width;
+  const lx = courtSign() > 0 ? Math.min(f.w - w - 6, tx + 18) : Math.max(6, tx - 18 - w);
+  g.fillStyle = 'rgba(0,0,0,0.55)';
+  g.fillRect(lx - 4, ty - 44, w + 8, 22);
+  g.fillStyle = '#d6f000';
+  g.fillText(label, lx, ty - 28);
+  if (c && c.ready) drawTossMarks(g, P, c, { top: true });
+}
+
+// (the tracker's phases: in the hand, free flight, after the contact, a
+// drop's fall and what left the picture)
+const PHASE_COLOURS = { carry: '#ffd34f', free: '#4fd8ff', post: '#ff9f43', fall: '#ff5fd2', out: '#9aa5a0' };
+function drawTossOverlay() {
+  const stage = $('#judgeStage');
+  const g = sizeCanvas($('#judgeOverlay'), stage);
+  const c = toss?.calib;
+  if (!c || !video.videoWidth) return;
+  const f = fit(stage);
+  const P = (x, y) => [f.ox + x * f.s, f.oy + y * f.s];
+  const base = c.marks?.base?.map(ptOf);
+  if (base && base[0] && base[1]) {
+    const [p, q] = lineAcross(base[0], base[1], c.W, c.H, 0);
+    g.strokeStyle = 'rgba(255,255,255,0.8)';
+    g.lineWidth = 1.5;
+    g.setLineDash([7, 6]);
+    const [a, b] = [P(p.x, p.y), P(q.x, q.y)];
+    g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
+    g.setLineDash([]);
+  }
+  if (c.ready) drawTossMarks(g, P, c, { top: state.debug });
+  const ev = jt.lastEv;
+  const dbg = ev && ev.debug;
+  // the last serve's apex and contact, for 5 s
+  if (ev && ev.type === 'toss' && dbg) {
+    const age = (performance.now() - jt.shownAt) / 1000;
+    if (age < 5) {
+      g.globalAlpha = Math.max(0, 1 - age / 5);
+      g.font = 'bold 14px system-ui, sans-serif';
+      const apex = ptOf(dbg.apexPx), contact = ptOf(dbg.contactPx);
+      if (apex) {
+        const [x, y] = P(apex.x, apex.y);
+        g.strokeStyle = '#d6f000';
+        g.lineWidth = 3;
+        g.beginPath(); g.arc(x, y, 10, 0, Math.PI * 2); g.stroke();
+        g.fillStyle = '#d6f000';
+        g.fillText(heightText(ev.apex.Z), x + 14, y + 5);
+      }
+      if (contact && tossHit(ev)) {
+        const [x, y] = P(contact.x, contact.y);
+        g.fillStyle = '#ff9f43';
+        g.beginPath(); g.arc(x, y, 7, 0, Math.PI * 2); g.fill();
+        g.fillText(heightText(ev.contact.Z), x + 12, y + 5);
+      }
+      g.globalAlpha = 1;
+      requestAnimationFrame(drawOverlay);
+    }
+  }
+  if (!state.debug) return;
+  // the analysis view: candidates, the track by phase, the fitted curve,
+  // the release (approximate), and the numbers in use
+  g.strokeStyle = '#4fd8ff';
+  g.lineWidth = 2;
+  for (const cd of jt.cands) {
+    const p = ptOf(cd);
+    if (!p) continue;
+    const [x, y] = P(p.x, p.y);
+    g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.stroke();
+  }
+  if (dbg) {
+    for (const p of dbg.pts || []) {
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+      const [x, y] = P(p.x, p.y);
+      g.fillStyle = PHASE_COLOURS[p.phase] || '#ffffff';
+      g.beginPath(); g.arc(x, y, 3, 0, Math.PI * 2); g.fill();
+    }
+    const curve = (dbg.curve || []).map(ptOf).filter(Boolean);
+    if (curve.length > 1) {
+      g.strokeStyle = 'rgba(255,255,255,0.85)';
+      g.lineWidth = 1.5;
+      g.beginPath();
+      curve.forEach((p, k) => { const [x, y] = P(p.x, p.y); if (k) g.lineTo(x, y); else g.moveTo(x, y); });
+      g.stroke();
+    }
+    const rel = ptOf(dbg.releasePx);
+    if (rel) {
+      const [x, y] = P(rel.x, rel.y);
+      g.strokeStyle = '#ffd34f';
+      g.lineWidth = 2;
+      g.beginPath(); g.arc(x, y, 7, 0, Math.PI * 2); g.stroke();
+      g.fillStyle = '#ffd34f';
+      g.font = '12px system-ui, sans-serif';
+      g.fillText('(약)', x + 10, y + 4);
+    }
+  }
+  g.font = '12px ui-monospace, monospace';
+  g.fillStyle = '#ffffff';
+  const main = analysisLine(c, state.fpsWindow.fps, state.procMs);
+  const more = `${state.timeSource} · 후보 ${jt.cands.length}${jt.stride === 2 ? ' · 한 프레임 건너 처리' : ''}`;
+  const rows = [...wrapParts(g, main, f.w - 20), ...wrapParts(g, more, f.w - 20)];
+  rows.forEach((r, k) => g.fillText(r, 10, f.h - 12 - 17 * (rows.length - 1 - k)));
+  overlayInfo.debug = [main, more];
+}
+
+// ------------------------------------------------- toss camera changes --
+
+// The picture changed size (onVideoSize): judging pauses, and once the size
+// has held for a moment it goes on, or goes back to the set-up screen.
+function tossVideoSize() {
+  if (!video.videoWidth) return;
+  const size = [video.videoWidth, video.videoHeight];
+  const c = toss?.calib;
+  if (state.screen === 'judge' && c) {
+    const same = sameSize(size, [c.W, c.H]);
+    if (!same && state.running) {
+      stopLoop();
+      sizeWatch.paused = true;
+      showAlert(PAUSED_TEXT);
+    }
+    if (!same || sizeWatch.paused) scheduleSizeSettle();
+  } else if (state.screen === 'tossSetup' && ts.size && !sameSize(size, ts.size)) scheduleSizeSettle();
+}
+function settleTossSize() {
+  sizeWatch.timer = 0;
+  if (!video.videoWidth) return;
+  if (document.visibilityState !== 'visible') { scheduleSizeSettle(); return; }
+  const size = [video.videoWidth, video.videoHeight];
+  const c = toss?.calib;
+  if (state.screen === 'judge' && c) {
+    const from = [c.W, c.H];
+    if (sameSize(size, from)) {
+      if (sizeWatch.paused || !state.running) {
+        sizeWatch.paused = false;
+        showAlert('');
+        startLoop();
+        voice.hush();
+        voice.say('다시 판정합니다');
+      }
+      return;
+    }
+    // another size: back to the set-up screen, with the taps when only the
+    // resolution changed (a turned picture drops them)
+    sizeWatch.paused = false;
+    showAlert('');
+    const moved = mapPoints((jt.taps || []).map((p) => [p.x, p.y]), from, size);
+    startTossSetup({ carry: { taps: moved ? moved.map(([x, y]) => ({ x, y })) : null } });
+    toast(moved ? SIZE_CHANGED.kept : SIZE_CHANGED.flipped, 8000);
+    callForAttention(SIZE_CHANGED.say);
+    return;
+  }
+  if (state.screen === 'tossSetup' && ts.size && !sameSize(size, ts.size)) {
+    const moved = mapPoints(ts.taps.map((p) => [p.x, p.y]), ts.size, size);
+    const saved = savedTossCalib();
+    ts.saved = saved && saved.vw === size[0] && saved.vh === size[1] ? saved : null;
+    if (moved && moved.length) {
+      ts.taps = moved.map(([x, y]) => ({ x, y }));
+      ts.size = size;
+      ts.frame = tossFrame();
+      const r = callTossSetup();
+      ts.need2 = !!(r && r.ok && r.need === 'tap2');
+    } else {
+      Object.assign(ts, { taps: [], size, frame: null, result: null, need2: false, resumed: false, note: SETUP_FLIPPED });
+      toast(SETUP_FLIPPED, 6000);
+    }
+    updateTossSetupUI();
+  }
+}
+// The camera opened again while judging (reopenCamera): judging goes on
+// when the picture is the size judged, else it waits for the size to settle.
+function reopenTossJudging() {
+  const c = toss?.calib;
+  if (c && video.videoWidth === c.W && video.videoHeight === c.H) {
+    startLoop();
+    showAlert('');
+    voice.hush();
+    voice.say(REOPENED_SAY);
+  } else {
+    stopLoop();
+    sizeWatch.paused = true;
+    showAlert(PAUSED_TEXT);
+    scheduleSizeSettle();
+  }
+}
+// Toss measures at the 1x lens: where the camera has a zoom, it is set to
+// 1x when the camera opens (not touched when it is 1x already: a constraint
+// freezes the shutter reading, readShutter).
+async function tossZoomOne() {
+  ts.zoomBad = false;
+  const z = state.caps.zoom, track = state.track;
+  if (!z || !track) return;
+  const now = Number(track.getSettings?.().zoom);
+  if (now === 1) { state.zoom = 1; return; }
+  if (!(z.min <= 1 && z.max >= 1)) { ts.zoomBad = true; return; }
+  try {
+    await withTimeout(track.applyConstraints({ advanced: [{ zoom: 1 }] }), SHUTTER_ASK_MS);
+    state.zoom = 1;
+    if (state.camFor !== track && state.camFrozeAt === null) state.camFrozeAt = performance.now();
+  } catch { ts.zoomBad = true; }
+}
+
+// ------------------------------------------------- toss run card, history --
+
+// The card when a toss run ends (showRunCard).
+function showTossRunCard(run, card) {
+  const now = Date.now(), today = dayKey(now);
+  const r = run.e;
+  const day = practice.days[today]?.toss || emptyEntry('toss');
+  const prev = dayBefore(practice, 'toss', today);
+  setText('#runSub', `${keyName('toss')} · ${hm(run.start)}~${hm(now)}`);
+  const m = (e, k) => tossMean(e, k), sd = (e, k) => tossSd(e, k);
+  const withSd = (text, s) => (text === '-' || s === null ? text : `${text} ${sdCmText(s)}`);
+  fillTiles($('#runTiles'), [
+    { label: '토스', value: `${r.n}개`, sub: r.unsure ? `못 잼 ${r.unsure}` : '' },
+    { label: '정점', value: withSd(cmHeightText(m(r, 'apex')), sd(r, 'apex')) },
+    { label: '정점 앞뒤', value: withSd(cmFrontText(m(r, 'apexY')), sd(r, 'apexY')) },
+    { label: '타점 앞뒤', value: withSd(cmFrontText(m(r, 'contactY')), sd(r, 'contactY')) },
+    { label: '정점→타점', value: msTimeText(m(r, 'dt')), sub: fallMeanText(m(r, 'fall')) },
+  ]);
+  setText('#runDetail', `친 토스 ${r.hits} · 잡은 토스 ${r.catches} · 안 친 토스 ${r.drops}`);
+  fillTiles($('#runToday'), [
+    { label: '토스', value: `${day.n}개`, sub: day.unsure ? `못 잼 ${day.unsure}` : '' },
+    { label: '정점', value: withSd(cmHeightText(m(day, 'apex')), sd(day, 'apex')) },
+    { label: '타점 앞뒤', value: withSd(cmFrontText(m(day, 'contactY')), sd(day, 'contactY')) },
+  ]);
+  for (const t of [...$('#runTiles').children, ...$('#runToday').children]) t.classList.add('wrap');
+  // the change since the last day practised: the apex mean and sd, and the
+  // front/back (of the contact when both days have hits, else of the apex)
+  let compare = '이 연습을 기록한 다른 날이 없어 비교하지 않습니다.';
+  if (prev) {
+    const d = (a, b) => (a === null || b === null ? null : Math.round(a) - Math.round(b));
+    const k = day.contactN > 0 && prev.e.contactN > 0 ? 'contactY' : 'apexY';
+    compare = compareText(shortDay(prev.day), { apex: d(m(day, 'apex'), m(prev.e, 'apex')), sd: d(sd(day, 'apex'), sd(prev.e, 'apex')), front: d(m(day, k), m(prev.e, k)) });
+  }
+  setText('#runCompare', compare);
+  // (messages from the judging would lie over it)
+  toasts.length = 0;
+  showToasts();
+  card.hidden = false;
+  card.focus({ preventScroll: true });
+}
+
+// The history screen's toss practice (renderHistory): the tiles, the five
+// charts and the table.
+function renderTossHistory(list) {
+  const v = histView;
+  const empty = $('#histEmpty');
+  empty.hidden = list.length > 0;
+  empty.textContent = `${v.range === 'all' ? '아직' : '최근 4주 동안'} 토스 기록이 없습니다. 잰 토스는 날마다 여기에 쌓입니다.`;
+  $('#histDays').hidden = !list.length;
+  const charts = $('#histCharts');
+  if (!list.length) {
+    fillTiles($('#histTiles'), []);
+    charts.replaceChildren();
+    $('#histTable').replaceChildren();
+    return;
+  }
+  const t = sumEntries(list.map((x) => x.e), 'toss');
+  const m = (k) => tossMean(t, k), sd = (k) => tossSd(t, k);
+  fillTiles($('#histTiles'), [
+    { label: '연습한 날', value: `${list.length}일` },
+    { label: '토스', value: `${t.n}개`, sub: t.unsure ? `못 잼 ${t.unsure}` : '' },
+    { label: '정점 평균', value: cmHeightText(m('apex')), sub: t.n ? sdCmText(sd('apex')) : '' },
+    { label: '정점 앞뒤', value: cmFrontText(m('apexY')), sub: t.n ? sdCmText(sd('apexY')) : '' },
+    { label: '타점 평균', value: cmHeightText(m('contact')), sub: t.contactN ? sdCmText(sd('contact')) : '' },
+    { label: '타점 앞뒤', value: cmFrontText(m('contactY')), sub: t.contactN ? sdCmText(sd('contactY')) : '' },
+    { label: '정점→타점', value: msTimeText(m('dt')), sub: t.contactN ? sdMsText(sd('dt')) : '' },
+  ]);
+  for (const x of $('#histTiles').children) x.classList.add('wrap');
+  v.specs = tossChartSpecs(list);
+  charts.replaceChildren(...v.specs.map((spec) => chartFigure(spec)));
+  drawCharts();
+  renderTossTable(list);
+}
+// The charts (chartFigure, drawChart): heights and front/back on an axis
+// that starts where the data do (spec.min: 5 cm must show), rounded out to
+// 0.5 m, 10 cm (0 included: the baseline) and 0.05 s, over an even number of
+// steps (the middle grid line falls on a step too).
+function tossChartSpecs(list) {
+  const mean = (k, unit = 1) => (e) => { const x = tossMean(e, k); return x === null ? null : x / unit; };
+  const sdOf = (k) => (e) => tossSd(e, k);
+  const range = (gets, step, zero = false) => {
+    const ys = list.flatMap((x) => gets.map((g) => g(x.e))).filter(Number.isFinite);
+    if (!ys.length) return {};
+    let lo = Math.floor(Math.min(...ys) / step + 1e-9), hi = Math.ceil(Math.max(...ys) / step - 1e-9); // (in steps)
+    // (with 0 on the axis the top stays above it: drawChart takes a top of 0 for none)
+    if (zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 1); }
+    if (hi - lo < 2) hi = lo + 2;
+    if ((hi - lo) % 2) hi += 1;
+    return { min: lo * step, max: hi * step };
+  };
+  const heights = [mean('apex', 100), mean('contact', 100)];
+  const fronts = [mean('contactY'), mean('apexY')];
+  const dt = mean('dt', 1000);
+  return [
+    { title: '정점·타점 높이 (평균)', kind: 'line', unit: 'm2', ...range(heights, 0.5), series: [
+      { name: '정점', cls: 'c-in', get: heights[0] },
+      { name: '타점', cls: 'c-long', get: heights[1] },
+    ] },
+    { title: '타점 앞뒤 (베이스라인 기준, + 코트 쪽)', kind: 'line', unit: 'cm', ...range(fronts, 10, true), series: [
+      { name: '타점 앞뒤', cls: 'c-wide', get: fronts[0] },
+      { name: '정점 앞뒤', cls: 'c-center', get: fronts[1] },
+    ] },
+    { title: '고른 정도 (편차, 작을수록 고름)', kind: 'line', unit: 'cm', series: [
+      { name: '정점 편차', cls: 'c-in', get: sdOf('apex') },
+      { name: '정점 앞뒤 편차', cls: 'c-center', get: sdOf('apexY') },
+      { name: '타점 앞뒤 편차', cls: 'c-wide', get: sdOf('contactY') },
+    ] },
+    { title: '정점→타점 시간', kind: 'line', unit: 's2', ...range([dt], 0.05, true), series: [{ name: '평균', cls: 'c-depth', get: dt }] },
+    { title: '하루 토스 수', kind: 'stack', unit: '개', series: [
+      { name: '잰 토스', cls: 'c-volume', get: (e) => e.n },
+      { name: '못 잼', cls: 'c-unsure', get: (e) => e.unsure },
+    ] },
+  ];
+}
+// The table under the charts (as renderHistTable, with the toss columns).
+function renderTossTable(list) {
+  const thisYear = new Date().getFullYear();
+  const m = (e, k) => tossMean(e, k), sd = (e, k) => tossSd(e, k);
+  const cols = [
+    ['날짜', (x) => rowDay(x.day, thisYear)],
+    ['토스', (x) => x.e.n],
+    ['못 잼', (x) => x.e.unsure],
+    ['정점', (x) => cmHeightText(m(x.e, 'apex'))],
+    ['±', (x) => sdCmText(sd(x.e, 'apex'))],
+    ['타점', (x) => cmHeightText(m(x.e, 'contact'))],
+    ['앞뒤', (x) => cmFrontText(m(x.e, 'contactY'))],
+    ['±', (x) => sdCmText(sd(x.e, 'contactY'))],
+    ['정점→타점', (x) => msTimeText(m(x.e, 'dt'))],
+  ];
+  const table = $('#histTable');
+  const head = document.createElement('thead');
+  const hr = document.createElement('tr');
+  for (const [name] of cols) { const th = document.createElement('th'); th.scope = 'col'; th.textContent = name; hr.append(th); }
+  head.append(hr);
+  const body = document.createElement('tbody');
+  for (let i = list.length - 1; i >= 0; i--) {
+    const tr = document.createElement('tr');
+    tr.dataset.i = String(i);
+    if (i === histView.sel) tr.classList.add('sel');
+    cols.forEach(([, get], k) => {
+      const td = document.createElement(k ? 'td' : 'th');
+      if (!k) td.scope = 'row';
+      td.textContent = String(get(list[i]));
+      tr.append(td);
+    });
+    tr.addEventListener('click', () => selectDay(i));
+    body.append(tr);
+  }
+  table.replaceChildren(head, body);
+}
+
+// ------------------------------------------------------- toss controls --
+
+function bindToss() {
+  const stage = $('#tossStage'), canvas = $('#tossOverlay');
+  if (!stage || !canvas) return;
+  canvas.addEventListener('pointerdown', (e) => {
+    if (state.zoomPending) return; // (the picture is not yet at its zoom: openCamera)
+    if (toasts.length) { toasts.length = 0; showToasts(); } // (seen; out of the way)
+    const f = fit(stage);
+    tossTap({ x: (e.clientX - f.left - f.ox) / f.s, y: (e.clientY - f.top - f.oy) / f.s });
+  });
+  $('#tossCourtSeg')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-court]');
+    if (!b || !['right', 'left'].includes(b.dataset.court) || b.dataset.court === settings.tossCourt) return;
+    settings.tossCourt = b.dataset.court;
+    saveSettings();
+    if (ts.taps.length) callTossSetup();
+    updateTossSetupUI();
+  });
+  // (the lens height is read when it is changed, not at each key: a value
+  // outside 50-250 cm counts as none, so clearing the field is a change too)
+  const lensChanged = () => {
+    const v = lensCm();
+    if (v !== null) { settings.tossLens = v; saveSettings(); }
+    if (ts.taps.length) callTossSetup();
+    updateTossSetupUI();
+  };
+  $('#tossLens')?.addEventListener('change', lensChanged);
+  $('#tossLensChip')?.addEventListener('click', () => {
+    if (!Number.isFinite(settings.tossLens)) return;
+    $('#tossLens').value = String(settings.tossLens);
+    lensChanged();
+  });
+  $('#tossBody')?.addEventListener('change', () => {
+    settings.tossBody = cmIn($('#tossBody').value, 120, 220);
+    saveSettings();
+  });
+  // (back home: the run ends here, as with [끝내기])
+  $('#tossHome')?.addEventListener('click', () => {
+    endRecording();
+    stopStream();
+    video.pause();
+    releaseWake();
+    state.last = null;
+    state.lastCall = null;
+    show('home');
+    endRun();
+    leaveToss();
+  });
+  $('#tossDone')?.addEventListener('click', () => finishTossSetup());
+  $('#tossScrub')?.addEventListener('input', (e) => { video.currentTime = Number(e.target.value); });
+  $('#tossFlip')?.addEventListener('click', () => flipCourtSide());
 }
 
 // ------------------------------------------------------------------ wiring --
@@ -3012,6 +4456,8 @@ function bindHome() {
   $('#startCam').onclick = async () => {
     voice.unlock();
     $('#startCam').disabled = true;
+    // (toss: the motion sensor and the portrait lock need this tap)
+    if (isToss()) await tossStartTap();
     try {
       await openCamera(null);
       startCalibration();
@@ -3024,6 +4470,7 @@ function bindHome() {
       }
     } catch (err) {
       toast(cameraError(err), 7000);
+      if (isToss()) leaveToss();
     } finally {
       $('#startCam').disabled = false;
     }
@@ -3076,7 +4523,8 @@ function bindJudge() {
     // midnight or since the clearing before. (So "today" is the same number
     // on this screen, on the card at the end and in the history.)
     const from = Math.max(state.since[key] || 0, dayStart(now));
-    for (const c of state.calls) if (c.at >= from && c.at < now && keyOf(c) === key) countInto(practice, c, -1);
+    if (key === 'toss') clearTosses(from, now);
+    else for (const c of state.calls) if (c.at >= from && c.at < now && keyOf(c) === key) countInto(practice, c, -1);
     state.since[key] = now; // kept in memory too: storage can be unavailable
     saveJSON(SINCE_KEYS[key], now);
     saveCalls();
@@ -3105,11 +4553,12 @@ function bindJudge() {
     state.last = null; state.lastCall = null; // the next session starts from "waiting", not from the last call
     show('home');
     endRun(); // (its card, over the home screen)
+    if (isToss()) leaveToss();
   };
   $('#dimBtn').onclick = () => { $('#dim').hidden = false; };
   $('#dim').onclick = () => { $('#dim').hidden = true; };
   $('#rateSel').onchange = (e) => { video.playbackRate = Number(e.target.value); };
-  video.addEventListener('seeking', () => pipe.resetState());
+  video.addEventListener('seeking', () => { pipe.resetState(); toss?.resetState(); });
   video.addEventListener('ended', () => { if (state.source === 'file') toast('영상이 끝났습니다.'); });
   video.addEventListener('resize', onVideoSize);
   window.addEventListener('resize', () => requestAnimationFrame(() => { drawOverlay(); drawCharts(); }));
@@ -3123,6 +4572,7 @@ bindCalibration();
 bindJudge();
 bindNight();
 bindHistory();
+bindToss();
 renderStats();
 
 // Offline support: keep a copy of the app for courts without reception.
@@ -3144,12 +4594,13 @@ window.__servecall = {
   },
   finish: () => finishCalibration(),
   saveCalls: () => flushCalls(),
-  emit: (ev) => (ev.type === 'unsure' ? onUnsure(ev) : onCall(ev)), // (an event as the pipeline gives it)
+  // (an event as the pipeline gives it; toss mode's events to the toss path)
+  emit: (ev) => (ev.type === 'unsure' ? onUnsure(ev) : String(ev.type).startsWith('toss') ? onTossEvent(ev) : onCall(ev)),
   // The practice history, and a call record (with its own time) stored and
   // counted as a judged call is - but not into a run or a set.
   practice,
   record(rec) {
-    storeCall({ ...rec });
+    (rec.mode === 'toss' ? storeToss : storeCall)({ ...rec });
     if (state.screen === 'history') renderHistory();
   },
   history: { view: histView, open: () => openHistory() },
@@ -3171,4 +4622,21 @@ window.__servecall = {
     if (setTimer) startSetWatch();
   },
   overlay: overlayInfo,
+  // The home screen's mode, and toss mode: its engine (null until first
+  // used), the set-up as the set-up screen would make it ({ taps, courtSide,
+  // lensCm, bodyCm }: [완료] when a line results; a tap; what setup() was
+  // last given), the level as shown, the records, and what the panel shows.
+  mode: () => settings.mode,
+  toss: {
+    engine: () => toss,
+    setup: (args) => finishTossSetup(args),
+    tap: (p) => tossTap(p),
+    setupArgs: () => (ts.lastArgs ? JSON.parse(JSON.stringify(ts.lastArgs)) : null),
+    setupState: () => ({ taps: ts.taps.map((p) => ({ ...p })), result: ts.result ? JSON.parse(JSON.stringify(ts.result)) : null, text: $('#tossStep')?.textContent || '', hint: $('#tossHint')?.textContent || '', guard: $('#tossGuard')?.hidden ? '' : $('#tossGuard')?.textContent || '', done: !$('#tossDone')?.disabled }),
+    level: () => ({ ...level.state(), text: $('#levelText')?.textContent || '', line: $('#levelLine')?.textContent || '', cls: $('#levelRow')?.dataset.level || '' }),
+    records: () => state.tosses.slice(),
+    card: () => ({ big: $('#tossBig')?.textContent || '', line: $('#tossLine')?.textContent || '', small: $('#tossSmall')?.textContent || '', notice: $('#tossNotice')?.hidden ? '' : $('#tossNotice')?.textContent || '', guard: $('#tossJudgeGuard')?.hidden ? '' : $('#tossJudgeGuard')?.textContent || '', flip: !$('#tossFlipRow')?.hidden }),
+    events: () => jt.log.slice(),
+    flip: () => flipCourtSide(),
+  },
 };

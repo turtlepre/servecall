@@ -588,3 +588,132 @@ body.file-mode .file-only { display: inline-flex; }
   .calib-panel { transition: none; }
   .verdict.pop { animation: none; }
 }
+
+/* ---- toss mode (v3.3) ---- */
+/* what only toss mode shows, and what it does not show: by the mode alone
+   (app.js applyModeUI sets body[data-mode]; nothing here applies to serve
+   or stroke) */
+body:not([data-mode="toss"]) .toss-only { display: none !important; }
+body[data-mode="toss"] .not-toss { display: none !important; }
+
+/* home: the guide's two drawings (metres; the picture in ninths of its width) */
+.toss-figs { display: grid; gap: 12px; justify-items: center; align-content: start; }
+.court-guide.toss-guide { max-width: 220px; }
+.g-runoff { fill: var(--court-deep); }
+.toss-guide .g-lines { stroke-width: 0.07; }
+.toss-guide .g-lines.dashed { stroke-dasharray: 0.28 0.2; opacity: 0.8; }
+.g-view-edge { fill: none; stroke: var(--ball); stroke-width: 0.05; stroke-dasharray: 0.22 0.16; }
+.toss-guide .g-server { fill: var(--ink); stroke: var(--chalk); stroke-width: 0.06; }
+.toss-guide .g-cam rect { fill: var(--ball); stroke: var(--ink); stroke-width: 0.05; }
+.toss-guide .g-lbl { font-size: 0.42px; fill: var(--chalk); }
+.toss-pic { width: 112px; height: auto; display: block; }
+.tp-frame { fill: #23402e; }
+.tp-base { fill: none; stroke: var(--chalk); stroke-width: 0.16; }
+.tp-aim { stroke: var(--ball); stroke-width: 0.07; stroke-dasharray: 0.32 0.22; }
+.tp-lbl { font-size: 0.62px; fill: var(--chalk); }
+.tp-lbl.end { text-anchor: end; fill: var(--ball); }
+.tp-body { fill: none; stroke: var(--chalk); stroke-width: 0.16; stroke-linecap: round; }
+.tp-body circle { fill: var(--chalk); stroke: none; }
+.tp-arc { fill: none; stroke: var(--ball); stroke-width: 0.07; stroke-dasharray: 0.2 0.14; }
+.tp-ball { fill: var(--ball); }
+
+/* the set-up screen: the camera beside (or above) its panel, as judging */
+#tossSetup {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(260px, 32vw, 340px);
+  background: var(--bg);
+}
+#tossStage { min-height: 0; }
+.toss-panel { gap: 10px; }
+.level-row { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px; align-items: center; padding: 8px 10px; border-radius: 10px; border: 2px solid var(--rule); background: var(--bg); }
+.level-bubble { width: 64px; height: 64px; display: block; }
+.lv-face { fill: var(--surface); stroke: var(--rule); stroke-width: 2; }
+.lv-ring { fill: none; stroke: var(--muted); stroke-width: 1.2; opacity: 0.55; }
+.lv-cross { stroke: var(--rule); stroke-width: 1; }
+.lv-dot { fill: var(--muted); }
+.level-row[data-level="green"] { border-color: var(--in); }
+.level-row[data-level="yellow"] { border-color: var(--unsure); }
+.level-row[data-level="red"] { border-color: var(--out); }
+.level-row[data-level="green"] .lv-dot { fill: var(--in); }
+.level-row[data-level="yellow"] .lv-dot { fill: var(--unsure); }
+.level-row[data-level="red"] .lv-dot { fill: var(--out); }
+.level-main { margin: 0; font-weight: 700; font-size: 14px; line-height: 1.35; word-break: keep-all; }
+.level-line { margin: 2px 0 0; font: 13px var(--mono); color: var(--muted); }
+.level-line:empty { display: none; }
+.toss-step { margin: 0; font-weight: 700; font-size: 16px; line-height: 1.4; word-break: keep-all; }
+.toss-panel .hint { margin: 0; padding: 8px 10px; border-radius: 8px; font-size: 13px; opacity: 1; word-break: keep-all; background: color-mix(in srgb, var(--unsure) 24%, transparent); }
+.toss-field { display: grid; gap: 6px; }
+.toss-field .segmented { justify-self: start; }
+.field-title { font-weight: 700; font-size: 14px; }
+.field-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.toss-field input[type="number"] { min-height: 42px; width: 9em; max-width: 100%; border-radius: 8px; border: 1px solid var(--rule); background: var(--bg); padding: 0 10px; font-variant-numeric: tabular-nums; }
+.chip { min-height: 36px; padding: 0 12px; border-radius: 18px; border: 1px solid var(--accent); background: transparent; color: var(--accent); font-weight: 650; font-size: 13px; cursor: pointer; }
+.chip:focus-visible { outline: 3px solid var(--ball); outline-offset: 2px; }
+.toss-panel .inline.grow input { accent-color: var(--court); }
+.toss-panel .cam-info { margin: 0; }
+/* [홈] and [완료] stay in reach at the bottom of the panel */
+.toss-bar {
+  position: sticky; bottom: 0;
+  display: flex; gap: 8px;
+  margin-top: auto;
+  padding-top: 8px;
+  background: var(--surface);
+}
+.toss-bar .btn { flex: 1 1 0; }
+
+/* judging in toss mode: the card, the notices, the stats and the side view */
+.toss-card { border-radius: var(--radius); padding: 12px 14px; background: var(--bg); border: 1px solid var(--rule); text-align: center; transition: opacity 0.4s ease; }
+.t-big { font-size: 52px; font-weight: 850; letter-spacing: -0.03em; line-height: 1; font-variant-numeric: tabular-nums; }
+.t-line { margin-top: 6px; font-weight: 650; font-size: 16px; line-height: 1.35; word-break: keep-all; }
+.t-small { margin-top: 4px; font-size: 13px; color: var(--muted); word-break: keep-all; }
+.t-debug { margin-top: 6px; font: 12px var(--mono); color: var(--muted); text-align: left; overflow-wrap: anywhere; }
+.toss-card[data-state="idle"] .t-big, .toss-card[data-state="ready"] .t-big { font-size: 26px; font-weight: 700; }
+.toss-card[data-state="idle"] .t-big { color: var(--muted); }
+.toss-card[data-state="ready"] { border-color: var(--ball); background: color-mix(in srgb, var(--ball) 16%, var(--bg)); }
+.toss-card[data-state="ok"] { background: var(--court); border-color: var(--court); }
+.toss-card[data-state="ok"] .t-big, .toss-card[data-state="ok"] .t-line { color: #ffffff; }
+.toss-card[data-state="ok"] .t-small, .toss-card[data-state="ok"] .t-debug { color: rgba(255, 255, 255, 0.82); }
+.toss-card[data-state="unsure"] { background: var(--unsure); border-color: var(--unsure); }
+.toss-card[data-state="unsure"] .t-big, .toss-card[data-state="unsure"] .t-line,
+.toss-card[data-state="unsure"] .t-small, .toss-card[data-state="unsure"] .t-debug { color: #1d1400; }
+/* (the last serve, 8 s on: still there to read, no longer news) */
+.toss-card.stale { opacity: 0.6; }
+.toss-card.pop { animation: pop 0.35s ease-out; }
+.toss-notice { margin: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--unsure); background: color-mix(in srgb, var(--unsure) 24%, var(--surface)); font-weight: 700; font-size: 14px; line-height: 1.4; word-break: keep-all; }
+.toss-flip { display: grid; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--unsure); }
+.toss-flip p { margin: 0; font-size: 14px; font-weight: 600; word-break: keep-all; }
+.toss-flip .btn { justify-self: start; }
+.toss-stats { grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); }
+/* (values such as "정점 지나 0.10초" or "뒤 12cm": smaller, and on two lines
+   in a narrow tile rather than cut off) */
+.tile.wrap .t-val { font-size: 17px; white-space: normal; word-break: keep-all; }
+.toss-view { margin: 0; display: grid; gap: 4px; }
+.toss-view svg { display: block; width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--rule); background: var(--bg); }
+.toss-view figcaption { font-size: 12px; color: var(--muted); }
+.tv-grid { stroke: var(--c-grid); stroke-width: 1; }
+.tv-base { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.tv-lbl { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.tv-seg { stroke: var(--c-volume); stroke-width: 1; opacity: 0.45; }
+.tv-apex { fill: none; stroke: var(--c-in); stroke-width: 1.5; opacity: 0.55; }
+.tv-contact { fill: var(--c-long); stroke: none; opacity: 0.55; }
+.tv-seg.new, .tv-apex.new, .tv-contact.new { opacity: 1; }
+.tv-apex.new { stroke-width: 2.4; }
+.tv-mean { fill: none; stroke-width: 2; stroke-linecap: round; }
+.tv-mean.apex { stroke: var(--c-in); }
+.tv-mean.contact { stroke: var(--c-long); }
+
+/* portrait: the toss picture is upright, so the camera gets more height
+   (58vh rather than 46vh: the foot point must be big enough to tap) */
+@media (max-aspect-ratio: 1/1) {
+  #tossSetup { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 58vh) minmax(0, 1fr); }
+  body[data-mode="toss"] #judge { grid-template-rows: minmax(0, 58vh) minmax(0, 1fr); }
+}
+@media (max-height: 430px) and (min-aspect-ratio: 1/1) {
+  .t-big { font-size: 40px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .toss-card { transition: none; }
+  .toss-card.pop { animation: none; }
+}
