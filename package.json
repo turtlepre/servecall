@@ -5,9 +5,10 @@
   "type": "module",
   "description": "Serve in/out caller for solo tennis practice (browser, phone camera)",
   "scripts": {
-    "test": "node test/unit.js && node test/events.js && node test/snap-check.js && node test/scenarios.js && node test/accuracy.js --quick && node test/stroke-unit.js && node test/stroke-snap-check.js --quick && node test/stroke-events.js --quick && node test/stroke-accuracy.js --quick && node test/stroke-accuracy.js --quick --lines doubles && node test/night.js",
+    "test": "node test/unit.js && node test/events.js && node test/snap-check.js && node test/scenarios.js && node test/accuracy.js --quick && node test/stroke-unit.js && node test/stroke-snap-check.js --quick && node test/stroke-events.js --quick && node test/stroke-accuracy.js --quick && node test/stroke-accuracy.js --quick --lines doubles && node test/night.js && node test/toss-unit.js && node test/toss-events.js --quick && node test/toss-accuracy.js --quick",
     "test:night": "node test/night.js --full",
     "test:stroke": "node test/stroke-unit.js && node test/stroke-snap-check.js && node test/stroke-events.js && node test/stroke-accuracy.js --check && node test/stroke-accuracy.js --check --lines doubles",
+    "test:toss": "node test/toss-events.js && node test/toss-accuracy.js",
     "replay": "node test/replay.js",
     "accuracy:stroke": "node test/stroke-accuracy.js",
     "accuracy": "node test/accuracy.js",
