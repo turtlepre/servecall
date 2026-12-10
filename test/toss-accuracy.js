@@ -69,6 +69,19 @@ const RUNS = [
 const median = (a) => { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
 const pct = (a, p) => { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
 
+// --taps: the true baseline as two taps, the foot and a point 1 m along the
+// line. The sim's point lies toward the camera's side, which falls below the
+// picture when the foot is near its bottom (LAND: y 748 of 720, and setup()
+// refuses 'offPicture'), so then the point 1 m the other way is tapped.
+function twoTaps(sess, cam) {
+  const on = (p) => p.x >= 0 && p.x < cam.W && p.y >= 0 && p.y < cam.H;
+  const [a, b] = sess.line;
+  if (on(b)) return [{ x: a.x, y: a.y }, { x: b.x, y: b.y }];
+  const [A, B] = sess.lineWorld;
+  const q = cam.project([2 * A[0] - B[0], 2 * A[1] - B[1], 2 * A[2] - B[2]]);
+  return [{ x: a.x, y: a.y }, { x: q[0], y: q[1] }];
+}
+
 // Renders one session through a fresh pipeline. Returns what score() reads.
 export function runSession(run, { seed, n, fps, gap = [2, 4], taps = TAPS, noise = false } = {}) {
   const r = rng(seed);
@@ -96,7 +109,7 @@ export function runSession(run, { seed, n, fps, gap = [2, 4], taps = TAPS, noise
     light: run.light ? { ...run.light, exposure } : null, tint: run.tint ?? null,
   }, (f) => {
     if (!out.setup) {
-      const tp = taps ? sess.line.map((p) => ({ x: p.x, y: p.y })) : [{ x: sess.tap.x, y: sess.tap.y }];
+      const tp = taps ? twoTaps(sess, cam) : [{ x: sess.tap.x, y: sess.tap.y }];
       out.setup = pipe.setup({ W: cam.W, H: cam.H, frame: { rgba: f.rgba, w: f.w, h: f.h }, taps: tp, courtSide: cam.courtSide, lensHeight: lens, sensor, hfov: cam.fovLong });
     }
     const a = performance.now();
@@ -168,7 +181,8 @@ function addSession(acc, run, out) {
   acc.centroid.push(...out.centroid);
   acc.resid.push(...out.resid);
   acc.rms.push(...out.rms);
-  const from = out.setup?.from ?? 'none';
+  // a refused set-up is counted by its why (every toss of that session is then missing)
+  const from = out.setup ? (out.setup.ok ? out.setup.from : `refused ${out.setup.why}`) : 'none';
   acc.setupFrom[from] = (acc.setupFrom[from] || 0) + 1;
   acc.falseEv += sc.stray.length;
   const sess = [];
