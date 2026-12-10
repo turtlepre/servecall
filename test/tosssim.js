@@ -274,7 +274,8 @@ export function makeServer({ hand = 'R', height = 1.8, footX = 0.5, footY = -0.1
 //   rise (release to apex); apexY (world Y of the apex); xOff (the ball's X
 //   offset from the foot, + toward the phone); vx; dtc (contact - apex, s);
 //   j (the hand's jerk at release, m/s^3); speed (serve, m/s); catchZ;
-//   secondBall, pocket (balls held by the body)
+//   secondBall, pocket (balls held by the body); aim (false: the hit ball
+//   launched toward the box without the aimed serve's search)
 export function makeTrial(r, server, o = {}) {
   const s = server, side = s.side, k = s.k;
   const t0 = o.t0 ?? 0;
@@ -340,9 +341,18 @@ export function makeTrial(r, server, o = {}) {
     PE = trajAt(flight.traj, tE - tR);
     // toward the deuce or ad box across (the far side of the centre line)
     const tx = -Math.sign(Xs || 1) * r.range(0.6, 3.6), ty = r.range(14.2, 17.8);
-    aim = aimServe({ start: PE, X: tx, Y: ty, speed });
-    if (!aim) aim = aimServe({ start: PE, X: tx, Y: ty, speed: 30 });
-    hitTraj = aim ? { T: aim.T, P: aim.P } : flyOn(PE, [0.6, speed, -3.0], { tMax: 1.2 });
+    if (o.aim === false) {
+      // launched toward the same spot without aiming (the unit checks: the
+      // aimed serve's 42 flights cost them more than a second, and the toss
+      // is the same): the straight line to it, raised by the fall on the way
+      const d = [tx - PE[0], ty - PE[1]], dist = Math.hypot(d[0], d[1]);
+      const el = -Math.atan2(PE[2], dist) + 0.5 * G * (dist / speed) ** 2 / dist;
+      hitTraj = flyOn(PE, [speed * Math.cos(el) * d[0] / dist, speed * Math.cos(el) * d[1] / dist, speed * Math.sin(el)], { tMax: 1.2 });
+    } else {
+      aim = aimServe({ start: PE, X: tx, Y: ty, speed });
+      if (!aim) aim = aimServe({ start: PE, X: tx, Y: ty, speed: 30 });
+      hitTraj = aim ? { T: aim.T, P: aim.P } : flyOn(PE, [0.6, speed, -3.0], { tMax: 1.2 });
+    }
   } else if (kind === 'catch') {
     const tc = timeDownTo(flight.traj, catchZ, flight.apex.t);
     tE = tR + (tc ?? flight.apex.t + 0.4);
@@ -737,7 +747,8 @@ function pickDribbles(r) {
 //   toss), kinds { hit, drop, catch }, dribbles (count | 'random'), lead (s
 //   idle at the start), height, shirt, secondBall, pocket, groundBalls (count),
 //   lob (a ball flown on the next court every few seconds), trials (explicit
-//   [{ kind, at, ... makeTrial options }]: `at` the toss start).
+//   [{ kind, at, ... makeTrial options }]: `at` the toss start), aim (false:
+//   hits not aimed, makeTrial).
 // Returns { cam, sensor, server, trials, tEnd, tap, line, tapWorld, lineWorld,
 // ballsAt(t), primsAt(t), groundBalls, frameSpec(t, exposure, cam?) }.
 export function makeTossSession(r, o = {}) {
@@ -754,7 +765,7 @@ export function makeTossSession(r, o = {}) {
     const server = makeServer({ hand, height, footX: X, shirt: o.shirt ?? 'white', side });
     const dribbles = spec.dribbles ?? (o.dribbles === undefined || o.dribbles === 'random' ? pickDribbles(r) : o.dribbles);
     const t0 = spec.at !== undefined ? spec.at - 0.45 - 0.9 * dribbles : t;
-    const tr = makeTrial(r, server, { secondBall: o.secondBall, pocket: o.pocket, ...spec, dribbles, t0, lead: 0.3 });
+    const tr = makeTrial(r, server, { secondBall: o.secondBall, pocket: o.pocket, aim: o.aim, ...spec, dribbles, t0, lead: 0.3 });
     tr.calib = !!spec.calib;
     trials.push(tr);
     const endT = tr.kind === 'drop' ? (tr.truth.bounce ? tr.truth.bounce.t : tr.tE) : tr.tE;
