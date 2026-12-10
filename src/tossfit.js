@@ -328,45 +328,54 @@ export function findRelease(rp, { k = 3, sigma = 0.5, preApex = 0.3, cx, cy, eps
   return { start, fit };
 }
 
-// The release time by a change point (tracking §4.6): before the release the
-// ball rides the hand and lies above the free parabola (extrapolated back
-// from the samples clearly after the release) by c (tR - t)^2. tR and c >= 0
-// are fitted to the height residuals of the samples from `before` s before
-// the first free one; iterated twice. With fewer than 2 samples before the
-// first free one, or no clear kink (c below cMin px/s^2), the release is half
-// a period before the first free sample ('half').
-export function releaseTime(pts, i0, i1, period, { cMin = 300, skip = 0.07, before = 0.17, iters = 2 } = {}) {
-  const fallback = { t: pts[i0].t - period / 2, how: 'half' };
-  let tCut = pts[i0].t + skip, best = null;
-  for (let it = 0; it < iters; it++) {
-    let j0 = i0;
-    while (j0 < i1 && pts[j0].t < tCut) j0++;
-    if (i1 - j0 < 4) return best ? { t: best.tR, how: 'kink', c: best.c } : fallback;
-    const f = fitQuad(pts, j0, i1, pts[i1].t);
-    if (!f) return fallback;
-    const a = accOf(f), A = Math.hypot(a[0], a[1]), dn = [a[0] / A, a[1] / A];
-    const S = [];
-    for (let i = j0; i >= 0 && pts[i].t >= pts[i0].t - before; i--) {
-      const q = posAt(f, pts[i].t);
-      S.push({ t: pts[i].t, d: (q[0] - pts[i].x) * dn[0] + (q[1] - pts[i].y) * dn[1] }); // > 0: above the curve
-    }
-    if (S.filter((x) => x.t < pts[i0].t).length < 2) return fallback;
-    best = null;
-    let tLo = Infinity;
-    for (const x of S) tLo = Math.min(tLo, x.t);
-    const tHi = pts[j0].t;
-    for (let tR = tLo; tR <= tHi; tR += 0.001) {
-      let sw = 0, sd = 0;
-      for (const x of S) { const w = Math.max(0, tR - x.t) ** 2; sw += w * w; sd += w * x.d; }
-      const c = sw > 0 ? Math.max(0, sd / sw) : 0;
-      let e = 0;
-      for (const x of S) { const rr = x.d - c * Math.max(0, tR - x.t) ** 2; e += rr * rr; }
-      if (!best || e < best.e) best = { tR, c, e };
-    }
-    if (!best || best.c < cMin) return fallback;
-    tCut = best.tR + skip;
+// The release time by a change point (tracking §4.6, with the hand of
+// geometry §3.3): the ball rides the hand until the hand decelerates faster
+// than g, so position, velocity and acceleration are continuous at release
+// and the ball departs from its free flight before it by only c (tR - t)^3
+// (the jerk). Held, part of the ball is hidden by the fingers, which moves
+// its centroid by a constant b >= 0 (above the curve). The reference is the
+// flight's own fit (`fit`, drag model) extrapolated back; tR, c >= 0 and b
+// are fitted to the deviations along gravity of the samples from `before` s
+// before the fit window to `after` s into it. A kink needs 2 samples before
+// tR and the cubic's deviation at the earliest one of at least minDev sigma;
+// otherwise the release is half a period before the first free sample
+// (tFirst; 'half'). (The quadratic of tracking §4.6 was made for a hand whose
+// acceleration jumps at release; on this hand it read the release about
+// 45 ms early, the toss height 25 cm low.)
+export function releaseTime(pts, fit, tFirst, period, { sigma = 0.5, before = 0.2, after = 0.05, minDev = 4 } = {}) {
+  const fallback = { t: tFirst - period / 2, how: 'half' };
+  if (!fit || !fit.pts || !fit.pts.length) return fallback;
+  const t0 = fit.pts[0].t;
+  const dn = [Math.sin(fit.rho), Math.cos(fit.rho)]; // down in the rectified picture
+  const S = [];
+  for (const p of pts) {
+    if (p.t < t0 - before || p.t > t0 + after) continue;
+    const m = fit.model([p.t]);
+    S.push({ t: p.t, d: (m[0] - p.x) * dn[0] + (m[1] - p.y) * dn[1] }); // > 0: above the curve
   }
-  return { t: best.tR, how: 'kink', c: best.c };
+  if (S.length < 4 || S[0].t >= t0) return fallback;
+  let best = null;
+  for (let tR = S[0].t; tR <= t0 + after + 1e-9; tR += 0.001) {
+    // least squares in c and b: d = c w + b u, w = (tR - t)^3 before tR, u = [t < tR]
+    let sww = 0, swd = 0, suu = 0, sud = 0, swu = 0;
+    for (const x of S) {
+      const w = x.t < tR ? (tR - x.t) ** 3 : 0, u = x.t < tR ? 1 : 0;
+      sww += w * w; swd += w * x.d; suu += u; sud += u * x.d; swu += w * u;
+    }
+    let c = sww > 0 ? swd / sww : 0, b = 0;
+    const det = sww * suu - swu * swu;
+    if (suu > 1 && det > 1e-18) {
+      const c2 = (swd * suu - swu * sud) / det, b2 = (sww * sud - swu * swd) / det;
+      if (b2 >= 0) { c = c2; b = b2; }
+    }
+    if (c < 0) { c = 0; b = suu > 0 ? Math.max(0, sud / suu) : 0; }
+    let e = 0;
+    for (const x of S) { const rr = x.d - (x.t < tR ? c * (tR - x.t) ** 3 + b : 0); e += rr * rr; }
+    if (!best || e < best.e) best = { tR, c, b, e };
+  }
+  const nBefore = S.filter((x) => x.t < best.tR).length;
+  if (nBefore < 2 || best.c * (best.tR - S[0].t) ** 3 < minDev * sigma) return fallback;
+  return { t: best.tR, how: 'kink', c: best.c, b: best.b };
 }
 
 // ---- the bounce vertex ------------------------------------------------------------

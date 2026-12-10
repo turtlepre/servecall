@@ -28,6 +28,7 @@ export const TOSS_MEASURE = Object.freeze({
   minFree60: 12, minFree30: 8, minSpan: 0.35, // free points (at 60 / 30 fps) and their span (s)
   maxRms: 1.2, // px at a 1280 px long side: a worse fit is not a free flight
   maxRun: 0.4, // longest run of same-sign residuals, as a share of the points
+  runFloor: 0.02, // px rms at 1280: below it a fit is exact and its residuals' signs mean nothing
   outCut: 0.4, // m: an apex this far above the picture is not measured
   scaleLo: 0.6, scaleHi: 1.6, // the toss's scale against the scale at the tap's depth
   maxRho: 3, // deg: a flight's gravity this far from the picture's vertical (after the roll refinement)
@@ -227,7 +228,11 @@ export class TossCalib {
     const c = TOSS_MEASURE;
     sd = Math.max(sd || 0.05, 0.01);
     let jump = false, accepted = false;
-    if (!this.flights.length || Math.abs(r - this.roll) <= c.rollJump) {
+    // A flight counts as off the belief only when the difference is also
+    // more than the two uncertainties allow: a belief that rests on one poor
+    // 30 fps flight (sd 0.3 deg) must not turn a good drop (sd 0.04) away.
+    const lim = Math.max(c.rollJump, 3 * Math.hypot(sd, this.rollSd()));
+    if (!this.flights.length || Math.abs(r - this.roll) <= lim) {
       this.flights.push({ r, sd }); accepted = true; this.pendingRoll = null;
     } else if (this.pendingRoll && Math.abs(r - this.pendingRoll.r) <= c.rollAgree) {
       this.flights = [this.pendingRoll, { r, sd }];
@@ -237,6 +242,14 @@ export class TossCalib {
     }
     if (accepted) this._rollBelief();
     return { accepted, jump };
+  }
+
+  // The roll belief's sd (deg): the flights' weights plus the reading's 1 deg.
+  rollSd() {
+    let sw = 0;
+    for (const fl of this.flights) sw += 1 / (fl.sd * fl.sd);
+    if (this.sensor && !this.disagreed.roll) sw += 1;
+    return sw > 0 ? 1 / Math.sqrt(sw) : Infinity;
   }
 
   // The roll from the flights (weighted), with the set-up's reading as a weak start.
@@ -395,8 +408,34 @@ export function measureFlight(cal, res, { sigma = 0.5, period = 1 / 60, fps = 60
   let win = rp.slice(start).filter((p) => p.t >= tStart + trim);
   if (win.length < minFree - 2) win = rp.slice(start);
   const wspan = win[win.length - 1].t - win[0].t;
-  const fit = robustFit(win, flightOpts(cal, sigma, wspan));
+  let fit = robustFit(win, flightOpts(cal, sigma, wspan));
   if (!fit) { out.why = 'fit'; return out; }
+  // A frame a millisecond or two after the contact still lies within the
+  // tracker's reach of the toss's curve and becomes the last free point; at
+  // the end of the window it bends the fit (apex time and height) toward it.
+  // Left out and predicted from the others, the hit ball is far off: it is
+  // then the hit ball's first sighting.
+  let hit0 = null;
+  if (res.end === 'contact' && win.length > minFree) {
+    const last = win[win.length - 1], w2 = win.slice(0, -1);
+    const f2 = robustFit(w2, flightOpts(cal, sigma, w2[w2.length - 1].t - w2[0].t));
+    if (f2) {
+      const m = f2.model([last.t]);
+      if (Math.hypot(m[0] - last.x, m[1] - last.y) > Math.max(6 * f2.rms, 3 * sigma * cal.px)) { fit = f2; win = w2; hit0 = last; }
+    }
+  }
+  // the release (approximate: shown on screen only when its change point was
+  // found). When the window still reaches back to it, fit again from just
+  // after it: the hand's last frames (its jerk, the fingers over the ball)
+  // bend a window that ends soon after the apex.
+  let rl = releaseTime(rp, fit, rp[i0].t, period, { sigma });
+  if (rl.how === 'kink' && fit.pts[0].t < rl.t + period / 2) {
+    const win2 = win.filter((p) => p.t >= rl.t + period / 2);
+    if (win2.length >= minFree - 2 && win2[win2.length - 1].t - win2[0].t >= c.minSpan) {
+      const f2 = robustFit(win2, flightOpts(cal, sigma, win2[win2.length - 1].t - win2[0].t));
+      if (f2) { fit = f2; rl = releaseTime(rp, fit, rp[i0].t, period, { sigma }); }
+    }
+  }
   out.fit = fit; out.rms = fit.rms; out.n = fit.n; out.rho = fit.rho / DEG; out.eps = fit.eps;
   const ap = apexOf(fit);
   if (!ap) { out.why = 'fit'; return out; }
@@ -411,16 +450,14 @@ export function measureFlight(cal, res, { sigma = 0.5, period = 1 / 60, fps = 60
     for (let t = t0; t <= t1 + 1e-9; t += step) o.push(out.px(t));
     return o;
   };
-  // release (approximate: shown on screen only when its change point was found)
-  const rl = releaseTime(rp, Math.max(start, 0), rp.length - 1, period);
   const stR = stateAt(fit, rl.t), R = locate(stR);
   out.release = { t: rl.t, Z: R.Z, Y: R.Y, how: rl.how, x: stR.x, y: stR.y };
   if (rl.how !== 'kink') out.flags.push('releaseHalf');
   // the contact (geometry §5.4)
   let tc = null, half = 0, from = null;
   if (res.end === 'contact') {
-    const tLast = res.tLo ?? rp[rp.length - 1].t;
-    const hits = (res.hits || []).map((h) => { const [x, y] = rc.to(h.x, h.y); return { t: h.t, x, y }; });
+    const tLast = hit0 ? win[win.length - 1].t : res.tLo ?? rp[rp.length - 1].t;
+    const hits = (hit0 ? [{ t: hit0.t, x: hit0.x, y: hit0.y }] : []).concat((res.hits || []).map((h) => { const [x, y] = rc.to(h.x, h.y); return { t: h.t, x, y }; }));
     if (hits.length >= 2) {
       // a straight line through the hit ball's sightings meets the toss's curve
       const n = hits.length, mt = hits.reduce((s, h) => s + h.t, 0) / n;
@@ -433,7 +470,11 @@ export function measureFlight(cal, res, { sigma = 0.5, period = 1 / 60, fps = 60
       for (let t = tLast; t <= hits[0].t + 1e-9; t += 0.0005) { const d = gap(t); if (d < bd) { bd = d; bt = t; } }
       tc = bt; half = 0.001; from = 'extrapolated';
     } else if (hits.length === 1) {
-      tc = hits[0].t - period / 2; half = period / 2; from = 'gap';
+      // one sighting: the contact is somewhere between the last free point and
+      // it. Geometry §5.4's t_next - period/2 assumes the frame before the
+      // sighting saw the ball; when the racket hid it there (or the frame was
+      // dropped) the middle of the whole unseen span is the better guess.
+      tc = (tLast + hits[0].t) / 2; half = (hits[0].t - tLast) / 2; from = 'gap';
       if (hits[0].t - tLast > 1.5 * period) out.flags.push('contactGap');
     } else {
       tc = tLast + period / 2; half = period / 2; from = 'track-end';
@@ -472,7 +513,10 @@ export function measureFlight(cal, res, { sigma = 0.5, period = 1 / 60, fps = 60
   const sRef = cal.refScale();
   const dark = free.filter((p) => p.pk !== undefined);
   if (cut > c.outCut) out.why = 'out';
-  else if (!(fit.rms <= c.maxRms * cal.px * Math.max(1, sigma / (0.5 * cal.px))) || longestRun(fit) > c.maxRun) out.why = 'fit';
+  // (the residual runs only of a fit that is not exact: noise-free points
+  // leave residuals of a thousandth of a pixel whose signs follow the
+  // integration step, not the flight)
+  else if (!(fit.rms <= c.maxRms * cal.px * Math.max(1, sigma / (0.5 * cal.px))) || (fit.rms > c.runFloor * cal.px && longestRun(fit) > c.maxRun)) out.why = 'fit';
   else if (sRef !== null && !res.calibrating && (ap.sc < c.scaleLo * sRef || ap.sc > c.scaleHi * sRef)) out.why = 'sideways';
   else if (Math.abs(fit.eps) > c.maxEps) out.why = 'sideways';
   else if (A.Y !== null && Math.abs(A.Y) > c.far) out.why = 'far';

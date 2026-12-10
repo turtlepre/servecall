@@ -41,6 +41,8 @@ export const TOSS_TRACK = Object.freeze({
   settle: 0.4, settleDrop: 1.5,
   rebound: 0.5, reboundWindow: 0.3, // m, s: a tail that came up from the ground
   catchUp: 0.6, catchSide: 0.35, // m: where a slowed ball is a caught one
+  catchTop: 2.6, // m: no hand catches a ball higher above the court
+  catchAir: 0.5, // m: a dropped ball stopped higher above the court (by its prediction) was caught
   follow: 0.3, // s of points the prediction is fitted on
   trim: 0.05, // s: the start of a free tail left out of the gate (the hand)
   bounceAfter: 6, bounceWait: 0.35, // points (s) after a drop's bounce
@@ -67,6 +69,7 @@ export class TossTracker {
     this.nextId = 1;
     this.quietUntil = -Infinity;
     this.settleDrop = false;
+    this.dropEnd = null; // where the last dropped ball was last seen { t, x, y, k, off (its scale outside the gate) }
     this.lastT = undefined;
     this.period = 1 / 30;
     this.dts = [];
@@ -128,7 +131,7 @@ export class TossTracker {
     }
     const k = this._gravity(f);
     const [gx, gy] = this.ground || [this.W / 2, this.H];
-    return { k, z: (x, y) => (gy - y) / k, fb: (x) => this.courtSide * (x - gx) / k };
+    return { k, z: (x, y, kk = k) => (gy - y) / kk, fb: (x) => this.courtSide * (x - gx) / k };
   }
 
   // Is a free tail a toss? { ok, far, k, hA, h0, fbA, g }
@@ -233,19 +236,52 @@ export class TossTracker {
     const keepGap = Math.max(0.1, 3.2 * this.period);
     this.tracks = this.tracks.filter((tr) => t - tr.pts[tr.pts.length - 1].t <= (tr.pts.length === 1 ? 1.6 * this.period : keepGap));
     if (this.tracks.length > c.maxTracks) this.tracks = this.tracks.sort((a, b) => b.pts.length - a.pts.length).slice(0, c.maxTracks);
-    // a track becomes the toss
-    if ((!this.toss || this.toss.done) && t >= this.quietUntil) {
+    // a track becomes the toss; while the toss followed is off the server's
+    // plane (its scale outside the measurement's gate: a ball flown on the
+    // next court), a toss in that plane takes over (the server's toss that
+    // went up meanwhile would be missed otherwise). The scale is the one of
+    // the fit so far: at the gate a short tail's gravity is too rough for it
+    // (25-50 % at 5-8 points). It counts outside the distances a new tail
+    // must show too (a lob's rebound 13 m away, whose fit _gravity calls no
+    // gravity at all once it has its points).
+    const cur = this.toss && !this.toss.done ? this.toss : null;
+    const off = (k) => !!(this.geo && this.geo.offScale && this.geo.offScale(k));
+    const kFit = (f) => {
+      const [ax, ay] = accOf(f);
+      return ay > 0 && Math.atan2(Math.abs(ax), ay) / DEG <= this.cfg.downTol ? Math.hypot(ax, ay) / 9.81 : 0;
+    };
+    const offOnly = !!(cur && cur.state === 'follow' && cur.tr.pts.length - cur.i0 >= 12 && off(kFit(cur.fit)));
+    if ((!cur || offOnly) && t >= this.quietUntil) {
       let best = null, others = 0;
+      const D = this.dropEnd;
       for (const tr of this.tracks) {
         if (tr.pts[tr.pts.length - 1].t !== t) continue;
+        // the rebound of the last drop: a track that begins where that ball
+        // was last seen, soon after (its bounce is in the drop's own track,
+        // so the ground check on this track's points cannot see it)
+        const p0 = tr.pts[0];
+        const fromDrop = !!(D && p0.t > D.t && p0.t - D.t < 0.3 && Math.hypot(p0.x - D.x, p0.y - D.y) < D.k * (0.3 + 6 * (p0.t - D.t)));
+        if (fromDrop && !D.off) continue;
         const f = this._freeTail(tr);
         if (!f) continue;
         const cl = this._classify(tr, f);
-        if (!cl.ok) continue;
+        if (!cl.ok || (offOnly && off(cl.k))) continue;
+        // a ball that landed off the server's plane (a lob) may land beside
+        // the spot in the picture: only a tail in that plane starts there then
+        if (fromDrop && off(cl.k)) continue;
         others++;
-        if (!best || f.n > best.f.n) best = { tr, f, cl };
+        // a tail in the server's plane before one off it (a lob beside the
+        // spot in the picture), else the longest
+        const o = off(cl.k);
+        if (!best || (o !== best.o ? !o : f.n > best.f.n)) best = { tr, f, cl, o };
       }
       if (best) {
+        if (cur) {
+          // the far flight is dropped here without an event (not the
+          // server's ball: a lob beside the spot, or a second ball moved by
+          // the hand), and without the settle that would hold the toss back
+          cur.done = true;
+        }
         this.toss = {
           tr: best.tr, fit: best.f, i0: best.f.i0, k: best.cl.k, cl: best.cl, misses: 0, slowed: [], hits: [], done: false,
           start: t, others: others - 1, state: 'follow', gaps: 0, maxGap: 0, lastSeen: t,
@@ -262,10 +298,22 @@ export class TossTracker {
     const last = P[P.length - 1], gap = t - last.t;
     const pr = this._predict(T, t);
     const gate = 4 * px + 3 * pr.rms + 40 * px * gap;
+    // Back from above the picture, the whole free flight's curve predicts
+    // better than its last points' (their curvature, x's above all, is rough
+    // over the time unseen): a candidate near either is the toss ball.
+    const full = T.above !== undefined ? posAt(T.fit, t) : null;
     let best = -1, bd = gate;
-    cands.forEach((cd, i) => { const d = Math.hypot(cd.x - pr.q[0], cd.y - pr.q[1]); if (d < bd) { bd = d; best = i; } });
+    cands.forEach((cd, i) => {
+      let d = Math.hypot(cd.x - pr.q[0], cd.y - pr.q[1]);
+      if (full) d = Math.min(d, Math.hypot(cd.x - full[0], cd.y - full[1]));
+      if (d < bd) { bd = d; best = i; }
+    });
     const k = this._gravity(T.fit) || T.k;
-    if (best >= 0 && !T.hits.length && T.slowed.length === 0) {
+    // a slow first sighting not yet followed by a fast one (below) does not
+    // stop the toss being followed: it was not the hit ball
+    const tentative = T.hits.length === 1 && T.hits[0].slow;
+    if (best >= 0 && (!T.hits.length || tentative) && T.slowed.length === 0) {
+      if (tentative) T.hits = [];
       used.add(best);
       P.push(point(cands[best]));
       if (gap > 1.5 * this.period) { T.gaps++; T.maxGap = Math.max(T.maxGap, gap); }
@@ -276,24 +324,52 @@ export class TossTracker {
     } else {
       T.misses++;
       const v = velAt(T.fit, t);
-      // a caught ball: slowed, above the parabola, beside it, while falling
+      // Unseen while its prediction is already under the court: it was
+      // dropped and the bounce is hidden (a ball can be hidden from above the
+      // drop rule's height down to the court). What shows up next is the
+      // rebound rising, which would pass for a slowed (caught) ball and end
+      // the toss with the short settle, after which the rebound becomes a
+      // toss of its own. The bounce rules take it from here: a rebound seen
+      // within their window, else a drop with its bounce unseen.
+      if (v[1] > 0 && T.cl.g && T.cl.g.z(pr.q[0], pr.q[1], this._gravity(T.fit) || T.k) < 0) {
+        T.state = 'bounce';
+        T.bounce = { inPts: [], outPts: [], bounced: false, tDecided: t };
+        return this._followBounce(T, t, cands, used, point, out);
+      }
+      // a caught ball: slowed, above the parabola, beside it, while falling,
+      // and not above the last free point by more than catchUp (from the
+      // parabola that would grow with the frames missed: at 15 fps the hand
+      // is too far above it a frame later). The hit ball's first sighting can
+      // look the same: it may still be taken as that below, and the next
+      // frame tells them apart.
+      // A hand catches no higher than catchTop above the court.
+      const slowedNow = new Set();
       cands.forEach((cd, i) => {
         if (used.has(i)) return;
         const dy = cd.y - pr.q[1], dx = cd.x - pr.q[0];
-        if (Math.abs(dx) <= c.catchSide * k && dy < -gate * 0.5 && dy >= -c.catchUp * k && v[1] > 0) {
-          T.slowed.push({ t, x: cd.x, y: cd.y }); used.add(i);
+        const reach = !T.cl.g || T.cl.g.z(cd.x, cd.y, k) <= c.catchTop;
+        if (Math.abs(dx) <= c.catchSide * k && dy < -gate * 0.5 && cd.y >= last.y - c.catchUp * k && v[1] > 0 && reach) {
+          T.slowed.push({ t, x: cd.x, y: cd.y }); used.add(i); slowedNow.add(i);
         }
       });
       // the hit ball: far from the parabola, as fast as a hit; the first
-      // sighting within hitReach of the last free point, each later one on
-      // the straight line of the ones before (one per frame)
+      // sighting within hitReach of the last free point (up to 3 frames
+      // hidden by the racket before the contact), each later one on the
+      // straight line of the ones before (one per frame)
       const H = T.hits, prevH = H.length ? H[H.length - 1] : null;
-      let bi = -1, bs = Infinity, bsp = 0;
+      let bi = -1, bs = Infinity, bsp = 0, slow = false;
       cands.forEach((cd, i) => {
-        if (used.has(i)) return;
+        if (used.has(i) && !(slowedNow.has(i) && !prevH)) return;
         if (!prevH) {
           const d = Math.hypot(cd.x - last.x, cd.y - last.y), sp = d / Math.max(1e-3, t - last.t) / k;
-          if (sp >= c.hitSpeed && d <= c.hitReach * k && t - last.t <= 3.5 * this.period && d < bs) { bs = d; bi = i; bsp = sp; }
+          if (d > c.hitReach * k || t - last.t > 4.5 * this.period) return;
+          if (sp >= c.hitSpeed) { if (slow || d < bs) { bs = d; bi = i; bsp = sp; slow = false; } return; }
+          // Slower than a hit from the last free point: a contact just
+          // before this frame leaves the hit ball near the point of contact,
+          // and frames hidden by the racket before the contact add time but
+          // no distance. It counts only once a fast second sighting follows
+          // on its line (a lone one is dropped).
+          if (best < 0 && (bi < 0 || slow) && d < bs) { bs = d; bi = i; bsp = sp; slow = true; }
           return;
         }
         if (t - prevH.t > 2.5 * this.period) return;
@@ -304,9 +380,19 @@ export class TossTracker {
         if (H.length === 1) {
           // the second sighting: on from the first, within 45 deg of the way
           // the ball went from the last free point (that step mixes the toss
-          // before the contact with the hit after it, so only its direction)
-          const ux = prevH.x - last.x, uy = prevH.y - last.y, un = Math.hypot(ux, uy);
-          if (!(un > 0) || (dx * ux + dy * uy) / (d * un) < Math.SQRT1_2) return;
+          // before the contact with the hit after it, so only its direction).
+          // After a slow first sighting that step is the toss's own fall
+          // while the racket hid it, which says nothing of the hit's way: the
+          // speed alone confirms it.
+          if (!prevH.slow) {
+            const ux = prevH.x - last.x, uy = prevH.y - last.y, un = Math.hypot(ux, uy);
+            if (!(un > 0) || (dx * ux + dy * uy) / (d * un) < Math.SQRT1_2) return;
+            // and at least as fast as that step (0.8 of it for the hit
+            // ball's depth changing): the step holds the slow toss before
+            // the contact, so the hit ball beats it; another ball crossing
+            // the way (a lob behind) need not
+            if (d / Math.max(1e-3, t - prevH.t) < 0.8 * un / Math.max(1e-3, prevH.t - last.t)) return;
+          }
           e = d;
         } else {
           const from = H[H.length - 2];
@@ -317,7 +403,14 @@ export class TossTracker {
         }
         if (e < bs) { bs = e; bi = i; bsp = sp; }
       });
-      if (bi >= 0) { const cd = cands[bi]; H.push({ t, x: cd.x, y: cd.y, sp: bsp, streak: !!cd.streak }); used.add(bi); }
+      if (bi >= 0) {
+        const cd = cands[bi];
+        const dx = (cd.x - pr.q[0]) / k, dy = (cd.y - pr.q[1]) / k;
+        H.push({ t, x: cd.x, y: cd.y, sp: bsp, streak: !!cd.streak, slow, off: Math.hypot(dx, dy), dx, dy, slowed: slowedNow.has(bi) });
+        used.add(bi);
+        // a second sighting on the line: the first was the hit ball, not a slowed one
+        if (H.length === 2) T.slowed = T.slowed.filter((q) => q.t !== H[0].t);
+      } else this._settleLone(T, t);
     }
     this._decide(T, t, out);
   }
@@ -328,21 +421,48 @@ export class TossTracker {
     const P = T.tr.pts;
     const lastIn = B.inPts.length ? B.inPts[B.inPts.length - 1] : P[P.length - 1];
     if (!B.bounced) {
-      const pr = posAt(T.fit, t), v = velAt(T.fit, t);
-      const gate = 6 * px + 3 * T.fit.rms + 40 * px * (t - lastIn.t);
-      let best = -1, bd = gate, up = -1, ud = Infinity;
+      // the fall predicted from a quadratic on its last 0.3 s (perspective
+      // bends a long fall away from one parabola, more so on a tilted phone)
+      const F = B.inPts.length ? P.concat(B.inPts) : P;
+      let j = F.length - 1;
+      while (j > 0 && F[F.length - 1].t - F[j - 1].t <= c.follow) j--;
+      const g = F.length - j >= 5 ? fitQuad(F, j, F.length - 1, F[F.length - 1].t) : null;
+      const f = g || T.fit;
+      const pr = posAt(f, t), v = velAt(f, t);
+      const gate = 6 * px + 3 * f.rms + 40 * px * (t - lastIn.t);
+      // Still well above the court (by its prediction), a ball cannot have
+      // bounced: one that stopped above its fall was caught low, after the
+      // drop rule took it for dropped (a catch 0.4 m or more below the first
+      // free point).
+      const air = !!(T.cl.g && T.cl.g.z(pr[0], pr[1], this._gravity(T.fit) || k) > c.catchAir);
+      let best = -1, bd = gate, up = -1, ud = Infinity, sl = -1, sd = Infinity;
       cands.forEach((cd, i) => {
         const d = Math.hypot(cd.x - pr[0], cd.y - pr[1]);
         if (d < bd) { bd = d; best = i; }
-        // a sighting above the last one near it: it bounced between frames
         const dx = Math.abs(cd.x - lastIn.x), rise = lastIn.y - cd.y;
-        if (rise > -2 * px && cd.y < pr[1] - gate && dx < 0.6 * k && rise < v[1] * (t - lastIn.t) + 0.6 * k) {
+        if (air) {
+          // the catch rule of the free flight: beside the fall, above it,
+          // and not above the last sighting by more than catchUp
+          if (cd.y < pr[1] - gate && Math.abs(cd.x - pr[0]) <= c.catchSide * k && cd.y >= lastIn.y - c.catchUp * k && d < sd) { sd = d; sl = i; }
+          return;
+        }
+        // a sighting above the fall's prediction near the last one: it
+        // bounced between frames. It may still be below the last sighting
+        // (a bounce just before this frame), and it is no higher above it
+        // than a rebound gets in the time (a ball held still near the ground,
+        // as a second ball in the hand, is not taken for it).
+        if (cd.y < pr[1] - gate && dx < 0.6 * k && rise < 0.9 * v[1] * (t - lastIn.t) + 0.1 * k) {
           const s = dx + Math.abs(rise);
           if (s < ud) { ud = s; up = i; }
         }
       });
       if (best >= 0) { used.add(best); B.inPts.push({ ...point(cands[best]), phase: 'fall' }); }
       else if (up >= 0) { used.add(up); B.bounced = true; B.tBounce = t; B.outPts.push({ ...point(cands[up]), phase: 'out' }); }
+      else if (sl >= 0) {
+        used.add(sl);
+        T.slowed.push({ t, x: cands[sl].x, y: cands[sl].y });
+        if (T.slowed.length >= 2) return this._end(T, t, out, 'catch', { tEnd: T.slowed[0].t - this.period / 2, tLo: lastIn.t, tHi: T.slowed[0].t, seen: true });
+      }
     } else {
       const O = B.outPts, lo = O[O.length - 1];
       let q;
@@ -380,26 +500,57 @@ export class TossTracker {
       return;
     }
     const gap = t - last.t;
-    // 3. above the picture: wait
-    if (!inView && q[1] < 0) {
+    // 3. above the picture (or at its top edge, where a ball is not found
+    // yet): wait
+    if (q[1] < 8 * this.px) {
+      T.above = t;
       if (gap > c.topWait) this._end(T, t, out, 'lost', { why: 'out' });
       return;
     }
-    // 4. nothing more until it has been unseen for a moment
-    if (gap < c.endWait) return;
-    // 5. contact, seen
+    // the time unseen, counted from the return into the picture: a ball back
+    // from above the top gets the same time to be found again as one hidden
+    // in the picture (ended at once, a high toss was lost as it came back)
+    const unseen = T.above !== undefined ? t - Math.max(last.t, T.above) : gap;
+    // 4. nothing more until it has been unseen for a moment (at least as
+    // long as a first hit sighting is looked for)
+    if (unseen < Math.max(c.endWait, 4.5 * this.period)) return;
+    // 5. contact, seen (a lone slow sighting waits for its second one)
+    if (T.hits.length === 1 && T.hits[0].slow) {
+      if (t - T.hits[0].t <= 2.5 * this.period) return;
+      this._settleLone(T, t);
+    }
     if (T.hits.length) return this._end(T, t, out, 'contact', { seen: true, tEnd: (last.t + T.hits[0].t) / 2, tLo: last.t, tHi: T.hits[0].t });
     const tNext = last.t + this.period;
     // 6. contact, unseen: falling with the last point well above the release
     if (v[1] > 0 && dh >= 0.15) return this._end(T, t, out, 'contact', { seen: false, tEnd: (last.t + tNext) / 2, tLo: last.t, tHi: tNext });
     // 7. it left the picture: below (a drop) or to a side (unknown)
     if (!inView) return this._end(T, t, out, q[1] >= this.H ? 'drop' : 'unknown', { tEnd: null, seen: false });
-    // 8. hidden too long
-    if (gap >= c.maxGap) {
+    // 8. hidden too long (not found again after leaving the top: out)
+    if (unseen >= c.maxGap) {
       const after = P.slice(T.i0).filter((p) => p.t > f.tref - f.y[1] / (2 * f.y[2])).length;
       if (v[1] > 0 && after >= 3) return this._end(T, t, out, 'unknown', { tEnd: null, seen: false });
-      this._end(T, t, out, 'lost', { why: 'hidden' });
+      // last seen still rising but within 0.15 s of its apex, well above the
+      // release: a free ball would be back in sight by now (it falls 0.4 m
+      // from the apex in this time, the prediction is in the picture), so it
+      // was hit before its apex and the hit ball went unseen
+      if (T.above === undefined && v[1] <= 0 && -v[1] / k < 1.5 && dh >= 0.15) return this._end(T, t, out, 'contact', { seen: false, tEnd: (last.t + tNext) / 2, tLo: last.t, tHi: tNext });
+      this._end(T, t, out, 'lost', { why: T.above !== undefined && last.t < T.above ? 'out' : 'hidden' });
     }
+  }
+
+  // A slow first hit sighting no second one followed (the ball left the
+  // picture): kept as the hit's one sighting when it is well off the toss's
+  // way and not where a caught one would be: 0.15 m or more from where the
+  // toss ball would be (the hit ball 4 ms after the contact, with the racket
+  // hiding the frames before it, was 0.18 m off), or nearer but gone toward
+  // the court more than up or down (a serve's way: 0.13-0.15 m off a few ms
+  // after the contact at 30 fps); dropped otherwise.
+  _settleLone(T, t) {
+    const H = T.hits;
+    if (H.length !== 1 || !H[0].slow || t - H[0].t <= 2.5 * this.period) return;
+    const h = H[0], court = this.courtSide * (h.dx ?? 0);
+    if (!h.slowed && (h.off >= 0.15 || (court >= 0.06 && court >= 2 * Math.abs(h.dy ?? 0)))) h.slow = false;
+    else T.hits = [];
   }
 
   _end(T, t, out, end, extra) {
@@ -407,6 +558,12 @@ export class TossTracker {
     T.done = true;
     const drop = end === 'drop';
     this.quietUntil = t + (drop ? c.settleDrop : c.settle);
+    if (drop) {
+      const B = T.bounce, P = T.tr.pts;
+      const lp = B && B.outPts.length ? B.outPts[B.outPts.length - 1] : B && B.inPts.length ? B.inPts[B.inPts.length - 1] : P[P.length - 1];
+      const kd = this._gravity(T.fit) || T.k;
+      this.dropEnd = { t: lp.t, x: lp.x, y: lp.y, k: kd, off: !!(this.geo && this.geo.offScale && this.geo.offScale(kd)) };
+    }
     // after a drop the tracks are kept (a rebound must be seen rising from the court)
     if (!drop) this.tracks = [];
     out.push(this._result(T, end, t, extra));
