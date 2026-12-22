@@ -68,14 +68,14 @@ export class TossPipeline {
     const f = focalFor(W, H, hfov ?? 67);
     const sens = sensor && Number.isFinite(sensor.pitch) && Number.isFinite(sensor.roll) ? { pitch: sensor.pitch, roll: sensor.roll } : null;
     const tap = [taps[0].x, taps[0].y];
-    let line = null, from = null, need = null, why = null, tint = 0;
+    let line = null, from = null, need = null, why = null, look = null;
     if (taps.length >= 2) { line = [tap, [taps[1].x, taps[1].y]]; from = 'taps'; }
     else {
       const one = oneTapLine(f, W, H, tap, sens?.pitch ?? 0, sens?.roll ?? 0);
       if (frame) {
         const s = frame.w / W;
         const sn = this._snapSetup({ data: frame.rgba, width: frame.w, height: frame.h }, tap.map((v) => v * s), one, s);
-        if (sn) { line = [sn.a.map((v) => v / s), sn.b.map((v) => v / s)]; from = 'snap'; tint = sn.tint; }
+        if (sn) { line = [sn.a.map((v) => v / s), sn.b.map((v) => v / s)]; from = 'snap'; look = { tint: sn.tint, width: sn.width.map((v) => v / s) }; }
       }
       if (!line) { line = one; from = 'one-tap'; need = 'tap2'; why = 'noLine'; }
     }
@@ -88,7 +88,7 @@ export class TossPipeline {
     this.bumpHold = null;
     this.stopped = false;
     this.watchFrom = from === 'snap';
-    this.watchTint = tint; // the line's own colour (_watch)
+    this.watchLook = look; // the line's own colour and widths (_watch)
     this.lastNowT = -Infinity;
     this.slowSince = this.stride === 2 ? -Infinity : null;
     this.sigmas = [];
@@ -542,17 +542,17 @@ export class TossPipeline {
       // Moved or hidden. Where the line runs up the picture behind the server
       // (the tap near the bottom: landscape, a phone tilted up) the legs cover
       // it, and a leg beside it is a straight bright band as well: from here on
-      // only bands of the line's own colour count.
-      const tint = [this.watchTint, WATCH.tint];
-      now = look({ ...near, tint });
-      if (!now) { now = look({ wide: true, sweep: 20, tint }); whole = !!now; }
+      // only bands of the line's own colour and width count.
+      const own = { tint: [this.watchLook.tint, WATCH.tint], width: this.watchLook.width.map((v) => v * s) };
+      now = look({ ...near, ...own });
+      if (!now) { now = look({ wide: true, sweep: 20, ...own }); whole = !!now; }
       if (!now) return; // the body or the shoes over the line: skipped
     }
     if (now.still) {
       this.watchPend = null;
       // its colour follows the light, slowly: a leg may lie just in its place
-      const d = WATCH.drift * this.watchTint;
-      this.watchTint += Math.min(d, Math.max(-d, now.tint - this.watchTint));
+      const own = this.watchLook, d = WATCH.drift * own.tint;
+      own.tint += Math.min(d, Math.max(-d, now.tint - own.tint));
       return;
     }
     const { na, nb, shift } = now;

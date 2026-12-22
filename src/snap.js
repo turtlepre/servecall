@@ -1170,9 +1170,13 @@ export function snapBackCourt(img, pts, { uv = BACK_UV, radius = 14, samples = 2
 // `tint`: [value, tolerance], only bands of this colour count (blue over red
 // in the band's middle, within that share of the value): a leg beside the line
 // is a straight band as well, but redder than the white line under any lamp.
-// Returns { a, b, rms, support, turned, tint } with a and b the projections of
-// the given points onto the found line and tint its own colour, or null.
-export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, wide = false, maxRms = 1.0, tint = null } = {}) {
+// `width`: the line's width in px at a and at b, only bands within 30 % plus 1
+// px of it count: the line narrows toward its vanishing point, a leg in white
+// trousers does not.
+// Returns { a, b, rms, support, turned, tint, width } with a and b the
+// projections of the given points onto the found line, tint its own colour and
+// width its own widths there, or null.
+export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, wide = false, maxRms = 1.0, tint = null, width = null } = {}) {
   const get = sampler(img);
   const step = wide ? 1 : 0.5; // px (the whole width at half the cost)
   const minSupport = Math.max(6, Math.round(samples * 0.45));
@@ -1198,8 +1202,10 @@ export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, 
       const nS = Math.round((s1 - s0) / step) + 1;
       const prof = new Array(nS);
       for (let i = 0; i < nS; i++) prof[i] = get(px + nx * (s0 + i * step), py + ny * (s0 + i * step));
+      const want = width ? width[0] + (width[1] - width[0]) * f : 0;
       for (const bd of bands(prof)) {
-        const sc = s0 + bd.pos * step;
+        const sc = s0 + bd.pos * step, across = bd.width * step;
+        if (width && Math.abs(across - want) > 0.3 * want + 1) continue;
         let red = 0, blue = 0;
         for (let q = -bd.width / 4; q <= bd.width / 4; q++) {
           const o = 4 * (Math.floor(py + ny * (sc + q * step)) * img.width + Math.floor(px + nx * (sc + q * step)));
@@ -1207,7 +1213,7 @@ export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, 
         }
         const col = blue / Math.max(1, red);
         if (tint && Math.abs(col - tint[0]) > tint[1] * tint[0]) continue;
-        points.push({ x: px + nx * sc, y: py + ny * sc, i: k, contrast: bd.contrast, tint: col });
+        points.push({ x: px + nx * sc, y: py + ny * sc, i: k, contrast: bd.contrast, tint: col, width: across });
       }
     }
     const fit = bestLine(points, [ux, uy], minSupport);
@@ -1225,5 +1231,15 @@ export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, 
   if (!best) return null;
   const L = best.line, ux = L.ny, uy = -L.nx;
   const onLine = (p) => { const s = (p[0] - L.px) * ux + (p[1] - L.py) * uy; return [L.px + ux * s, L.py + uy * s]; };
-  return { a: onLine(a), b: onLine(b), rms: best.rms, support: best.support, turned, tint: median(best.points.map((p) => p.tint)) };
+  return { a: onLine(a), b: onLine(b), rms: best.rms, support: best.support, turned, tint: median(best.points.map((p) => p.tint)), width: endWidths(best.points, samples) };
+}
+
+// The width of a line at its two ends, from its bands ({ i, width }): a
+// straight line through them by the median of the pairwise slopes (far up the
+// picture the line fades, and a band there may belong to something else).
+function endWidths(P, samples) {
+  const slopes = [];
+  for (const p of P) for (const q of P) if (q.i > p.i) slopes.push((q.width - p.width) / (q.i - p.i));
+  const m = median(slopes), at0 = median(P.map((p) => p.width - m * p.i));
+  return [at0, at0 + m * (samples - 1)];
 }

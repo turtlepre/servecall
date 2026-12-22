@@ -476,24 +476,43 @@ section('line watch', () => {
     check(`line watch: a player standing on the line, walking across it and 2 m along it: no line-watch event`, line.length === 0, fmtLine(line));
   }
   // the phone tilted up 12 deg: the tap near the bottom, the watched line runs
-  // up the picture behind the legs of the server standing on it; a 3 deg turn
-  // is seen once the server has left
+  // up the picture behind the legs (in white trousers) of the server standing
+  // on it; a 3 deg turn is seen once the server has left
   {
     const up = rec.moved({ dpitch: 12 });
     const pic = picture('up12', up, 'REC'), turned = picture('up12turn3', up.moved({ dyaw: 3 }), 'REC');
-    const { line, setupRes } = watchRun({ pic0: pic, move: { at: 5, pic: turned }, until: 8, step: 2, prims: (t) => (t < 0.5 || t > 5 ? [] : bodyAt([0, 0.2])) });
-    check(`line watch: a phone tilted up 12 deg, the server standing on the line: no line-watch event, a 3 deg turn stops it`, setupRes.from === 'snap' && line.length === 1 && !line[0].ok && line[0].at > 5, `${setupRes.from} ${fmtLine(line)}`);
+    const trousers = bodyAt([0, 0.2]).map((p) => (p.kind === 'capsule' && p.a[2] < 0.1 ? { ...p, r: 0.075, col: [232, 232, 230] } : p));
+    const { line, setupRes } = watchRun({ pic0: pic, move: { at: 5, pic: turned }, until: 8, step: 2, prims: (t) => (t < 0.5 || t > 5 ? [] : trousers) });
+    check(`line watch: a phone tilted up 12 deg, the server in white trousers standing on the line: no line-watch event, a 3 deg turn stops it`, setupRes.from === 'snap' && line.length === 1 && !line[0].ok && line[0].at > 5, `${setupRes.from} ${fmtLine(line)}`);
   }
-  // a leg beside the covered line is a straight bright band too, of another colour
+  // a leg beside the covered line is a straight bright band too, of another
+  // colour or, in white trousers, of another width: the line narrows with distance
   {
-    const rgba = new Uint8ClampedArray(PW * PH * 4);
-    const bandAt = (x0, x1, y0, y1, c) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) for (let i = 0; i < 3; i++) rgba[4 * (y * PW + x) + i] = c[i]; };
-    const img = { data: rgba, width: PW, height: PH }, q = [[180, 610], [180, 330]];
-    bandAt(0, PW, 0, PH, [70, 100, 150]); bandAt(178, 182, 320, 380, [230, 230, 230]); bandAt(190, 197, 320, 620, [206, 160, 128]);
-    const leg = snapSideLine(img, ...q), own = snapSideLine(img, ...q, { tint: [1, 0.15] });
-    bandAt(178, 182, 380, 620, [230, 230, 230]);
-    const line = snapSideLine(img, ...q, { tint: [1, 0.15] });
-    check(`snapSideLine: \`tint\` keeps to the line's colour: a leg beside the covered line is found without it only`, Math.abs(leg?.a[0] - 193.5) < 0.1 && Math.abs(leg.tint - 128 / 206) < 0.01 && own === null && Math.abs(line?.a[0] - 180) < 0.1 && Math.abs(line.tint - 1) < 0.01, `${leg?.a[0].toFixed(2)} ${leg?.tint.toFixed(2)}; ${own?.a[0]}; ${line?.a[0].toFixed(2)} ${line?.tint.toFixed(2)}`);
+    const PIC = [70, 100, 150], WHITE = [230, 230, 230], q = [[180, 610], [180, 330]], own = { tint: [1, 0.15], width: [12, 5] };
+    const shape = (rgba, mid, width, y0, y1, c) => {
+      for (let y = y0; y < y1; y++) {
+        const r = width(y) / 2;
+        for (let x = Math.max(0, Math.floor(mid - r) - 1); x < Math.min(PW, mid + r + 1); x++) {
+          const cover = Math.min(1, Math.max(0, r + 0.5 - Math.abs(x + 0.5 - mid)));
+          for (let i = 0; i < 3; i++) { const o = 4 * (y * PW + x) + i; rgba[o] += cover * (c[i] - rgba[o]); }
+        }
+      }
+    };
+    const narrowing = (y) => 12 - 7 * (610 - y) / 280;
+    const scene = (leg, hidden) => {
+      const rgba = new Uint8ClampedArray(PW * PH * 4); shape(rgba, PW / 2, () => 2 * PW, 0, PH, PIC);
+      shape(rgba, 180.5, narrowing, 320, hidden ? 380 : 620, WHITE);
+      shape(rgba, 199.5, () => leg.w, 320, 620, leg.c);
+      return { data: rgba, width: PW, height: PH };
+    };
+    const at = (sn) => (sn ? sn.a[0].toFixed(1) : 'none');
+    for (const [name, leg, opt] of [['bare', { w: 11, c: [206, 160, 128] }, { tint: own.tint }], ['white trousers', { w: 14, c: WHITE }, { width: own.width }]]) {
+      const look = (img, o) => snapSideLine(img, ...q, { radius: 30, ...o });
+      const hidden = scene(leg, true), any = look(hidden, {}), none = look(hidden, opt), line = look(scene(leg, false), own);
+      check(`snapSideLine: a leg (${name}) beside the covered line is no line of its ${opt.tint ? 'colour' : 'width'}, and the line itself is`,
+        Math.abs(any?.a[0] - 199.5) < 0.1 && none === null && Math.abs(line?.a[0] - 180.5) < 0.1 && Math.abs(line.tint - 1) < 0.01 && Math.abs(line.width[0] - 12) < 1 && Math.abs(line.width[1] - 5) < 1,
+        `${at(any)}, ${at(none)}, ${at(line)} width ${line?.width.map((v) => v.toFixed(1))}`);
+    }
   }
   // a two-tap set-up is not watched
   {
