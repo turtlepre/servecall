@@ -1348,7 +1348,7 @@ function frameTime(now, meta) {
   else if (!state.roughSince) state.roughSince = now;
   else if (!state.roughWarned && now - state.roughSince > 5000) {
     state.roughWarned = true;
-    // (toss mode refuses this clock: a few ms of jitter cost 6-9 cm)
+    // (toss mode refuses this clock: 2 ms of jitter cost 10 cm of height)
     if (isToss()) tossClockRefused();
     else {
       toast('이 브라우저는 프레임 촬영 시각을 알려 주지 않아 라인 근처 판정이 부정확할 수 있습니다. 안드로이드 크롬 최신 버전을 쓰세요.', 9000);
@@ -3105,8 +3105,9 @@ const level = new LevelWatch(); // the phone's tilt (src/level.js)
 const bump = new BumpWatch(); // a tilt of more than 1 degree held 2 s while judging
 const courtSign = () => (settings.tossCourt === 'left' ? -1 : 1);
 const sameSize = (a, b) => !!a && !!b && a[0] === b[0] && a[1] === b[1];
-// The 'now' (display) clock, which toss refuses (5 ms of jitter cost 6-9 cm):
-// it has been the only clock for more than 5 s (frameTime) and still is.
+// The 'now' (display) clock, which toss refuses (2 ms of jitter cost 10 cm of
+// height, with 5 ms hardly a toss is measured): it has been the only clock for
+// more than 5 s (frameTime) and still is.
 const clockRefused = () => state.source === 'camera' && state.roughWarned && state.roughSince > 0;
 const lensCm = () => cmIn($('#tossLens')?.value ?? '', 50, 250);
 
