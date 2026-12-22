@@ -5,7 +5,9 @@
 // The words: the rounding table of the design, and a sweep of about 9 600
 // heights, front/back distances and times plus 2 000 serves on which the
 // spoken line and the card must give the same numbers; a text for every
-// reason a serve, a drop or a tap can fail. The history: counts that come
+// reason a serve, a drop or a tap can fail. The tilt: readings built from a
+// pitch and a roll, and the gravity of the toss simulator's cameras, which
+// must read in the engine's convention. The history: counts that come
 // out exact when records are taken out again, the court-side flip (and a
 // second flip, and one after [기록 지우기]), the set sentence, and the CSV,
 // which without toss practice is byte for byte the file v3.2 wrote.
@@ -21,6 +23,7 @@ import {
   emptyEntry, countToss, count, tossMean, tossSd, sumEntries, dayKey, dayBefore, setSentence, historyCSV, buildHistory,
   countInto, emptyHistory, flipTosses, isHistory, daysOf, keyName,
 } from '../src/history.js';
+import { tossCamera, sensorFromCamera, gravityFromCamera } from './tosssim.js';
 
 let failed = 0, passed = 0;
 function check(name, cond, detail = '') {
@@ -233,6 +236,29 @@ const SAID = /^[^0-9()[\]]+$/;
     check(`pitch ${p} roll ${r} at angle ${a} is exact`, !!t && Math.abs(t.pitch - p) < 1e-9 && Math.abs(t.roll - r) < 1e-9 && !t.sideways, JSON.stringify(t));
   }
   check('back tilted up gives + pitch', tiltOf({ x: 0, y: G * Math.cos(rad), z: -G * Math.sin(rad) }, 0).pitch > 0.99);
+  // The engine takes the reading in the convention its simulator's cameras are
+  // checked with: the gravity a phone in such a pose reads, upright and lying
+  // at both screen angles, must come out of tiltOf as that camera's reading.
+  let worst = 0, poses = 0, flagged = 0;
+  for (const [preset, angle] of [['REC', 0], ['LEFTY', 0], ['LAND', 90], ['LAND', 270]]) {
+    for (const [pitch, roll] of [[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2], [2, -2], [-2, 2]]) {
+      const cam = tossCamera({ preset, pitch, roll }), want = sensorFromCamera(cam), t = tiltOf(gravityFromCamera(cam, angle), angle);
+      poses++;
+      if (!t || t.sideways) { flagged++; continue; }
+      worst = Math.max(worst, Math.abs(t.pitch - want.pitch), Math.abs(t.roll - want.roll));
+    }
+  }
+  check(`the simulator's cameras (${poses} poses) read as sensorFromCamera within 0.01 degree`, poses === 28 && flagged === 0 && worst <= 0.01, `worst ${worst}, ${flagged} null or sideways`);
+  // ... and the reading is what the picture shows: a pole seen at the picture's
+  // middle leans by roll, + to the right, and the horizon lies pitch below it.
+  const shown = [[2, 2], [-2, 2], [2, -2]].map(([pitch, roll]) => {
+    const cam = tossCamera({ preset: 'REC', pitch, roll }), up = tossCamera({ preset: 'REC', pitch }), want = sensorFromCamera(cam);
+    const foot = cam.C.map((v, i) => v + 4.5 * cam.fwd[i]), a = cam.project(foot), b = cam.project([foot[0], foot[1], foot[2] + 0.01]);
+    const far = up.project([up.C[0] + 1e6 * up.fwd[0], up.C[1] + 1e6 * up.fwd[1], up.C[2]]);
+    return Math.max(Math.abs(Math.atan2(b[0] - a[0], a[1] - b[1]) / rad - want.roll), Math.abs(Math.atan((far[1] - up.cy) / up.f) / rad - want.pitch));
+  });
+  check('sensorFromCamera is what the picture shows, within 0.01 degree', shown.every((v) => v <= 0.01), shown.join(', '));
+  check('a phone lying at angle 90 in a page held upright is sideways', tiltOf(gravityFromCamera(tossCamera({ preset: 'LAND' }), 90), 0)?.sideways === true);
   const side = tiltOf({ x: G, y: 0, z: 0 }, 0);
   check('sideways is flagged', !!side && side.sideways === true, JSON.stringify(side));
   check('landscape at angle 90 is not sideways', tiltOf({ x: G, y: 0, z: 0 }, 90)?.sideways === false);
