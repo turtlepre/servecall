@@ -117,8 +117,8 @@ export class TossPipeline {
     // A finger can land 6 mm beside the line (60 px of a 720p picture), and a
     // low lens sees the line toward the phone about as wide as the window (0.7
     // m: 40 of 640 px): when nothing is found, one more look, in a wider one.
-    // Without a line the player taps it twice, which costs up to 9 cm of
-    // front/back and the line watch.
+    // Without a line the player taps it twice, which costs the line watch and
+    // some front/back (over 6 cm in one toss of ten, for a finger 0.8 mm off).
     const look = (r) => snapSideLine(img, tapS, b, { radius: r * Math.max(img.width, img.height) / OUT_LONG, sweep: 20 });
     return look(20) ?? look(32);
   }
