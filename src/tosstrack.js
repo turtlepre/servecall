@@ -347,10 +347,12 @@ export class TossTracker {
       // is too far above it a frame later). The hit ball's first sighting can
       // look the same: it may still be taken as that below, and the next
       // frame tells them apart.
-      // A hand catches no higher than catchTop above the court.
+      // A hand catches no higher than catchTop above the court. And once the
+      // hit ball was seen twice, nothing beside the fall is the toss ball (a
+      // lob passing there made a catch of the hit).
       const slowedNow = new Set();
       cands.forEach((cd, i) => {
-        if (used.has(i)) return;
+        if (used.has(i) || T.hits.length >= 2) return;
         const dy = cd.y - pr.q[1], dx = cd.x - pr.q[0];
         const reach = !T.cl.g || T.cl.g.z(cd.x, cd.y, k) <= c.catchTop;
         if (Math.abs(dx) <= c.catchSide * k && dy < -gate * 0.5 && cd.y >= last.y - c.catchUp * k && v[1] > 0 && reach) {

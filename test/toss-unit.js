@@ -693,12 +693,14 @@ section('TossTracker', () => {
     };
     return { at, tA, c };
   };
-  const run = (ts, hidden = () => false, T1 = 3) => {
+  const run = (ts, hidden = () => false, T1 = 3, other = null) => {
     const tk = tracker(), outs = [];
     for (let k = 0; k / 60 <= T1; k++) {
       const t = k / 60 + 0.004, P = ts.at(t);
       const q = P && P[2] > 0 && !hidden(t) ? cam.project(P) : null;
       const cands = q && q[0] >= 0 && q[0] < cam.W && q[1] >= 0 && q[1] < cam.H ? [{ x: q[0], y: q[1], r: cam.f * BALL_R / q[2], area: 30, cover: 1 }] : [];
+      const b = other && other(t);
+      if (b) cands.push({ x: b[0], y: b[1], r: 6, area: 30, cover: 1 });
       for (const o of tk.update(t, cands, [])) outs.push(o);
     }
     return outs;
@@ -709,6 +711,10 @@ section('TossTracker', () => {
   const hitAfter = (dt, P) => [P[0], P[1] + side * 35 * dt, P[2] - 3 * dt];
   cases.push(['contact, seen', toss({ uEnd: tA({}) + 0.15, after: hitAfter }), null, 'contact', (r) => r.seen === true]);
   cases.push(['contact, unseen', toss({ uEnd: tA({}) + 0.15, after: hitAfter }), (t) => t > 0.2 + tA({}) + 0.15, 'contact', (r) => r.seen === false]);
+  // a low toss hit at 2.5 m, and a lob passes its place 3 frames later: the
+  // ball was seen hit, so it was not caught
+  const low = { rise: 0.8 }, tc = 0.2 + tA(low) + 0.2, at = cam.project(toss(low).at(tc));
+  cases.push(['contact, seen, then a lob where a caught ball would be', toss({ ...low, uEnd: tA(low) + 0.2, after: hitAfter }), null, 'contact', (r) => r.seen === true, (t) => (t > tc + 0.045 && t < tc + 0.2 ? [at[0] + 100 * (t - tc - 0.1), at[1]] : null)]);
   // caught 0.35 s after the apex: the hand stops the ball within about 0.1 s
   cases.push(['catch', toss({ uEnd: tA({}) + 0.35, after: (dt, P, V) => P.map((p, i) => p + V[i] * 0.03 * (1 - Math.exp(-dt / 0.03))) }), null, 'catch', () => true]);
   // dropped: the court at BALL_R, a rebound of 0.7
@@ -729,8 +735,8 @@ section('TossTracker', () => {
   cases.push(["lost 'out'", toss(high), (t) => t > 0.2 + tA(high) + 0.45, 'lost', (r) => r.why === 'out']);
   // hidden while still rising fast
   cases.push(["lost 'hidden'", toss({ rise: 1.6 }), (t) => t > 0.2 + 0.25, 'lost', (r) => r.why === 'hidden']);
-  for (const [label, ts, hidden, end, more] of cases) {
-    const outs = run(ts, hidden || (() => false), 4.5);
+  for (const [label, ts, hidden, end, more, other] of cases) {
+    const outs = run(ts, hidden || (() => false), 4.5, other);
     check(`TossTracker on a hand-made stream: ${label}`, outs.length === 1 && outs[0].end === end && more(outs[0]), outs.map((o) => `${o.end}${o.why ? ' ' + o.why : ''} seen ${o.seen}`).join('; ') || 'no end');
   }
   // A lob from the next court (125 px/m at its apex, the spot's scale is 219)
