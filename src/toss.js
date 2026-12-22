@@ -259,7 +259,7 @@ export class TossPipeline {
       return { x0: Math.min(q0[0], q1[0]), y0: Math.min(q0[1], q1[1]), x1: Math.max(q0[0], q1[0]), y1: Math.max(q0[1], q1[1]) };
     });
     const outs = this.tracker.update(t, cs, bs);
-    for (const o of outs) this._pend(o, t);
+    for (const o of outs) { this._pend(o, t); this._settle(o, t); }
     if (rgba) this._watch(t, rgba, w, h, events);
     this.lastT = t;
     this._decideDue(t, events);
@@ -280,6 +280,21 @@ export class TossPipeline {
       tiltAtStart: !!(ref && ref.tilting), sAtStart: ref ? ref.s : 0.1,
       slow: this.slowSince !== null && this.slowSince <= tLast,
     });
+  }
+
+  // A drop away from the serving spot (a lob from the next court landing) is
+  // not the player's ball: its rebound is no reason for the 1.5 s settle after
+  // a drop (the rebound fix), which would miss a toss meanwhile. So the settle
+  // is cut at the drop's end (its decision can take a second more). A drop
+  // released from a hand ('kink') is the player's, wherever they stand (a spot
+  // 3.5 m along the baseline is 'sideways'), and keeps the settle: its
+  // rebound, judged in the server's plane by the gate's rough scale, would
+  // otherwise start a second flight and a second event (E6). A lob has no hand
+  // phase before its free flight, so its release is 'half'.
+  _settle(res, t) {
+    if (res.end !== 'drop' || !this.cal.ready) return;
+    const m = measureFlight(this.cal, res, { sigma: this._sigma(), period: this.period, fps: 1 / (this.period || 1 / this.fps) });
+    if ((m.why === 'sideways' || m.why === 'far') && !(m.release && m.release.how === 'kink')) this.tracker.quietUntil = Math.min(this.tracker.quietUntil, t);
   }
 
   _decideDue(t, events) {
@@ -359,15 +374,6 @@ export class TossPipeline {
     }
     const m = measureFlight(c, res, { sigma, period: this.period, fps });
     if (this.onMeasure) this.onMeasure(m, res);
-    // A drop away from the serving spot (a lob from the next court landing)
-    // is not the player's ball: its rebound is no reason for the 1.5 s settle
-    // after a drop (the rebound fix), which would miss a toss meanwhile. A
-    // drop released from a hand ('kink') is the player's, wherever they stand
-    // (a spot 3.5 m along the baseline is 'sideways'), and keeps the settle:
-    // its rebound, judged in the server's plane by the gate's rough scale,
-    // would otherwise start a second flight and a second event (E6). A lob
-    // has no hand phase before its free flight, so its release is 'half'.
-    if (res.end === 'drop' && (m.why === 'sideways' || m.why === 'far') && !(m.release && m.release.how === 'kink')) this.tracker.quietUntil = Math.min(this.tracker.quietUntil, t);
     // The gate judged the apex front/back on the early tail's scale, which
     // can be a third off: a flight whose whole fit puts its apex farther than
     // maxOff from the baseline is no serve after all (E3), and gives no event.

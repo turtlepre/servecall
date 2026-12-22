@@ -102,6 +102,13 @@ export class TossTracker {
     return a / 9.81;
   }
 
+  // The same for a flight that has its points: outside the distances a new
+  // tail must show too (a lob 11-13 m away, whose fit is no gravity there).
+  _kFit(f) {
+    const [ax, ay] = accOf(f);
+    return ay > 0 && Math.atan2(Math.abs(ax), ay) / DEG <= this.cfg.downTol ? Math.hypot(ax, ay) / 9.81 : 0;
+  }
+
   // The free flight at the end of a track, or null.
   _freeTail(tr) {
     const c = this.cfg, P = tr.pts, n = P.length;
@@ -243,16 +250,11 @@ export class TossTracker {
     // next court), a toss in that plane takes over (the server's toss that
     // went up meanwhile would be missed otherwise). The scale is the one of
     // the fit so far: at the gate a short tail's gravity is too rough for it
-    // (25-50 % at 5-8 points). It counts outside the distances a new tail
-    // must show too (a lob's rebound 13 m away, whose fit _gravity calls no
-    // gravity at all once it has its points).
+    // (25-50 % at 5-8 points). Also while that ball comes down to the court
+    // (state 'bounce'): a lob takes 0.4-0.5 s for that, a whole toss's time.
     const cur = this.toss && !this.toss.done ? this.toss : null;
     const off = (k) => !!(this.geo && this.geo.offScale && this.geo.offScale(k));
-    const kFit = (f) => {
-      const [ax, ay] = accOf(f);
-      return ay > 0 && Math.atan2(Math.abs(ax), ay) / DEG <= this.cfg.downTol ? Math.hypot(ax, ay) / 9.81 : 0;
-    };
-    const offOnly = !!(cur && cur.state === 'follow' && cur.tr.pts.length - cur.i0 >= 12 && off(kFit(cur.fit)));
+    const offOnly = !!(cur && cur.tr.pts.length - cur.i0 >= 12 && off(this._kFit(cur.fit)));
     if ((!cur || offOnly) && t >= this.quietUntil) {
       let best = null, others = 0;
       const D = this.dropEnd;
@@ -562,7 +564,7 @@ export class TossTracker {
     const drop = end === 'drop';
     this.quietUntil = t + (drop ? c.settleDrop : c.settle);
     if (drop) {
-      const B = T.bounce, P = T.tr.pts, k = this._gravity(T.fit) || T.k;
+      const B = T.bounce, P = T.tr.pts, k = this._kFit(T.fit) || T.k;
       const lp = B && B.outPts.length ? B.outPts[B.outPts.length - 1] : B && B.inPts.length ? B.inPts[B.inPts.length - 1] : P[P.length - 1];
       this.dropEnd = { t: lp.t, x: lp.x, y: lp.y, k, off: !!(this.geo && this.geo.offScale && this.geo.offScale(k)), way: this._reboundWay(B ? B.outPts : [], T.fit) };
     }
