@@ -229,7 +229,7 @@ function accel(v, spin) {
 // Friction acts in proportion to the normal force, taking the horizontal
 // speed from v to mu*v. Returns fine-grained samples of the ball centre and of
 // the contact patch (centre and radius), which together form the mark.
-function contactPhase(pc, vc, e, mu, tauC) {
+export function contactPhase(pc, vc, e, mu, tauC) {
   const vz0 = -vc[2];
   const tau1 = tauC * e / (1 + e), tau2 = tauC / (1 + e);
   const delta = vz0 * tau1 * 2 / Math.PI;
