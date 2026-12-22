@@ -149,6 +149,18 @@ const SAID = /^[^0-9()[\]]+$/;
   check('advice after 3 of 5', !!a && a.id === 'hidden' && a.say === UNMEASURED.hidden.advice, JSON.stringify(a));
   check('advice not repeated within 5 minutes', tossAdvice(['hidden', 'hidden', 'hidden'], memo, 1000 + 60000) === null);
   check('advice again after 5 minutes', !!tossAdvice(['hidden', 'hidden', 'hidden'], memo, 1000 + 300001));
+  // a serve to the side while the camera height is in doubt: the height is
+  // asked about at once, then not again for 5 minutes (nor the toss)
+  const typed = { Hc: 0.9, hcFrom: 'entered', hcDoubt: true }, m = {};
+  const h = tossAdvice(['sideways'], m, 1000, typed);
+  check('sideways with a typed height in doubt: that height', !!h && h.id === 'height' && h.text === '입력한 렌즈 높이(90cm)가 맞는지 확인하세요. 공 하나를 떨어뜨리면 카메라 높이를 직접 잽니다.', JSON.stringify(h));
+  check('... not repeated within 5 minutes, nor is the toss blamed', tossAdvice(['sideways', 'sideways', 'sideways'], m, 1000 + 60000, typed) === null && tossAdvice(['sideways'], m, 1000 + 300001, typed)?.id === 'height');
+  const p = tossAdvice(['sideways'], {}, 0, { Hc: 1.5, hcFrom: 'prior', hcDoubt: true });
+  check('sideways with the last set-up\'s height in doubt', p?.text === '카메라 높이가 지난번(1.50m)과 다를 수 있습니다. 공 하나를 떨어뜨리면 다시 잽니다.', JSON.stringify(p));
+  for (const x of [h, p]) check('the height advice is said without digits', !!x && SAID.test(x.say) && SENTENCE.test(x.text), x?.say);
+  const side = ['sideways', 'sideways', 'sideways'];
+  check('a height that a toss bore out, or a measured one: the usual advice', [{ ...typed, hcDoubt: false }, { Hc: 1.5, hcFrom: 'drop', hcDoubt: true }, null].every((c) => tossAdvice(['sideways'], {}, 0, c) === null && tossAdvice(side, {}, 0, c)?.id === 'sideways'));
+  check('other reasons do not ask about the height', tossAdvice(['hidden'], {}, 0, typed) === null && tossAdvice(['hidden', 'hidden', 'hidden'], {}, 0, typed)?.id === 'hidden');
 }
 
 // The camera-height messages: every toss-calib `why` (E6: far, fit, tilt for
@@ -204,7 +216,7 @@ const SAID = /^[^0-9()[\]]+$/;
   const shown = [BUMP.text, LINE_LOST.text, LINE_FOUND, DISAGREE, DROP_BETTER, DROP_PROMPT.text, PITCH_FROM_DROPS.text, NO_SENSOR.camera.text,
     NO_SENSOR.file.text, COURT_FLIPPED, BODY_CHECK.text, NOW_CLOCK.text, SIZE_CHANGED.kept, SIZE_CHANGED.flipped, SETUP_FLIPPED, LEVEL_NONE,
     LEVEL_WAIT, SIDEWAYS.browser.text, SIDEWAYS.locked.text, SIDEWAYS.refused.text, LANDSCAPE.camera, LANDSCAPE.file, ZOOM_TEXT,
-    COVERAGE.judge, COVERAGE.setup, YELLOW_NEAR.text, DIM_SHUTTER, slowText(20), lowFpsText(24), courtSideText(1), courtSideText(-1),
+    COVERAGE.judge(), COVERAGE.setup(), YELLOW_NEAR.text, DIM_SHUTTER, slowText(20), lowFpsText(24), courtSideText(1), courtSideText(-1),
     levelText({ pitch: 0.5, roll: 0 }).text, levelText({ pitch: 2, roll: 0 }).text, levelText({ pitch: 0, roll: -5 }).text];
   const notSentence = shown.filter((t) => !SENTENCE.test(t));
   check('screen texts are sentences', !notSentence.length, notSentence.join(' | '));
@@ -213,6 +225,12 @@ const SAID = /^[^0-9()[\]]+$/;
     LANDSCAPE.say, COVERAGE.say, YELLOW_NEAR.say];
   const withDigits = said.filter((t) => !SAID.test(t));
   check('spoken texts have no digits or brackets', !withDigits.length, withDigits.join(' | '));
+  // the coverage texts name a lens height that was typed, and no other
+  const typed = { Hc: 1.1, hcFrom: 'entered' };
+  check('coverage texts: a typed lens height is asked about first', COVERAGE.setup(typed) === '토스 꼭대기가 화면 위로 나갈 수 있습니다. 입력한 렌즈 높이(110cm)가 맞는지 먼저 확인하세요. 맞으면 폰을 수평 그대로 두고 조금 더 멀리 옮기세요. 옮긴 뒤 베이스라인을 다시 누르세요.'
+    && COVERAGE.judge(typed).includes('입력한 렌즈 높이(110cm)') && SENTENCE.test(COVERAGE.judge(typed)) && COVERAGE.judge(typed).endsWith('[다시 맞추기]를 누르세요.'), COVERAGE.setup(typed));
+  check('coverage texts: without one the phone is to move', COVERAGE.setup({ Hc: 1.1, hcFrom: 'prior' }) === COVERAGE.setup() && COVERAGE.judge({ Hc: 1.1, hcFrom: 'drop' }) === COVERAGE.judge()
+    && COVERAGE.setup() === '토스 꼭대기가 화면 위로 나갈 수 있습니다. 폰을 수평 그대로 두고 조금 더 멀리 옮기세요. 옮긴 뒤 베이스라인을 다시 누르세요.');
   check('the sideways text with the lock held', SIDEWAYS.locked.text === '화면이 옆으로 누워 있습니다. 폰을 세로로 세우세요.');
   check('phone guard order', phoneGuard({ standalone: true, lock: 'refused', landscape: true }) === 'refused' && phoneGuard({ sideways: true }) === 'browser'
     && phoneGuard({ standalone: true, lock: 'held', sideways: true }) === 'locked' && phoneGuard({ landscape: true }) === 'landscape' && phoneGuard({}) === null);

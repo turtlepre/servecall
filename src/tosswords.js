@@ -132,21 +132,36 @@ export const UNMEASURED = Object.freeze({
 });
 export const unmeasuredText = (why) => (UNMEASURED[why] || UNMEASURED.other).text;
 
+// A serve 'sideways' while the camera height in use was typed in or kept from
+// the last set-up and no toss has borne it out yet (calib.hcDoubt): with a
+// height 60 cm off that is what most serves come to, so the height is asked
+// about, not the toss. null: the height is not in doubt, or a drop is asked
+// for already (a bump).
+export function heightDoubt(calib) {
+  if (!calib?.hcDoubt || !Number.isFinite(calib.Hc)) return null;
+  if (calib.hcFrom === 'entered') return { text: `입력한 렌즈 높이(${Math.round(calib.Hc * 100)}cm)가 맞는지 확인하세요. 공 하나를 떨어뜨리면 카메라 높이를 직접 잽니다.`, say: '입력한 렌즈 높이가 맞는지 확인해 주세요. 공 하나를 떨어뜨리면 직접 재요' };
+  if (calib.hcFrom === 'prior') return { text: `카메라 높이가 지난번(${hcText(calib.Hc)})과 다를 수 있습니다. 공 하나를 떨어뜨리면 다시 잽니다.`, say: '카메라 높이가 지난번과 다른 것 같아요. 공 하나를 떨어뜨려 주세요' };
+  return null;
+}
+
 // Advice once the same reason comes up in 3 of the last 5 serves (`recent`:
 // their whys, newest last, null for a measured one), at most every 5 min
-// (memo: { at }). The 'yellowNear' advice counts the flag in 3 of the last 5
-// measured serves (`flags`: their flag lists). Returns { id, text, say } or null.
+// (memo: { at }); at the first 'sideways' one when the camera height is in
+// doubt (`calib`: the engine's). The 'yellowNear' advice counts the flag in 3
+// of the last 5 measured serves (`flags`: their flag lists). Returns
+// { id, text, say } or null.
 export const ADVICE_EVERY_MS = 5 * 60 * 1000;
 export const YELLOW_NEAR = Object.freeze({ text: '공과 비슷한 색의 옷이나 배경 때문에 위치가 틀릴 수 있습니다.', say: '공과 비슷한 색 옷은 피해 주세요' });
-export function tossAdvice(recent, memo, now) {
+export function tossAdvice(recent, memo, now, calib = null) {
   const last = recent.slice(-5);
   const why = last.at(-1);
   if (!why || !UNMEASURED[why]?.advice) return null;
-  if (last.filter((w) => w === why).length < 3) return null;
-  const at = memo[why];
-  if (Number.isFinite(at) && now - at < ADVICE_EVERY_MS) return null;
-  memo[why] = now;
-  return { id: why, text: UNMEASURED[why].text, say: UNMEASURED[why].advice };
+  const height = why === 'sideways' ? heightDoubt(calib) : null;
+  if (!height && last.filter((w) => w === why).length < 3) return null;
+  const id = height ? 'height' : why;
+  if (Number.isFinite(memo[id]) && now - memo[id] < ADVICE_EVERY_MS) return null;
+  memo[id] = now;
+  return height ? { id, ...height } : { id, text: UNMEASURED[why].text, say: UNMEASURED[why].advice };
 }
 export function yellowAdvice(flags, memo, now) {
   const last = flags.slice(-5);
@@ -336,9 +351,16 @@ export const lensChipText = (cm) => `지난번 값 ${cm}cm 쓰기`;
 // The coverage check: the 3.6 m point at least 2.5 % of the picture height
 // below its top.
 export const covers = (top36, H) => Number.isFinite(top36) && top36 >= 0.025 * H;
+// The texts, for the calib in use: a lens height typed too low puts the
+// point too high (12 cm are enough at the recommended spot), so one that was
+// typed is asked about before the phone is moved.
+const coverText = (then) => (calib = null) => {
+  const typed = calib?.hcFrom === 'entered' && Number.isFinite(calib.Hc) ? `입력한 렌즈 높이(${Math.round(calib.Hc * 100)}cm)가 맞는지 먼저 확인하세요. 맞으면 ` : '';
+  return `토스 꼭대기가 화면 위로 나갈 수 있습니다. ${typed}폰을 수평 그대로 두고 조금 더 멀리 옮기세요. 옮긴 뒤 ${then}`;
+};
 export const COVERAGE = Object.freeze({
-  judge: '토스 꼭대기가 화면 위로 나갈 수 있습니다. 폰을 수평 그대로 두고 조금 더 멀리 옮기세요. 옮긴 뒤 [다시 맞추기]를 누르세요.',
-  setup: '토스 꼭대기가 화면 위로 나갈 수 있습니다. 폰을 수평 그대로 두고 조금 더 멀리 옮기세요. 옮긴 뒤 베이스라인을 다시 누르세요.',
+  judge: coverText('[다시 맞추기]를 누르세요.'),
+  setup: coverText('베이스라인을 다시 누르세요.'),
   say: '토스가 화면 위로 나갈 수 있어요. 폰을 조금 더 멀리 두세요',
 });
 

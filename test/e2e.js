@@ -3262,6 +3262,11 @@ async function runTossHistory(browser) {
   await emitToss(page, ['hidden', 'hidden', 'hidden'].map((why) => ({ type: 'toss-unmeasured', t: 0, id: 30, why, kind: 'hit', apex: null })));
   res.adviceShown = await page.evaluate((t) => window.__servecall.state.toastLog.some((x) => x.msg === t), tossWords.UNMEASURED.hidden.text);
   res.adviceSaid = await until(page, (t) => window.__servecall.voice.spoken.some((x) => x.text === t), tossWords.UNMEASURED.hidden.advice, 8000);
+  // ... and the one 'sideways' above, with the lens height typed (150 cm) and
+  // no toss measured by the engine since: that height is asked about
+  const askHeight = tossWords.heightDoubt({ Hc: 1.5, hcFrom: 'entered', hcDoubt: true });
+  res.heightAsked = await page.evaluate((t) => window.__servecall.state.toastLog.filter((x) => x.msg === t).length, askHeight.text) === 1
+    && await until(page, (t) => window.__servecall.voice.spoken.some((x) => x.text === t), askHeight.say, 8000);
   // 4. [끝내기]: the run card (this run, today, the change since yesterday)
   await page.click('#stopBtn');
   await page.waitForSelector('#runCard:not([hidden])', { timeout: 3000 }).catch(() => {});
@@ -3323,10 +3328,10 @@ async function runTossHistory(browser) {
   res.lineLost = (await tossCardNow(page)).notice === tossWords.LINE_LOST.text;
   await feedTilt(page, null);
   await ctx.close();
-  const ok = res.judging && res.summary && res.whys && res.adviceShown && res.adviceSaid && res.card && res.history && res.csv && res.judging2 && res.cleared
+  const ok = res.judging && res.summary && res.whys && res.adviceShown && res.adviceSaid && res.heightAsked && res.card && res.history && res.csv && res.judging2 && res.cleared
     && res.flip && res.flipSaid && res.lineFound && res.bump && res.lineLost && !errors.length;
   console.log(`\n[토스: 기록] 세트 요약 ${res.summary ? `"${wantSum}"` : `틀림 (${sum.map((x) => x.text).join(' | ') || '없음'} / 화면 "${note}")  ✗`}`);
-  console.log(`  못 잰 이유의 글 ${WHYS.length}개와 'height' ${res.whys ? '맞음' : `틀림 ${JSON.stringify(cards.filter(([w, c]) => (w === 'height' ? c.big !== '준비' : c.line !== `못 쟀습니다: ${tossWords.unmeasuredText(w)}`)))}  ✗`} · 같은 이유 3번: 알림 ${res.adviceShown ? '있음' : '없음'}, 음성 ${res.adviceSaid ? '있음' : '없음'}`);
+  console.log(`  못 잰 이유의 글 ${WHYS.length}개와 'height' ${res.whys ? '맞음' : `틀림 ${JSON.stringify(cards.filter(([w, c]) => (w === 'height' ? c.big !== '준비' : c.line !== `못 쟀습니다: ${tossWords.unmeasuredText(w)}`)))}  ✗`} · 같은 이유 3번: 알림 ${res.adviceShown ? '있음' : '없음'}, 음성 ${res.adviceSaid ? '있음' : '없음'} · 옆으로 벗어남 1번(렌즈 높이 입력): 높이 확인 안내 ${res.heightAsked ? '있음' : '없음  ✗'}`);
   console.log(`  [끝내기] 카드 ${res.card ? '맞음' : `틀림 ${JSON.stringify(card)}  ✗`} ("${card.compare}")`);
   console.log(`  기록 화면: ${JSON.stringify(hs.tiles)} · 그래프 ${hs.charts.length}개 (${hs.charts.join(' / ')}) · 표 ${hs.rows}줄${res.history ? '' : '  ✗'} · CSV ${res.csv ? '맞음 (토스 열, 서브 줄 그대로)' : '틀림  ✗'}`);
   console.log(`  [기록 지우기] 오늘 토스 ${res.cleared ? '빠짐' : '남음  ✗'} · 반대로 나는 친 토스 3개: 바꾸기 안내 ${res.flipRow ? '보임' : '없음'}, 음성 ${res.flipSaid ? '있음' : '없음'} · 바꾼 뒤 정점 앞뒤 ${tiles['정점 앞뒤']} (실제 ${wantA}), 타점 앞뒤 ${tiles['타점 앞뒤']} (실제 ${wantC}), 네트 쪽 ${afterFlip.court}${res.flip ? '' : '  ✗'}`);

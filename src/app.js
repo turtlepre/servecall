@@ -3402,7 +3402,7 @@ function updateTossSetupUI() {
   const c = toss?.calib;
   const covered = !(ts.result?.ok && c?.ready && c.marks) || covers(c.marks.top36, c.H);
   if (!covered) {
-    hints.push(COVERAGE.setup);
+    hints.push(COVERAGE.setup(c));
     sayOnce('coverage', COVERAGE.say);
   }
   const hint = $('#tossHint');
@@ -3655,7 +3655,7 @@ function onTossUnmeasured(ev) {
   if (jt.whys.length > 5) jt.whys.shift();
   voice.announceToss('못 쟀어요', false);
   renderTossStats();
-  const a = tossAdvice(jt.whys, jt.advice, performance.now());
+  const a = tossAdvice(jt.whys, jt.advice, performance.now(), toss?.calib);
   if (a) {
     toast(a.text, 8000);
     voice.notice(a.say);
@@ -3696,7 +3696,7 @@ function onTossCalib(ev) {
     if (!jt.coverage && c?.ready && c.marks) {
       jt.coverage = true;
       if (!covers(c.marks.top36, c.H)) {
-        toast(COVERAGE.judge, 10000);
+        toast(COVERAGE.judge(c), 10000);
         sayOnce('coverage', COVERAGE.say);
       }
     }
