@@ -12,6 +12,9 @@
 //   options: --n N (tosses per run), --fps F, --cam PRESET (one run of that camera), --sensor exact|noisy,
 //            --seed S, --only NAME[,NAME] (runs by name; --list prints them), --taps, --noise
 //
+// Some runs go by name only (EXTRA below, marked in --list): the conditions
+// behind the README's limits that test:toss leaves out.
+//
 // The REC run first measures the real centroid noise (detections against the
 // true ball centres, and a histogram of the flight fits' residuals). Each run
 // prints the measured rate with the reasons, the kind confusion table, bias /
@@ -63,6 +66,35 @@ const RUNS = [
   { name: 'secondBall', cam: 'REC', secondBall: true, gap: 'second ball' },
   { name: 'LAND', cam: 'LAND' },
 ];
+// By name only (--only). tapErr: the finger's error, sd per axis in full-frame
+// px (8 px is about 0.8 mm on a phone's screen), of the one tap or, with taps,
+// of the two; noHfov: the lens angle is not given, as in the app (the engine
+// then takes 67 deg); jitter: sd of the frame times' error (s), passed as
+// trusted times, or through the engine's FrameClock with untrusted (what the
+// app asks for when the camera's clock jitters); ballScale: a dark ball.
+const EXTRA = [
+  { name: 'tap8', cam: 'REC', tapErr: 8 },
+  { name: 'taps8', cam: 'REC', taps: true, tapErr: 8 },
+  { name: 'taps8SIDE2', cam: 'REC', taps: true, tapErr: 8, spot: 2 },
+  { name: 'fov60', cam: { D: 4.5, Hc: 1.5, pitch: 0, fovLong: 60 }, noHfov: true },
+  { name: 'fov74', cam: { D: 4.5, Hc: 1.5, pitch: 0, fovLong: 74 }, noHfov: true },
+  { name: 'fov60TILT', cam: { D: 4, Hc: 1.2, pitch: 'auto', fovLong: 60 }, noHfov: true },
+  { name: 'fov74TILT', cam: { D: 4, Hc: 1.2, pitch: 'auto', fovLong: 74 }, noHfov: true },
+  { name: 'low12at5', cam: { D: 5, Hc: 1.2, pitch: 0 } },
+  { name: 'low10at5', cam: { D: 5, Hc: 1.0, pitch: 0 } },
+  { name: 'low07at55', cam: { D: 5.5, Hc: 0.7, pitch: 0 } },
+  { name: 'readout20', cam: { D: 4.5, Hc: 1.5, pitch: 0, readout: 0.02 } },
+  { name: 'readout20LAND', cam: { D: 5.5, Hc: 1.5, pitch: 'auto', W: 1280, H: 720, readout: 0.02 } },
+  { name: 'dark55', cam: 'REC', ballScale: 0.55 },
+  { name: 'dark35', cam: 'REC', ballScale: 0.35 },
+  { name: 'dark22', cam: 'REC', ballScale: 0.22 },
+  { name: 'jitter1', cam: 'REC', jitter: 0.001 },
+  { name: 'jitter2', cam: 'REC', jitter: 0.002 },
+  { name: 'jitter5', cam: 'REC', jitter: 0.005 },
+  { name: 'clock1', cam: 'REC', jitter: 0.001, untrusted: true },
+  { name: 'clock2', cam: 'REC', jitter: 0.002, untrusted: true },
+  { name: 'clock5', cam: 'REC', jitter: 0.005, untrusted: true },
+];
 
 // ---- one session --------------------------------------------------------------------
 
@@ -107,13 +139,15 @@ export function runSession(run, { seed, n, fps, gap = [2, 4], taps = TAPS, noise
   renderSession(sess, {
     fps, W: w, H: h, seed: seed + 7, exposure, lighting: run.lighting ?? 'day', noise: run.noise ?? 2.5,
     light: run.light ? { ...run.light, exposure } : null, tint: run.tint ?? null,
+    jitter: run.jitter ?? 0, ballScale: run.ballScale ?? 1,
   }, (f) => {
     if (!out.setup) {
-      const tp = taps ? twoTaps(sess, cam) : [{ x: sess.tap.x, y: sess.tap.y }];
-      out.setup = pipe.setup({ W: cam.W, H: cam.H, frame: { rgba: f.rgba, w: f.w, h: f.h }, taps: tp, courtSide: cam.courtSide, lensHeight: lens, sensor, hfov: cam.fovLong });
+      const tp = taps || run.taps ? twoTaps(sess, cam) : [{ x: sess.tap.x, y: sess.tap.y }];
+      if (run.tapErr) { const re = rng(seed + 303); for (const q of tp) { q.x += run.tapErr * re.gauss(); q.y += run.tapErr * re.gauss(); } }
+      out.setup = pipe.setup({ W: cam.W, H: cam.H, frame: { rgba: f.rgba, w: f.w, h: f.h }, taps: tp, courtSide: cam.courtSide, lensHeight: lens, sensor, hfov: run.noHfov ? null : cam.fovLong });
     }
     const a = performance.now();
-    const res = pipe.process(f.t, f.rgba, f.w, f.h, { trusted: true, clock: 'media' });
+    const res = pipe.process(f.t, f.rgba, f.w, f.h, { trusted: !run.untrusted, clock: 'media' });
     out.costs.push(performance.now() - a);
     for (const e of res.events) out.events.push({ ...e, at: f.t });
     if (noise) {
@@ -167,7 +201,7 @@ const f2 = (v) => (v === null || v === undefined || Number.isNaN(v) ? '-' : v.to
 function newAcc(run, fps) {
   return {
     name: run.name, fps, sessions: 0, trials: 0, hits: 0, measuredHits: 0, measured: 0, why: {}, table: {}, kindRight: 0,
-    zA: [], yA: [], zC: [], yC: [], dt: [], tA: [], tC: [], fall: [], zAall: [], yAall: [], kink: 0, relN: 0, tossErr: [],
+    zA: [], yA: [], zC: [], yC: [], dt: [], tA: [], tC: [], fall: [], zAall: [], yAall: [], kink: 0, relN: 0, tossErr: [], struck: [],
     hc: [], hcEnd: [], roll: [], pitch: [], pitchFrom: [], rollFrom: [], falseEv: 0, gross: 0, costs: [], centroid: [], resid: [], rms: [],
     sessMean: [], flagged: {}, lineOk: 0, lineStop: 0, setupFrom: {}, unknownWithContact: 0, t0: Date.now(),
   };
@@ -219,6 +253,7 @@ function addSession(acc, run, out) {
     if (!isHit || e.kind !== 'hit') continue; // a hit read as another kind: its apex counts above, no contact
     acc.measuredHits++;
     acc.zA.push(ezA); acc.yA.push(eyA);
+    acc.struck.push([T.dt, ezA]);
     sess.push(ezA);
     if (Math.abs(ezA) > 15) acc.gross++;
     if (e.contact && T.contact) {
@@ -278,6 +313,10 @@ export function report(acc, run, { targets = false } = {}) {
     dt: row('apex to contact (ms)', acc.dt, 'p90 < 25'),
     fall: row('fall (cm)', acc.fall, 'p90 < 3'),
   };
+  // A ball struck at its apex shows none of its fall, which is where the
+  // apex height is weakest: the errors by the true time from apex to contact.
+  const by = (label, a, b) => { const s = stats(acc.struck.filter(([d]) => d >= a && d < b).map((x) => x[1])); return `${label} ${s ? `n ${s.n} p50 ${s.p50.toFixed(1)} p90 ${s.p90.toFixed(1)} max ${s.max.toFixed(1)}` : 'n 0'}`; };
+  lines.push(`  apex Z by when struck (cm): ${by('before or < 50 ms after the apex:', -Infinity, 0.05)}; ${by('50-100 ms:', 0.05, 0.1)}; ${by('>= 100 ms:', 0.1, Infinity)}`);
   row('contact time (ms)', acc.tC);
   row('apex time, all (ms)', acc.tA);
   row('apex Z, all kinds (cm)', acc.zAall);
@@ -356,7 +395,7 @@ function summaryLine(acc, out) {
 // ---- main -----------------------------------------------------------------------------
 
 function main() {
-  if (args.includes('--list')) { for (const r of RUNS) console.log(r.name); return; }
+  if (args.includes('--list')) { for (const r of RUNS) console.log(r.name); for (const r of EXTRA) console.log(`${r.name}  (by name only)`); return; }
   const t0 = Date.now();
   if (QUICK) {
     // npm test: REC, 60 fps, a drop calibration, then 8 tosses with gaps U(2, 3) s
@@ -381,7 +420,7 @@ function main() {
   let runs = RUNS;
   if (ONLY) {
     const names = ONLY.split(',');
-    runs = RUNS.filter((r) => names.includes(r.name));
+    runs = [...RUNS, ...EXTRA].filter((r) => names.includes(r.name));
     if (runs.length !== names.length) { console.error(`unknown run in --only ${ONLY} (see --list)`); process.exit(2); }
   } else if (CAM_OPT) runs = [{ name: CAM_OPT, cam: CAM_OPT }];
   const fails = [], sums = [];
