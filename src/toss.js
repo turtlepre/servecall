@@ -430,14 +430,14 @@ export class TossPipeline {
     const rollOf = () => (own ? fr.r : c.roll);
     let h = dropHeight(c, d, sigma, c.pitch, rollOf());
     if (!h || !(h.Hc > 0.2 && h.Hc < 4)) return fail('fit');
-    // a ball landing far along the line (its scale outside the measurement's
-    // gate: a lob from the next court) is no drop at the spot; its serve event
-    // is 'sideways'
-    if (this._offScale(h.vertex.sc)) return fail('far');
+    // a ball far along the line (its scale outside the measurement's gate at
+    // the bounce or at the apex: a lob from the next court) is no drop at the
+    // spot; its serve event is 'sideways'
+    const apx = c.Hc !== null ? apexOf(h.fit) : null;
+    if (this._offScale(h.vertex.sc) || (apx && this._offScale(apx.sc))) return fail('far');
     // nor one whose apex was far in front of or behind the baseline, by the
     // drop's own flight (the gate's estimate rests on the short tail at the
     // gate, whose scale, and so depth, can be a third off)
-    const apx = c.Hc !== null ? apexOf(h.fit) : null;
     const fbA = apx ? c.frontBack([apx.U, apx.V, c.f / apx.sc]) : null;
     if (fbA !== null && Math.abs(fbA) > M.far) return fail('far');
     // the front/back of the drop's apex, now that a height is known: far from the spot?
