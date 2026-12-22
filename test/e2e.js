@@ -39,7 +39,7 @@
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, createReadStream } from 'node:fs';
 import { join, posix, extname } from 'node:path';
 import { startServer } from './serve.js';
 import { phraseStroke, STROKE_CORNERS, DOUBLES_HALF, BASELINE, SERVICE_LINE } from '../src/stroke.js';
@@ -3377,8 +3377,20 @@ const fakeCamera = (clip) => ({
     '--autoplay-policy=no-user-gesture-required',
   ],
 });
+// Reads a clip through once, so that the fake camera gets it from memory. The
+// first read of a file since the machine started can be slower than a 720p
+// clip plays (41 MB/s; on a cloud machine 27-48 MB/s came, with stalls of up
+// to half a second, and 700 MB/s after that), and the app then lost balls in
+// the first run on each clip.
+const inMemory = new Set();
+async function readThrough(clip) {
+  if (inMemory.has(clip)) return;
+  for await (const part of createReadStream(join(outDir, clip), { highWaterMark: 1 << 22 })) void part;
+  inMemory.add(clip);
+}
 // A run with a browser of its own, its fake camera showing `clip`.
 async function withClip(clip, run) {
+  await readThrough(clip);
   const b = await chromium.launch(fakeCamera(clip));
   try {
     return await run(b);
