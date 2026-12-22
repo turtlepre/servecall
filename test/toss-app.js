@@ -18,7 +18,7 @@ import {
   SIZE_CHANGED, SETUP_FLIPPED, REOPENED_SAY, LEVEL_NONE, LEVEL_WAIT, TILTED_SAY, SIDEWAYS, LANDSCAPE, ZOOM_TEXT, COVERAGE,
   YELLOW_NEAR, DIM_SHUTTER, slowText, lowFpsText, levelText, phoneGuard, courtSideText,
 } from '../src/tosswords.js';
-import { tiltOf, LevelWatch, BumpWatch, NONE_MS } from '../src/level.js';
+import { tiltOf, isIOS, LevelWatch, BumpWatch, NONE_MS } from '../src/level.js';
 import {
   emptyEntry, countToss, count, tossMean, tossSd, sumEntries, dayKey, dayBefore, setSentence, historyCSV, buildHistory,
   countInto, emptyHistory, flipTosses, isHistory, daysOf, keyName,
@@ -279,6 +279,26 @@ const SAID = /^[^0-9()[\]]+$/;
   check('a phone lying at angle 90 in a page held upright is sideways', tiltOf(gravityFromCamera(tossCamera({ preset: 'LAND' }), 90), 0)?.sideways === true);
   const side = tiltOf({ x: G, y: 0, z: 0 }, 0);
   check('sideways is flagged', !!side && side.sideways === true, JSON.stringify(side));
+  // An iPhone reports the opposite sign (flat, screen up: z = -9.81). Told that
+  // it is one, the same poses come out the same; on Android a phone standing on
+  // its head stays upside down (the level is red and no tap is taken).
+  const neg = (g) => ({ x: -g.x, y: -g.y, z: -g.z });
+  const iosOff = [[0.4, 0.6, 0], [3, -2, 0], [-2, 1, 90], [2, 2, 270]].filter(([p, r, a]) => [neg(reading(p, r, a)), reading(p, r, a)].some((g) => {
+    const t = tiltOf(g, a, true);
+    return !t || t.sideways || Math.abs(t.pitch - p) > 1e-9 || Math.abs(t.roll - r) > 1e-9;
+  }));
+  check('an iPhone\'s readings (the opposite sign) give the same tilt', !iosOff.length, JSON.stringify(iosOff));
+  check('an iPhone on its side is sideways', tiltOf(neg({ x: G, y: 0, z: 0 }), 0, true)?.sideways === true);
+  check('elsewhere such a reading is a phone upside down', Math.abs(tiltOf(neg(reading(0.4, 0.6, 0)), 0).roll) > 179);
+  const UA = { iPhone: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1', platform: 'iPhone', maxTouchPoints: 5 },
+    iPad: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15', platform: 'MacIntel', maxTouchPoints: 5 },
+    Mac: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15', platform: 'MacIntel', maxTouchPoints: 0 },
+    Android: { userAgent: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36', platform: 'Linux armv81', maxTouchPoints: 5 } };
+  check('iPhone and iPad are told from a Mac and an Android phone', isIOS(UA.iPhone) && isIOS(UA.iPad) && !isIOS(UA.Mac) && !isIOS(UA.Android) && !isIOS({}) && !isIOS(null), Object.entries(UA).map(([k, v]) => `${k} ${isIOS(v)}`).join(', '));
+  const wi = new LevelWatch({ now: () => 0, wall: () => 1e12, angle: () => 0, ios: true });
+  wi.start(null);
+  wi.onMotion({ accelerationIncludingGravity: neg(reading(0.4, 0.6, 0)) });
+  check('the watch on an iPhone', Math.abs(wi.mean().pitch - 0.4) < 1e-9 && Math.abs(wi.mean().roll - 0.6) < 1e-9, JSON.stringify(wi.mean()));
   check('landscape at angle 90 is not sideways', tiltOf({ x: G, y: 0, z: 0 }, 90)?.sideways === false);
   check('null fields give null', tiltOf({ x: null, y: G, z: 0 }) === null && tiltOf(null) === null && tiltOf({ x: 0, y: G }) === null);
   check('|g| out of range gives null', tiltOf({ x: 0, y: 6.9, z: 0 }) === null && tiltOf({ x: 0, y: 12.6, z: 0 }) === null && !!tiltOf({ x: 0, y: 7.1, z: 0 }));
