@@ -733,6 +733,36 @@ section('TossTracker', () => {
     const outs = run(ts, hidden || (() => false), 4.5);
     check(`TossTracker on a hand-made stream: ${label}`, outs.length === 1 && outs[0].end === end && more(outs[0]), outs.map((o) => `${o.end}${o.why ? ' ' + o.why : ''} seen ${o.seen}`).join('; ') || 'no end');
   }
+  // A lob from the next court (125 px/m, the spot's scale is 219) comes down
+  // beside the spot in the picture and its settle is cut, as the pipeline does:
+  // its rebound starts no toss, but the server's toss going up from that very
+  // place and moment does. The toss is the hardest one to tell apart: lifted at
+  // 2 m/s for 0.05 s and thrown at 4 m/s, it keeps the rebound's speed in the
+  // picture for half a second.
+  const flight = (x, y, v, k, t0) => (t) => [x, y - k * (v * (t - t0) - g / 2 * (t - t0) ** 2)];
+  const afterLob = (toss, seed) => {
+    const tk = tracker(), r = rng(seed), k = 125, foot = cam.project([cam.footX, 0, 0]), z = 1.0, v0 = 8;
+    const vb = Math.sqrt(v0 * v0 + 2 * g * (z - BALL_R)), tb = 0.5 + (v0 + vb) / g;
+    const lob = flight(foot[0], cam.H / 2 + (cam.Hc - z) * k, v0, k, 0.5);
+    const rebound = flight(foot[0], lob(tb)[1], 0.75 * vb, k, tb), top = tb + 0.75 * vb / g;
+    let at = (t) => (t < 0.5 ? null : t < tb ? lob(t) : rebound(t)), end = null, from = null, more = 0;
+    for (let i = 0; i / 60 < top + 0.6; i++) {
+      const t = i / 60 + 0.004, was = tk.toss, q = at(t);
+      for (const o of tk.update(t, q ? [{ x: q[0] + 0.5 * r.gauss(), y: q[1] + 0.5 * r.gauss(), r: 6, area: 30, cover: 1 }] : [], [])) {
+        if (end !== null || o.end !== 'drop') { more++; continue; }
+        end = t;
+        tk.quietUntil = t;
+        if (toss) { const t0 = t + 1 / 60, [x, y] = rebound(t0), y1 = y - 2 * 0.05 * 219; at = (u) => (u < t0 + 0.05 ? [x, y - 2 * (u - t0) * 219] : flight(x, y1, 4, 219, t0 + 0.05)(u)); }
+      }
+      if (end !== null && from === null && tk.toss !== was) from = t - end;
+    }
+    return { end, from, more };
+  };
+  const many = (toss) => Array.from({ length: 12 }, (_, i) => afterLob(toss, i + 1));
+  const said = (a) => a.map((o) => (o.end === null ? 'no drop' : o.from === null ? '-' : o.from.toFixed(2))).join(' ');
+  const reb = many(false), up = many(true);
+  check("TossTracker: a lob's rebound beside the spot starts no toss (12 noisy runs)", reb.every((o) => o.end !== null && o.from === null && o.more === 0), said(reb));
+  check("TossTracker: a toss from the place and moment of a lob's rebound is followed (12 noisy runs)", up.every((o) => o.end !== null && o.from !== null && o.from < 0.85), `s after the lob's end: ${said(up)}`);
 });
 
 // ---- the set-up pose (the motion sensor's tilt) ------------------------------------------

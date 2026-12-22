@@ -3,6 +3,7 @@
 //   node test/toss-events.js           every scene at 30 and 60 fps (test:toss)
 //   node test/toss-events.js --quick   a few scenes at 60 fps (npm test)
 //   options: --only NAME[,NAME], --fps F, --seed N (5), --verbose
+// Without --seed the scenes lob and side35 also run the seeds that once failed.
 //
 // The detector is replaced by each ball's projected centre plus pixel noise
 // (stroke-events.js's pattern): a ball is seen when at least half of it is
@@ -334,6 +335,11 @@ function nextUsesDrop(name, out, Hc0) {
   check(`${name}: the next toss is measured with the drop's Hc (apex within 3 cm)`, !!(e && e.type === 'toss' && Math.abs(e.apex.Z - rows[2].T.apex.Z) <= 0.03), e && e.apex ? `${(100 * (e.apex.Z - rows[2].T.apex.Z)).toFixed(2)} cm` : '');
 }
 
+// The seeds a scene runs: the one asked for; by default 5 and the seeds that
+// once failed there, each for the reason its scene names.
+const seeds = (...more) => (SEED === 5 ? [5, ...more] : [SEED]);
+const named = (name, seed) => (seed === SEED ? name : `${name} seed ${seed}`);
+
 const mixed = { hit: 0.6, drop: 0.2, catch: 0.2 };
 const hitOnly = { hit: 1, drop: 0, catch: 0 };
 const nearTime = (t, t0, d) => Math.abs(t - t0) < d;
@@ -371,7 +377,19 @@ export const SCENES = [
   {
     name: 'lob',
     opts: { sess: { n: 6, kinds: hitOnly, lob: true } },
-    run(name, fps, o) { const out = scene({ ...o, fps }); checkScene(name, out, { fps, expect: usual, calibs: usualCalibs(out) }); },
+    run(name, fps, o) {
+      // Of 400 sessions: a lob's rebound beside the spot measured as a toss,
+      // and the server's own toss missed meanwhile (108, 160; in 109 taken
+      // for a hit off the server's dribble, in 336 for a caught one); a toss
+      // that begins where a lob was last seen (105, 153). Left as it is: seed
+      // 286, a lob that bounces hidden behind the server, 1.6 m farther than
+      // the spot, and comes up in the measurement's scale gate as a measured
+      // 'unknown' toss.
+      for (const seed of seeds(105, 108, 109, 153, 160, 336)) {
+        const out = scene({ ...o, fps, seed });
+        checkScene(named(name, seed), out, { fps, expect: usual, calibs: usualCalibs(out) });
+      }
+    },
   },
   {
     name: 'catch',
@@ -558,13 +576,17 @@ export const SCENES = [
       // (seeds 65, 95, 115 and 205); a hit at its apex leaves the drift free,
       // so its apex scale can be 'fit', 'short' or, rarely, inside the gate
       // (seeds 64, 113, 213, 227 and 262 of 400).
+      // Seed 114: the release of one of the drops went unseen (a lob's sign,
+      // which cuts the settle short), and its rebound was a second event.
       const hit = { kind: 'hit', dribbles: 0, xOff: 0, vx: 0, dtc: 0.15 };
-      const out = scene({ fps, sess: { spot: 3.5, trials: [
-        { kind: 'drop', calib: true, dribbles: 0, rise: 1.2, apexY: 0.2, xOff: 0, vx: 0 },
-        { ...hit }, { kind: 'drop', dribbles: 0, Zr: 1.9, rise: 2.0, apexY: 0.3, xOff: 0.1, vx: 0 },
-        { ...hit }, { kind: 'drop', dribbles: 0, Zr: 1.9, rise: 2.6, apexY: 0.3, xOff: 0.1, vx: 0 }, { ...hit },
-      ] } });
-      checkScene(name, out, { fps, expect: (row) => (row.i === 0 ? { type: null } : { type: 'toss-unmeasured', kind: row.T.kind, why: 'sideways' }), calibs: [{ from: 'drop', ok: true, n: 1, prev: null }] });
+      for (const seed of seeds(114)) {
+        const out = scene({ fps, seed, sess: { spot: 3.5, trials: [
+          { kind: 'drop', calib: true, dribbles: 0, rise: 1.2, apexY: 0.2, xOff: 0, vx: 0 },
+          { ...hit }, { kind: 'drop', dribbles: 0, Zr: 1.9, rise: 2.0, apexY: 0.3, xOff: 0.1, vx: 0 },
+          { ...hit }, { kind: 'drop', dribbles: 0, Zr: 1.9, rise: 2.6, apexY: 0.3, xOff: 0.1, vx: 0 }, { ...hit },
+        ] } });
+        checkScene(named(name, seed), out, { fps, expect: (row) => (row.i === 0 ? { type: null } : { type: 'toss-unmeasured', kind: row.T.kind, why: 'sideways' }), calibs: [{ from: 'drop', ok: true, n: 1, prev: null }] });
+      }
     },
   },
 ];

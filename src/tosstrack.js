@@ -46,6 +46,7 @@ export const TOSS_TRACK = Object.freeze({
   follow: 0.3, // s of points the prediction is fitted on
   trim: 0.05, // s: the start of a free tail left out of the gate (the hand)
   bounceAfter: 6, bounceWait: 0.35, // points (s) after a drop's bounce
+  onRebound: 25, // px: a track this near the way the last drop rebounded is that ball (for 0.5 s, then growing)
 });
 
 const DEG = Math.PI / 180;
@@ -69,7 +70,8 @@ export class TossTracker {
     this.nextId = 1;
     this.quietUntil = -Infinity;
     this.settleDrop = false;
-    this.dropEnd = null; // where the last dropped ball was last seen { t, x, y, k, off (its scale outside the gate) }
+    // where the last dropped ball was last seen { t, x, y, k, off (its scale outside the gate), way (its rebound's path) }
+    this.dropEnd = null;
     this.lastT = undefined;
     this.period = 1 / 30;
     this.dts = [];
@@ -258,10 +260,17 @@ export class TossTracker {
         if (tr.pts[tr.pts.length - 1].t !== t) continue;
         // the rebound of the last drop: a track that begins where that ball
         // was last seen, soon after (its bounce is in the drop's own track,
-        // so the ground check on this track's points cannot see it)
+        // so the ground check on this track's points cannot see it). A ball
+        // that landed off the server's plane (a lob) may land beside the spot
+        // in the picture, where the server's toss can begin at that moment:
+        // after it only a track that stays on the way the drop rebounded is
+        // the rebound. (Its short tail's scale cannot tell: at the gate it is
+        // 25-50 % rough. Rebounds taken for a toss in the server's plane were
+        // measured as one in 5 of 400 sessions with lobs, and in two of them
+        // the server's own toss was missed meanwhile.)
         const p0 = tr.pts[0];
         const fromDrop = !!(D && p0.t > D.t && p0.t - D.t < 0.3 && Math.hypot(p0.x - D.x, p0.y - D.y) < D.k * (0.3 + 6 * (p0.t - D.t)));
-        if (fromDrop && !D.off) continue;
+        if (fromDrop && (!D.off || this._onRebound(tr, D))) continue;
         const f = this._freeTail(tr);
         if (!f) continue;
         const cl = this._classify(tr, f);
@@ -562,11 +571,46 @@ export class TossTracker {
       const B = T.bounce, P = T.tr.pts;
       const lp = B && B.outPts.length ? B.outPts[B.outPts.length - 1] : B && B.inPts.length ? B.inPts[B.inPts.length - 1] : P[P.length - 1];
       const kd = this._gravity(T.fit) || T.k;
-      this.dropEnd = { t: lp.t, x: lp.x, y: lp.y, k: kd, off: !!(this.geo && this.geo.offScale && this.geo.offScale(kd)) };
+      this.dropEnd = { t: lp.t, x: lp.x, y: lp.y, k: kd, off: !!(this.geo && this.geo.offScale && this.geo.offScale(kd)), way: this._reboundWay(B ? B.outPts : [], T.fit) };
     }
     // after a drop the tracks are kept (a rebound must be seen rising from the court)
     if (!drop) this.tracks = [];
     out.push(this._result(T, end, t, extra));
+  }
+
+  // The way a dropped ball rebounds, t -> [x, y], from its sightings after the
+  // bounce: a parabola with the gravity of its fall (the few sightings cannot
+  // give their own). Null with fewer than two.
+  _reboundWay(out, fall) {
+    const n = out.length;
+    if (n < 2) return null;
+    const t0 = out[n - 1].t, [ax, ay] = accOf(fall), h = 0.5 * Math.hypot(ax, ay);
+    let st = 0, stt = 0, sx = 0, sy = 0, stx = 0, sty = 0;
+    for (const p of out) {
+      const d = p.t - t0, y = p.y - h * d * d;
+      st += d; stt += d * d; sx += p.x; sy += y; stx += d * p.x; sty += d * y;
+    }
+    const D = n * stt - st * st;
+    if (!(D > 0)) return null;
+    const vx = (n * stx - st * sx) / D, vy = (n * sty - st * sy) / D, x0 = (sx - vx * st) / n, y0 = (sy - vy * st) / n;
+    return (t) => { const d = t - t0; return [x0 + vx * d, y0 + vy * d + h * d * d]; };
+  }
+
+  // Is a track that began near the last drop's end that ball's rebound? It
+  // stays on the rebound's way then: within 25 px for 0.5 s, and after that
+  // within a tolerance growing by 100 px/s, as the way, drawn on from a few
+  // sightings and without the air's drag, gets rougher (over 400 sessions with
+  // lobs, 9 of 10 rebounds stayed within 16 px of it for 0.5 s and 59 px for
+  // 1 s, and the server's tosses that began there were 49 px or more off by
+  // 0.5 s and 270 px by 0.8 s). A toss at the spot always leaves it: its scale
+  // is 40 % or more from the drop's, and so its gravity in the picture.
+  _onRebound(tr, D) {
+    if (!D.way) return false;
+    for (const p of tr.pts) {
+      const q = D.way(p.t), tol = this.cfg.onRebound * Math.max(1, 1 + 4 * (p.t - D.t - 0.5));
+      if (Math.hypot(p.x - q[0], p.y - q[1]) > tol * this.px) return false;
+    }
+    return true;
   }
 
   // The hand-off to measurement (tracking §4.7).
