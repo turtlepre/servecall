@@ -118,8 +118,11 @@ export class TossPipeline {
     // a held change of more than 1 deg from the bump reference re-arms the first-drop rule
     const v = [sensor.pitch, sensor.roll];
     if (this.bumpRef && Math.max(Math.abs(v[0] - this.bumpRef[0]), Math.abs(v[1] - this.bumpRef[1])) > 1) {
-      if (!this.bumpHold) this.bumpHold = { t };
-      else if (t - this.bumpHold.t >= 2 - 1e-6) { this.cal.armed = true; this.bumpRef = v; this.bumpHold = null; }
+      // (t: the frame time it counts from, null until the next reading with one;
+      // held: the seconds it had before the times last jumped)
+      const h = this.bumpHold ??= { t: null, held: 0 };
+      if (h.t === null) h.t = this.lastT ?? null;
+      else if (h.held + t - h.t >= 2 - 1e-6) { this.cal.armed = true; this.bumpRef = v; this.bumpHold = null; }
     } else this.bumpHold = null;
   }
 
@@ -130,9 +133,23 @@ export class TossPipeline {
   remeasureHeight() { if (this.cal) this.cal.armed = true; }
 
   resetState() {
+    this._timesJumped();
     this.detector.reset();
     this.clock.reset();
     this._clearRun();
+  }
+
+  // The frame times go on somewhere else (another clock, a reopened camera, a
+  // seek), and those before do not compare with them. What is kept across the
+  // jump counts as before every frame to come: the level's readings, the last
+  // frame on the display clock, the start of the slow stride. A bump hold
+  // keeps the seconds it had.
+  _timesJumped() {
+    for (const e of this.pose.log) e.t = -Infinity;
+    this.lastNowT = -Infinity;
+    if (this.slowSince !== null) this.slowSince = -Infinity;
+    const h = this.bumpHold;
+    if (h && h.t !== null) { h.held += this.lastT - h.t; h.t = null; }
   }
 
   setStride(stride) {
@@ -237,7 +254,7 @@ export class TossPipeline {
     this.frameNo++;
     if (this.stride === 2 && this.frameNo % 2 === 0) return { events: [], cands: [] };
     const events = [];
-    if (this.lastT !== undefined && t < this.lastT) { this.tracker.reset(); this.pending = []; this.detector.reset(); this.lastCheck = -Infinity; this.watchPend = null; }
+    if (this.lastT !== undefined && t < this.lastT) { this._timesJumped(); this.tracker.reset(); this.pending = []; this.detector.reset(); this.lastCheck = -Infinity; this.watchPend = null; }
     if (this.lastT !== undefined && t > this.lastT && t - this.lastT < 0.5) {
       this.dts.push(t - this.lastT);
       if (this.dts.length > 15) this.dts.shift();

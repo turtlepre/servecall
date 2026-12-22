@@ -40,6 +40,15 @@ const check = (name, ok, detail = '') => {
 // Probes may watch every scene's pipeline and result (none in the test itself).
 export const hooks = { onPipe: null, onScene: null };
 
+// An event with every time in it `by` s earlier.
+function earlier(e, by) {
+  const at = (o) => (o && o.t !== undefined ? { ...o, t: o.t - by } : o);
+  return {
+    ...at(e), ...(e.type === 'toss' ? { apex: at(e.apex), contact: at(e.contact), release: at(e.release) } : {}),
+    ...(e.debug ? { debug: { ...e.debug, pts: e.debug.pts.map(at) } } : {}),
+  };
+}
+
 // Runs a session through a TossPipeline with ideal detections.
 //   cam: preset or tossCamera options; sess: makeTossSession options;
 //   setup: { lensHeight, prior, sensor: 'exact' | null | { pitch, roll } };
@@ -47,10 +56,13 @@ export const hooks = { onPipe: null, onScene: null };
 //   clock: 'media' | 'now'; hide(t, ball, sess): true to hide a sighting;
 //   stride2At: setStride(2) from this time; bump: { at, droll, dpitch } (the
 //   camera turns at `at`; sensor convention, deg); readings: setSensor every
-//   second with the mean of the last second's reading.
+//   second with the mean of the last second's reading; jump: { at, before,
+//   clock } (the frame times jump at `at`: until then the pipeline is given
+//   times `before` s later, from the clock `clock`, and then resetState();
+//   the events are given back in the scene's time).
 // Returns { events (each with `at`), sess, cam, pipe, seen } (seen: { t, id }
 // for every toss ball the pipeline was given on a frame it looked at).
-export function scene({ cam = 'REC', fps = 60, sess: so = {}, setup = {}, sigma = 0.5, drop = 0, clock = 'media', hide = null, stride2At = null, bump = null, readings = false, seed = SEED, onPipe = hooks.onPipe } = {}) {
+export function scene({ cam = 'REC', fps = 60, sess: so = {}, setup = {}, sigma = 0.5, drop = 0, clock = 'media', hide = null, stride2At = null, bump = null, readings = false, jump = null, seed = SEED, onPipe = hooks.onPipe } = {}) {
   const r = rng(seed);
   const camera = tossCamera(cam);
   const sess = makeTossSession(r, { cam: camera, ...so });
@@ -87,7 +99,7 @@ export function scene({ cam = 'REC', fps = 60, sess: so = {}, setup = {}, sigma 
     return { pitch: truthSensor.pitch + (bump.dpitch ?? 0), roll: truthSensor.roll + (bump.droll ?? 0) };
   };
   let nextReading = 1;
-  let bumped = false;
+  let bumped = false, jumped = !jump;
   for (let k = 0; k / fps + phase < sess.tEnd; k++) {
     const t = k / fps + phase;
     if (bump && !bumped && t >= bump.at) {
@@ -124,10 +136,12 @@ export function scene({ cam = 'REC', fps = 60, sess: so = {}, setup = {}, sigma 
       cur.push({ x: x + rn.gauss() * s, y: y + rn.gauss() * s, r: rr, area: Math.PI * rr * rr, cover: 1 });
       if (typeof b.id === 'number') ids.push(b.id);
     }
+    if (!jumped && t >= jump.at) { pipe.resetState(); jumped = true; }
+    const late = jumped ? 0 : jump.before;
     looked = false;
-    const res = pipe.process(t, null, w, h, { trusted: true, clock });
+    const res = pipe.process(t + late, null, w, h, { trusted: true, clock: jumped ? clock : jump.clock ?? clock });
     if (looked) for (const id of ids) seen.push({ t, id });
-    for (const e of res.events) events.push({ ...e, at: t });
+    for (const e of res.events) events.push({ ...(late ? earlier(e, late) : e), at: t });
     if (readings && t >= nextReading) {
       // the mean of the last second (the bump half-way through it gives half)
       const m = { pitch: 0, roll: 0 };
@@ -466,6 +480,25 @@ export const SCENES = [
       // with a lens height: its toss-calib comes, every toss is 'clock', a drop calibrates nothing
       const out2 = scene({ fps, clock: 'now', setup: { lensHeight: 1.5 }, sess: { trials: [{ kind: 'drop', calib: true, dribbles: 0, rise: 1.2, apexY: 0.2, xOff: 0, vx: 0 }, { kind: 'hit', dribbles: 0 }] } });
       checkScene(`${name} with a lens height`, out2, { fps, expect: () => ({ type: 'toss-unmeasured', why: 'clock' }), calibs: [{ from: 'entered', ok: true, n: 0, prev: null }] });
+    },
+  },
+  {
+    name: 'timeJump', quick: true,
+    run(name, fps) {
+      // The frame times jump (resetState): what the engine keeps from before
+      // must not count against the tosses after. First: one frame on the
+      // display clock, 500 s ahead, before the camera's own clock starts
+      // (every toss was 'clock' for those 500 s). Then: the camera closed
+      // after 300 s and opened again, its times from 0, the phone turned
+      // meanwhile (every toss was 'fit': the old readings, at 'later' times,
+      // looked like a turn during it).
+      const drop = { kind: 'drop', calib: true, dribbles: 0, rise: 1.2, apexY: 0.2, xOff: 0, vx: 0 }, hit = { kind: 'hit', dribbles: 0 };
+      const calibs = [{ from: 'drop', ok: true, n: 1, prev: null }];
+      const a = scene({ fps, jump: { at: 1 / fps, before: 500, clock: 'now' }, sess: { trials: [drop, hit, hit] } });
+      checkScene(`${name} to the camera's clock`, a, { fps, expect: usual, calibs });
+      const trials = [{ ...drop, at: 3 }, { ...hit, at: 7 }, { ...hit, at: 14 }, { ...hit, at: 18 }];
+      const b = scene({ fps, jump: { at: 10.2, before: 300 }, readings: true, bump: { at: 10, dpitch: 0.6 }, sess: { trials } });
+      checkScene(`${name} of a reopened camera`, b, { fps, expect: usual, calibs });
     },
   },
   {

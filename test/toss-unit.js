@@ -571,6 +571,22 @@ section('Hc sources', () => {
     }
     check(`Hc sources: a 1.5 deg sensor change held 2 s re-arms the first-drop rule; one reading of it does not`, armed[5.5] === false && armed[7.5] === false && armed[8] === true, `armed at 5.5 ${armed[5.5]}, 7.5 ${armed[7.5]}, 8 ${armed[8]}`);
   }
+  // a hold in progress keeps its seconds across a resetState() after which the times start again
+  {
+    const p = new TossPipeline();
+    p.setup({ W: cam.W, H: cam.H, taps: two, sensor: s, hfov: cam.fovLong, lensHeight: 1.5 });
+    p.detector.process = () => [];
+    p.cal.addHeight(1.5, 0.005);
+    let armedAt = null;
+    for (let t = 0.5; t <= 9; t += 0.5) {
+      if (t === 4.5) p.resetState();
+      p.process(t < 4.5 ? t + 300 : t - 4.4, null, PW, PH, { trusted: true });
+      if (Number.isInteger(t)) p.setSensor({ pitch: s.pitch, roll: s.roll + (t >= 3 ? 1.5 : 0) });
+      if (armedAt === null && p.cal.armed) armedAt = t;
+    }
+    // 1 s held before the jump (readings at 3 and 4), 1 s after it (5 and 6)
+    check(`Hc sources: a sensor change held 1 s before a resetState() and 1 s after it re-arms the first-drop rule`, armedAt === 6, `armed at ${armedAt}`);
+  }
   // two flights in a row off the roll belief that agree re-arm it; one gusty flight does not
   {
     const c = unitCalib();
