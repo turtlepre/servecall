@@ -904,7 +904,11 @@ export function renderSession(sess, o, fn) {
 // right-handed server of about 1.80 m), still for the first 3 s and the last
 // 1.5 s; the calibrating drop at 3 s, then hit 8 s, hit 12 s, catch 16 s, hit
 // 20 s (the toss motion starts at those times). 360x640 and no larger: the
-// fake camera centre-crops a portrait Y4M taller than 720 rows.
+// fake camera centre-crops a portrait Y4M taller than 720 rows. The fake
+// camera shows the same frames in every run, so no toss may lie near a gate of
+// the measurement: over 51 variants (exact, jittered, dropped and repeated
+// frames) the residuals' longest run of one sign is at most 0.25 of the
+// points here (a last toss 1.20 m high had 0.37-0.39 of a gate of 0.4).
 export function tossClip({ W = 360, H = 640, fps = 30, script = 'e2e', seed = 7 } = {}) {
   if (script !== 'e2e') throw new Error(`unknown toss clip script ${script}`);
   const r = rng(seed);
@@ -916,7 +920,7 @@ export function tossClip({ W = 360, H = 640, fps = 30, script = 'e2e', seed = 7 
       { kind: 'hit', at: 8.0, rise: 1.15, apexY: 0.30, xOff: 0.10, vx: 0.05, Zr: 1.95, dtc: 0.10, speed: 42 },
       { kind: 'hit', at: 12.0, rise: 1.30, apexY: 0.10, xOff: -0.10, vx: -0.05, Zr: 1.90, dtc: 0.05, speed: 45 },
       { kind: 'catch', at: 16.0, rise: 1.10, apexY: 0.40, xOff: 0.0, vx: 0, Zr: 1.90, catchZ: 1.7 },
-      { kind: 'hit', at: 20.0, rise: 1.20, apexY: 0.20, xOff: 0.15, vx: 0.0, Zr: 1.92, dtc: 0.15, speed: 40 },
+      { kind: 'hit', at: 20.0, rise: 1.18, apexY: 0.20, xOff: 0.15, vx: 0.0, Zr: 1.92, dtc: 0.15, speed: 40 },
     ].map((s) => ({ ...s, dribbles: 0 })),
   });
   // `at` is the toss start: makeTrial's t0 is set so that the motion starts there
