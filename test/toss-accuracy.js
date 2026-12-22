@@ -15,6 +15,11 @@
 // Some runs go by name only (EXTRA below, marked in --list): the conditions
 // behind the README's limits that test:toss leaves out.
 //
+// The error of a set-up (a sensor that is off, a finger beside the line) is one
+// draw a session, however many tosses follow. So the runs with one take many
+// short sessions (30 of 4 tosses), and all their draws come from one stream;
+// the report says how large they turned out.
+//
 // The REC run first measures the real centroid noise (detections against the
 // true ball centres, and a histogram of the flight fits' residuals). Each run
 // prints the measured rate with the reasons, the kind confusion table, bias /
@@ -51,7 +56,7 @@ const RUNS = [
   { name: 'ROLL', cam: 'ROLL' },
   { name: 'OFFSET', cam: 'OFFSET', soft: { apexP90: 7 } },
   { name: 'FAR', cam: 'FAR' },
-  { name: 'noisy', cam: 'REC', sensor: 'noisy', soft: { apexP90: 6 } },
+  { name: 'noisy', cam: 'REC', sensor: 'noisy', n: 120, per: 4, soft: { apexP90: 6 } },
   { name: 'twoDrops', cam: 'REC', sensor: 'none', calibration: 'twoDrops', soft: { pitchFrom: 'drops' } },
   { name: 'lens-3', cam: 'REC', calibration: 'none', lens: -0.03 },
   { name: 'lens+3', cam: 'REC', calibration: 'none', lens: 0.03 },
@@ -73,9 +78,9 @@ const RUNS = [
 // trusted times, or through the engine's FrameClock with untrusted (what the
 // app asks for when the camera's clock jitters); ballScale: a dark ball.
 const EXTRA = [
-  { name: 'tap8', cam: 'REC', tapErr: 8 },
-  { name: 'taps8', cam: 'REC', taps: true, tapErr: 8 },
-  { name: 'taps8SIDE2', cam: 'REC', taps: true, tapErr: 8, spot: 2 },
+  { name: 'tap8', cam: 'REC', tapErr: 8, n: 120, per: 4 },
+  { name: 'taps8', cam: 'REC', taps: true, tapErr: 8, n: 120, per: 4 },
+  { name: 'taps8SIDE2', cam: 'REC', taps: true, tapErr: 8, spot: 2, n: 120, per: 4 },
   { name: 'fov60', cam: { D: 4.5, Hc: 1.5, pitch: 0, fovLong: 60 }, noHfov: true },
   { name: 'fov74', cam: { D: 4.5, Hc: 1.5, pitch: 0, fovLong: 74 }, noHfov: true },
   { name: 'fov60TILT', cam: { D: 4, Hc: 1.2, pitch: 'auto', fovLong: 60 }, noHfov: true },
@@ -114,8 +119,18 @@ function twoTaps(sess, cam) {
   return [{ x: a.x, y: a.y }, { x: q[0], y: q[1] }];
 }
 
+// The set-up errors of one session, from the run's own stream: the sensor's
+// pitch and roll (sd 0.7 deg), the finger's on both taps (sd run.tapErr px).
+function drawSetupError(run, re) {
+  return {
+    sensor: run.sensor === 'noisy' ? { pitch: 0.7 * re.gauss(), roll: 0.7 * re.gauss() } : null,
+    taps: run.tapErr ? [0, 1].map(() => ({ x: run.tapErr * re.gauss(), y: run.tapErr * re.gauss() })) : null,
+  };
+}
+
 // Renders one session through a fresh pipeline. Returns what score() reads.
-export function runSession(run, { seed, n, fps, gap = [2, 4], taps = TAPS, noise = false } = {}) {
+// (err: its set-up errors, see drawSetupError)
+export function runSession(run, { seed, n, fps, gap = [2, 4], taps = TAPS, noise = false, err = drawSetupError(run, rng(seed + 101)) } = {}) {
   const r = rng(seed);
   const cam = tossCamera(run.cam ?? 'REC');
   const sess = makeTossSession(r, {
@@ -126,10 +141,10 @@ export function runSession(run, { seed, n, fps, gap = [2, 4], taps = TAPS, noise
   const truthSensor = sensorFromCamera(cam);
   let sensor = truthSensor;
   if (run.sensor === 'none') sensor = null;
-  if (run.sensor === 'noisy') { const rs = rng(seed + 101); sensor = { pitch: truthSensor.pitch + 0.7 * rs.gauss(), roll: truthSensor.roll + 0.7 * rs.gauss() }; }
+  if (err.sensor) sensor = { pitch: truthSensor.pitch + err.sensor.pitch, roll: truthSensor.roll + err.sensor.roll };
   const pipe = new TossPipeline({ fps });
   const lens = run.lens !== undefined ? cam.Hc + run.lens : null;
-  const out = { sess, cam, w, h, sensor, truthSensor, events: [], costs: [], setup: null, centroid: [], resid: [], rms: [] };
+  const out = { sess, cam, w, h, sensor, truthSensor, err, events: [], costs: [], setup: null, centroid: [], resid: [], rms: [] };
   pipe.onMeasure = (m) => {
     if (!m.ok || !m.fit) return;
     out.rms.push(m.rms);
@@ -143,7 +158,7 @@ export function runSession(run, { seed, n, fps, gap = [2, 4], taps = TAPS, noise
   }, (f) => {
     if (!out.setup) {
       const tp = taps || run.taps ? twoTaps(sess, cam) : [{ x: sess.tap.x, y: sess.tap.y }];
-      if (run.tapErr) { const re = rng(seed + 303); for (const q of tp) { q.x += run.tapErr * re.gauss(); q.y += run.tapErr * re.gauss(); } }
+      if (err.taps) tp.forEach((q, i) => { q.x += err.taps[i].x; q.y += err.taps[i].y; });
       out.setup = pipe.setup({ W: cam.W, H: cam.H, frame: { rgba: f.rgba, w: f.w, h: f.h }, taps: tp, courtSide: cam.courtSide, lensHeight: lens, sensor, hfov: run.noHfov ? null : cam.fovLong });
     }
     const a = performance.now();
@@ -203,7 +218,7 @@ function newAcc(run, fps) {
     name: run.name, fps, sessions: 0, trials: 0, hits: 0, measuredHits: 0, measured: 0, why: {}, table: {}, kindRight: 0,
     zA: [], yA: [], zC: [], yC: [], dt: [], tA: [], tC: [], fall: [], zAall: [], yAall: [], kink: 0, relN: 0, tossErr: [], struck: [],
     hc: [], hcEnd: [], roll: [], pitch: [], pitchFrom: [], rollFrom: [], falseEv: 0, gross: 0, costs: [], centroid: [], resid: [], rms: [],
-    sessMean: [], flagged: {}, lineOk: 0, lineStop: 0, setupFrom: {}, unknownWithContact: 0, t0: Date.now(),
+    sessMean: [], flagged: {}, lineOk: 0, lineStop: 0, setupFrom: {}, unknownWithContact: 0, drawn: { sensor: [], taps: [] }, t0: Date.now(),
   };
 }
 
@@ -219,6 +234,8 @@ function addSession(acc, run, out) {
   const from = out.setup ? (out.setup.ok ? out.setup.from : `refused ${out.setup.why}`) : 'none';
   acc.setupFrom[from] = (acc.setupFrom[from] || 0) + 1;
   acc.falseEv += sc.stray.length;
+  if (out.err.sensor) acc.drawn.sensor.push(out.err.sensor.pitch, out.err.sensor.roll);
+  if (out.err.taps) for (const q of out.err.taps.slice(0, run.taps ? 2 : 1)) acc.drawn.taps.push(q.x, q.y);
   const sess = [];
   for (const row of sc.rows) {
     const T = row.truth, evs = row.evs;
@@ -277,12 +294,13 @@ function addSession(acc, run, out) {
 // Runs sessions of a run until it has n tosses (or, for the target run
 // without --n, `run.hits` hits).
 export function collect(run, { n = null, fps, seed, perSession = 12, gap = [2, 4], noise = false, taps = TAPS } = {}) {
-  const acc = newAcc(run, fps);
+  const acc = newAcc(run, fps), per = run.per ?? perSession;
+  const re = rng(seed + 101); // the set-up errors of all its sessions
   for (let s = 0; ; s++) {
     if (n !== null && acc.trials >= n) break;
     if (n === null && acc.hits >= (run.hits ?? 0) && acc.trials >= 60) break;
-    const k = n !== null ? Math.min(perSession, n - acc.trials) : perSession;
-    const out = runSession(run, { seed: seed + 1000 * s, n: k, fps, gap, noise, taps });
+    const k = n !== null ? Math.min(per, n - acc.trials) : per;
+    const out = runSession(run, { seed: seed + 1000 * s, n: k, fps, gap, noise, taps, err: drawSetupError(run, re) });
     addSession(acc, run, out);
   }
   acc.secs = (Date.now() - acc.t0) / 1000;
@@ -296,6 +314,9 @@ export function report(acc, run, { targets = false } = {}) {
   const whys = Object.entries(acc.why).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ') || 'none';
   const T = (s) => (targets ? `  [target ${s}]` : '');
   lines.push(`== ${acc.name}: ${acc.fps} fps, ${acc.sessions} sessions, ${acc.trials} tosses (${acc.hits} hits), set-up ${Object.entries(acc.setupFrom).map(([k, v]) => `${k} ${v}`).join(', ')}, ${acc.secs.toFixed(0)} s`);
+  const rmsOf = (a) => Math.sqrt(a.reduce((s, x) => s + x * x, 0) / a.length);
+  if (acc.drawn.sensor.length) lines.push(`  the sensor's errors as drawn: rms ${rmsOf(acc.drawn.sensor.filter((_, i) => i % 2 === 0)).toFixed(2)} deg of pitch, ${rmsOf(acc.drawn.sensor.filter((_, i) => i % 2)).toFixed(2)} deg of roll`);
+  if (acc.drawn.taps.length) lines.push(`  the finger's errors as drawn: rms ${rmsOf(acc.drawn.taps).toFixed(1)} px per axis`);
   lines.push(`  measured hits ${acc.measuredHits}/${acc.hits} = ${rate.toFixed(1)} %${T('>= 90 %')}; all kinds measured ${acc.measured}/${acc.trials}; unmeasured or missing: ${whys}`);
   lines.push(`  kind right ${acc.kindRight}/${acc.trials} = ${kindRate.toFixed(1)} %${T('>= 95 %')}; unknown ends with a contact ${acc.unknownWithContact}`);
   lines.push(`  kinds (truth -> event): ${Object.entries(acc.table).sort().map(([k, v]) => `${k} ${v}`).join(', ')}`);
@@ -427,7 +448,7 @@ function main() {
   for (const run0 of runs) {
     const run = { ...run0, ...(SENSOR_OPT ? { sensor: SENSOR_OPT } : {}) };
     const fps = Number(FPS_OPT ?? run.fps ?? 60);
-    const n = N_OPT !== null ? Number(N_OPT) : run.hits ? null : 60;
+    const n = N_OPT !== null ? Number(N_OPT) : run.hits ? null : run.n ?? 60;
     const acc = collect(run, { n, fps, seed: SEED, noise: !!run.target || NOISE });
     if (run.target || NOISE) for (const l of noiseReport(acc, 2)) console.log(l);
     // the targets hold for REC at 60 fps with the sensor exact
