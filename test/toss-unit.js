@@ -746,6 +746,24 @@ section('TossTracker', () => {
     const outs = run(ts, hidden || (() => false), 4.5, other);
     check(`TossTracker on a hand-made stream: ${label}`, outs.length === 1 && outs[0].end === end && more(outs[0]), outs.map((o) => `${o.end}${o.why ? ' ' + o.why : ''} seen ${o.seen}`).join('; ') || 'no end');
   }
+  // At night specks of noise flicker along the server's legs. Three of them
+  // chained into a track 0.8 m behind the ball, near the court, and the ball
+  // joined it as it left the hip (toss-accuracy's night60, session 3): taken
+  // for a rebound, the toss gave no event at all. It is followed, without them.
+  {
+    const ts = toss({ Zr: 1.5, rise: 1.6, uEnd: tA({ rise: 1.6 }) + 0.15, after: hitAfter }), t0 = 0.15, q0 = cam.project(ts.at(0.004));
+    const specks = { 2: [-224, 181], 4: [-172, 143], 6: [-128, 75] }; // by frame, px from the ball's first place
+    const outs = run({ at: (t) => (t < t0 ? null : ts.at(t - t0)) }, undefined, 3, (t) => { const d = specks[Math.round((t - 0.004) * 60)]; return d ? [q0[0] + d[0], q0[1] + d[1]] : null; });
+    check('TossTracker: specks of noise near the court beside the ball do not make its toss a rebound, and are cut from its track', outs.length === 1 && outs[0].end === 'contact' && outs[0].pts[0].t > t0, outs.map((o) => `${o.end} from ${o.pts[0].t.toFixed(3)} s`).join('; ') || 'no end');
+  }
+  // A ball that came up from the court on its flight's own way is one: its
+  // first sightings, half hidden by a shoe, are 13 px low, so the free flight
+  // starts above them (0.6 m up, as a toss can).
+  {
+    const z = (t) => BALL_R + 6.3 * t - g / 2 * t * t;
+    const outs = run({ at: (t) => [cam.footX, 0.2, z(t) - (z(t) < 0.62 && t < 0.3 ? 0.06 : 0)] }, undefined, 2);
+    check('TossTracker: a ball that came up from the court (its first sightings off its curve) is no toss', outs.length === 0, outs.map((o) => `${o.end} from ${o.pts[0].t.toFixed(3)} s`).join('; ') || 'none');
+  }
   // A lob from the next court (125 px/m at its apex, the spot's scale is 219)
   // comes down beside the spot in the picture and its settle is cut, as the
   // pipeline does: its rebound starts no toss, nor when the ball comes nearer

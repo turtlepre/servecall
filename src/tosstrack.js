@@ -39,7 +39,7 @@ export const TOSS_TRACK = Object.freeze({
   hitSpeed: 10, hitReach: 2.5, // m/s, m
   vMax: 14, maxTracks: 16,
   settle: 0.4, settleDrop: 1.5,
-  rebound: 0.5, reboundWindow: 0.3, // m, s: a tail that came up from the ground
+  rebound: 0.5, reboundWindow: 0.3, reboundSide: 0.2, // m, s, m: a tail that came up from the ground
   catchUp: 0.6, catchSide: 0.35, // m: where a slowed ball is a caught one
   catchTop: 2.6, // m: no hand catches a ball higher above the court
   catchAir: 0.5, // m: a dropped ball stopped higher above the court (by its prediction) was caught
@@ -143,7 +143,8 @@ export class TossTracker {
     return { k, z: (x, y, kk = k) => (gy - y) / kk, fb: (x) => this.courtSide * (x - gx) / k };
   }
 
-  // Is a free tail a toss? { ok, far, k, hA, h0, fbA, g }
+  // Is a free tail a toss? { ok, k, hA, h0, fbA, g, tA, apex, from (the first
+  // point of the track that is the ball's) }
   _classify(tr, fIn) {
     const c = this.cfg, P = tr.pts, p0 = P[fIn.i0];
     // The first 13-46 ms of a free tail still ride the hand (geometry §3.3),
@@ -162,13 +163,23 @@ export class TossTracker {
     const hA = g.z(a[0], a[1]), h0 = g.z(p0.x, p0.y), fbA = g.fb(a[0], a[1]);
     const rising = velAt(f, p0.t)[1] < 0;
     let ok = rising && h0 >= c.minStart && hA >= c.minApex && hA - h0 >= c.minRise && Math.abs(fbA) <= c.maxOff;
-    // the rebound of a dropped ball: a point near the ground just before the tail
+    // The rebound of a dropped ball: a point near the ground just before the
+    // tail, on the way the tail came (a ball that bounced comes up straight in
+    // the picture's x). One off to the side is not the ball: at night specks
+    // of noise along the server's legs chain into a short track that the ball
+    // then joins. The track before the ball's own points is cut (`from`): it
+    // refused the server's toss without a word, and would mislead the release.
+    let from = 0;
     if (ok) {
+      const wx = lineX(P, j0, fIn.i1), aside = (p) => Math.abs(p.x - wx(p.t)) > c.reboundSide * g.k;
       for (let i = fIn.i0 - 1; i >= 0 && P[i].t >= p0.t - c.reboundWindow; i--) {
-        if (g.z(P[i].x, P[i].y) < c.rebound) { ok = false; break; }
+        if (g.z(P[i].x, P[i].y) >= c.rebound) continue;
+        if (!aside(P[i])) ok = false;
+        else { from = i + 1; while (from < fIn.i0 && aside(P[from])) from++; }
+        break;
       }
     }
-    return { ok, k: g.k, hA, h0, fbA, g, tA, apex: a };
+    return { ok, k: g.k, hA, h0, fbA, g, tA, apex: a, from };
   }
 
   // The prediction of the toss at time t: a quadratic on its last `follow` s.
@@ -288,8 +299,10 @@ export class TossTracker {
           // the hand), and without the settle that would hold the toss back
           cur.done = true;
         }
+        const from = best.cl.from; // specks before the ball's own points
+        if (from) best.tr.pts.splice(0, from);
         this.toss = {
-          tr: best.tr, fit: best.f, i0: best.f.i0, k: best.cl.k, cl: best.cl, misses: 0, slowed: [], hits: [], done: false,
+          tr: best.tr, fit: best.f, i0: best.f.i0 - from, k: best.cl.k, cl: best.cl, misses: 0, slowed: [], hits: [], done: false,
           start: t, others: others - 1, state: 'follow', gaps: 0, maxGap: 0, lastSeen: t,
         };
         this.tracks = this.tracks.filter((x) => x !== best.tr);
@@ -646,6 +659,15 @@ export class TossTracker {
       start: T.start,
     };
   }
+}
+
+// The straight line t -> x through points i0..i1 of P (least squares).
+function lineX(P, i0, i1) {
+  const n = i1 - i0 + 1, t0 = P[i0].t;
+  let st = 0, stt = 0, sx = 0, stx = 0;
+  for (let i = i0; i <= i1; i++) { const d = P[i].t - t0; st += d; stt += d * d; sx += P[i].x; stx += d * P[i].x; }
+  const v = (n * stx - st * sx) / (n * stt - st * st);
+  return (t) => (sx - v * st) / n + v * (t - t0);
 }
 
 function median(a) {
