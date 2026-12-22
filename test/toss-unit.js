@@ -349,6 +349,9 @@ section('set-up protocol', () => {
   }
   const offP = pipe.setup({ ...base, taps: [{ x: -3, y: 1000 }] });
   check(`setup: a tap off the picture gives { ok false, why 'offPicture' } and nulls`, offP.ok === false && offP.why === 'offPicture' && offP.line === null && offP.from === null && offP.need === null, JSON.stringify(offP));
+  // (level: the horizon is the picture's middle row, 640)
+  const sky = [[{ x: 280, y: 500 }], [toXY(T[0]), { x: 300, y: 630 }]].map((taps) => pipe.setup({ ...base, taps }));
+  check(`setup: a tap above the horizon, alone or as the second, gives { ok false, why 'noLine' } and nulls`, sky.every((q) => q.ok === false && q.why === 'noLine' && q.line === null && q.from === null && q.need === null), JSON.stringify(sky));
   const size = pipe.setup({ ...base, frame: { rgba: new Uint8ClampedArray(PW * 600 * 4), w: PW, h: 600 }, taps: [toXY(T[0])] });
   check(`setup: a frame of another shape gives { ok false, why 'size' } and nulls`, size.ok === false && size.why === 'size' && size.line === null && size.from === null && size.need === null, JSON.stringify(size));
 });
@@ -482,8 +485,12 @@ section('line watch', () => {
     const up = rec.moved({ dpitch: 12 });
     const pic = picture('up12', up, 'REC'), turned = picture('up12turn3', up.moved({ dyaw: 3 }), 'REC');
     const trousers = bodyAt([0, 0.2]).map((p) => (p.kind === 'capsule' && p.a[2] < 0.1 ? { ...p, r: 0.075, col: [232, 232, 230] } : p));
-    const { line, setupRes } = watchRun({ pic0: pic, move: { at: 5, pic: turned }, until: 8, step: 2, prims: (t) => (t < 0.5 || t > 5 ? [] : trousers) });
+    const { line, setupRes, pipe } = watchRun({ pic0: pic, move: { at: 5, pic: turned }, until: 8, step: 2, prims: (t) => (t < 0.5 || t > 5 ? [] : trousers) });
     check(`line watch: a phone tilted up 12 deg, the server in white trousers standing on the line: no line-watch event, a 3 deg turn stops it`, setupRes.from === 'snap' && line.length === 1 && !line[0].ok && line[0].at > 5, `${setupRes.from} ${fmtLine(line)}`);
+    // (the horizon is low in this picture: a line snapped up past it gave no front/back at all)
+    const onGround = (q) => { const c = pipe.cal, [x, y] = c.rect().to(q[0], q[1]), k = c.Hc / (y - c.cy); return [(x - c.cx) * k, c.Hc, c.f * k]; };
+    const off = [-0.6, 0, 0.6].map((u) => pipe.cal.frontBack(onGround(up.project([up.footX + u, BASELINE_MID, 0]))));
+    check(`setup: a phone tilted up 12 deg: the snapped line's front/back is 0 (within 5 mm) at the spot and 0.6 m nearer and farther`, off.every((v) => v !== null && Math.abs(v) < 0.005), off.map((v) => (v === null ? 'null' : cm(v))).join(', '));
   }
   // a leg beside the covered line is a straight bright band too, of another
   // colour or, in white trousers, of another width: the line narrows with distance

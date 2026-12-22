@@ -79,6 +79,10 @@ export class TossPipeline {
       }
       if (!line) { line = one; from = 'one-tap'; need = 'tap2'; why = 'noLine'; }
     }
+    // A tap at the horizon or above it (the fence, the sky) is not on the
+    // ground: nothing could be measured from it, so it is asked for again.
+    const lev = rectifier({ f, cx: W / 2, cy: H / 2, pitch: sens?.pitch ?? 0, roll: sens?.roll ?? 0 });
+    if ([tap, ...line].some((p) => !(lev.to(p[0], p[1])[1] - H / 2 > 0.5))) return fail('noLine');
     // a snapped line starts at the tap's foot on it
     this.cal = new TossCalib({ W, H, f, line, tap: from === 'snap' ? line[0] : tap, from, courtSide: courtSide >= 0 ? 1 : -1, sensor: sens, lensHeight: lensHeight || null, prior: lensHeight ? null : prior });
     this.W = W; this.H = H; this.f = f;
@@ -101,11 +105,14 @@ export class TossPipeline {
 
   // The set-up snap (E5): from the tap down the picture toward the camera
   // along the one-tap line's direction (or up when the tap is near the bottom),
-  // that direction swept 20 deg each way when nothing is found.
+  // that direction swept 20 deg each way when nothing is found. Up, at most to
+  // the one-tap line's second point, half-way to the horizon: about there (twice
+  // the tap's distance) the baseline ends, and a phone tilted up has its horizon
+  // low in the picture. A line that ended above it would have no ground under it.
   _snapSetup(img, tapS, one, s) {
     const dx = one[0][0] - one[1][0], dy = one[0][1] - one[1][1], n = Math.hypot(dx, dy) || 1;
     const room = img.height - 4 - tapS[1];
-    const len = room > 0.12 * img.height ? Math.min(room, 0.35 * img.height) : -0.3 * img.height;
+    const len = room > 0.12 * img.height ? Math.min(room, 0.35 * img.height) : -Math.min(0.3 * img.height, n * s);
     const b = [tapS[0] + dx / n * len, tapS[1] + dy / n * len];
     return snapSideLine(img, tapS, b, { radius: 20 * Math.max(img.width, img.height) / OUT_LONG, sweep: 20 });
   }
