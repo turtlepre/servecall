@@ -1167,11 +1167,14 @@ export function snapBackCourt(img, pts, { uv = BACK_UV, radius = 14, samples = 2
 // 15 degrees of a..b; when none does and `sweep` (deg) is given, the segment
 // is turned about a in steps of 10 degrees up to sweep each way. `wide`:
 // profiles across the whole picture width (the line searched for anywhere).
-// Returns { a, b, rms, support, turned } with a and b the projections of the
-// given points onto the found line, or null.
-export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, wide = false, maxRms = 1.0 } = {}) {
+// `tint`: [value, tolerance], only bands of this colour count (blue over red
+// in the band's middle, within that share of the value): a leg beside the line
+// is a straight band as well, but redder than the white line under any lamp.
+// Returns { a, b, rms, support, turned, tint } with a and b the projections of
+// the given points onto the found line and tint its own colour, or null.
+export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, wide = false, maxRms = 1.0, tint = null } = {}) {
   const get = sampler(img);
-  const step = 0.5;
+  const step = wide ? 1 : 0.5; // px (the whole width at half the cost)
   const minSupport = Math.max(6, Math.round(samples * 0.45));
   const tryDir = (ang) => {
     const c = Math.cos(ang), s = Math.sin(ang);
@@ -1197,7 +1200,14 @@ export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, 
       for (let i = 0; i < nS; i++) prof[i] = get(px + nx * (s0 + i * step), py + ny * (s0 + i * step));
       for (const bd of bands(prof)) {
         const sc = s0 + bd.pos * step;
-        points.push({ x: px + nx * sc, y: py + ny * sc, i: k, contrast: bd.contrast });
+        let red = 0, blue = 0;
+        for (let q = -bd.width / 4; q <= bd.width / 4; q++) {
+          const o = 4 * (Math.floor(py + ny * (sc + q * step)) * img.width + Math.floor(px + nx * (sc + q * step)));
+          red += img.data[o] || 0; blue += img.data[o + 2] || 0;
+        }
+        const col = blue / Math.max(1, red);
+        if (tint && Math.abs(col - tint[0]) > tint[1] * tint[0]) continue;
+        points.push({ x: px + nx * sc, y: py + ny * sc, i: k, contrast: bd.contrast, tint: col });
       }
     }
     const fit = bestLine(points, [ux, uy], minSupport);
@@ -1215,5 +1225,5 @@ export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, 
   if (!best) return null;
   const L = best.line, ux = L.ny, uy = -L.nx;
   const onLine = (p) => { const s = (p[0] - L.px) * ux + (p[1] - L.py) * uy; return [L.px + ux * s, L.py + uy * s]; };
-  return { a: onLine(a), b: onLine(b), rms: best.rms, support: best.support, turned };
+  return { a: onLine(a), b: onLine(b), rms: best.rms, support: best.support, turned, tint: median(best.points.map((p) => p.tint)) };
 }

@@ -28,7 +28,7 @@ import { snapSideLine } from './snap.js';
 
 const OUT_LONG = 640; // the processing size's long side
 const KINDS = { contact: 'hit', catch: 'catch', drop: 'drop', unknown: 'unknown', lost: null };
-const WATCH = Object.freeze({ every: 2, near: 40, shift: 4, agree: 3, follow: 12 }); // s, px at 1280
+const WATCH = Object.freeze({ every: 2, near: 40, shift: 4, agree: 3, follow: 12, tint: 0.15, drift: 0.05 }); // s, px at 1280, shares of blue over red
 
 export class TossPipeline {
   constructor({ fps = 60, view = 'side', cam = 0 } = {}) {
@@ -68,14 +68,14 @@ export class TossPipeline {
     const f = focalFor(W, H, hfov ?? 67);
     const sens = sensor && Number.isFinite(sensor.pitch) && Number.isFinite(sensor.roll) ? { pitch: sensor.pitch, roll: sensor.roll } : null;
     const tap = [taps[0].x, taps[0].y];
-    let line = null, from = null, need = null, why = null;
+    let line = null, from = null, need = null, why = null, tint = 0;
     if (taps.length >= 2) { line = [tap, [taps[1].x, taps[1].y]]; from = 'taps'; }
     else {
       const one = oneTapLine(f, W, H, tap, sens?.pitch ?? 0, sens?.roll ?? 0);
       if (frame) {
         const s = frame.w / W;
         const sn = this._snapSetup({ data: frame.rgba, width: frame.w, height: frame.h }, tap.map((v) => v * s), one, s);
-        if (sn) { line = [sn.a.map((v) => v / s), sn.b.map((v) => v / s)]; from = 'snap'; }
+        if (sn) { line = [sn.a.map((v) => v / s), sn.b.map((v) => v / s)]; from = 'snap'; tint = sn.tint; }
       }
       if (!line) { line = one; from = 'one-tap'; need = 'tap2'; why = 'noLine'; }
     }
@@ -88,6 +88,7 @@ export class TossPipeline {
     this.bumpHold = null;
     this.stopped = false;
     this.watchFrom = from === 'snap';
+    this.watchTint = tint; // the line's own colour (_watch)
     this.lastNowT = -Infinity;
     this.slowSince = this.stride === 2 ? -Infinity : null;
     this.sigmas = [];
@@ -525,20 +526,36 @@ export class TossPipeline {
     const img = { data: rgba, width: w, height: h };
     const cur = this._toCurrent(this.dUse);
     const a = cur(c.line[0][0], c.line[0][1]).map((v) => v * s), b = cur(c.line[1][0], c.line[1][1]).map((v) => v * s);
-    let sn = snapSideLine(img, a, b, { radius: WATCH.near * k * s });
-    let whole = false;
-    if (!sn) {
-      sn = snapSideLine(img, a, b, { wide: true, sweep: 20 });
-      whole = !!sn;
-    }
-    if (!sn) return; // the body or the shoes over the line: skipped
-    const toS = this._toSetup(this.dUse);
-    const na = toS(sn.a[0] / s, sn.a[1] / s), nb = toS(sn.b[0] / s, sn.b[1] / s);
+    const toS = this._toSetup(this.dUse), near = { radius: WATCH.near * k * s };
     // the new line's x at the stored foot row, against the stored line's
     const yf = c.line[0][1];
     const xAt = (p, q) => (Math.abs(q[1] - p[1]) < 1e-6 ? p[0] : p[0] + (q[0] - p[0]) * (yf - p[1]) / (q[1] - p[1]));
-    const shift = (xAt(na, nb) - xAt(c.line[0], c.line[1])) / k;
-    if (!(Math.abs(shift) > WATCH.shift)) { this.watchPend = null; return; }
+    const look = (o) => {
+      const sn = snapSideLine(img, a, b, o);
+      if (!sn) return null;
+      const na = toS(sn.a[0] / s, sn.a[1] / s), nb = toS(sn.b[0] / s, sn.b[1] / s);
+      const shift = (xAt(na, nb) - xAt(c.line[0], c.line[1])) / k;
+      return { na, nb, shift, tint: sn.tint, still: Math.abs(shift) <= WATCH.shift };
+    };
+    let now = look(near), whole = false;
+    if (!now?.still) {
+      // Moved or hidden. Where the line runs up the picture behind the server
+      // (the tap near the bottom: landscape, a phone tilted up) the legs cover
+      // it, and a leg beside it is a straight bright band as well: from here on
+      // only bands of the line's own colour count.
+      const tint = [this.watchTint, WATCH.tint];
+      now = look({ ...near, tint });
+      if (!now) { now = look({ wide: true, sweep: 20, tint }); whole = !!now; }
+      if (!now) return; // the body or the shoes over the line: skipped
+    }
+    if (now.still) {
+      this.watchPend = null;
+      // its colour follows the light, slowly: a leg may lie just in its place
+      const d = WATCH.drift * this.watchTint;
+      this.watchTint += Math.min(d, Math.max(-d, now.tint - this.watchTint));
+      return;
+    }
+    const { na, nb, shift } = now;
     if (this.watchPend && Math.abs(shift - this.watchPend.shift) <= WATCH.agree) {
       const big = whole || this.watchPend.whole || Math.abs(shift) > WATCH.follow;
       this.watchPend = null;

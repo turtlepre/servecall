@@ -375,8 +375,9 @@ function idealCands(sess, pc, t, still) {
   return out;
 }
 
-// A session of rendered frames once a second (the line watch looks every
-// 2 s), the set-up (one tap, snapped; lens height 1.5 m) on the first.
+// A session of rendered frames once a second or every `step` s (the line
+// watch looks every 2 s), the set-up (one tap, snapped; lens height 1.5 m) on
+// the first.
 // o: { pic0, move: { at, pic }, prims(t), setup, reading(t) (after the frame
 // at t), at(pipe, t) (after the frame), ideal: { sess, from } (60 fps of the
 // session's true centres from `from` on, between the rendered frames), until }
@@ -387,7 +388,7 @@ function watchRun(o) {
   let cur = [], setupRes = null;
   const still = new Map();
   for (let k = 0; k / 60 <= o.until; k++) {
-    const t = k / 60, rendered = k % 60 === 0;
+    const t = k / 60, rendered = k % (60 * (o.step ?? 1)) === 0;
     if (!rendered && !(o.ideal && t >= o.ideal.from)) continue;
     const pic = o.move && t >= o.move.at ? o.move.pic : o.pic0;
     const rgba = rendered ? frameOf(pic, t, o.prims ? o.prims(t) : []) : null;
@@ -459,19 +460,40 @@ section('line watch', () => {
     const c = pipe.calib;
     check(`line watch: no sensor, a camera rolled 3 deg since before the set-up, the belief refined by flights: no line-watch event`, line.length === 0 && c.rollFrom === 'flights' && Math.abs(c.roll - sensorFromCamera(rolled).roll) < 0.2, `${fmtLine(line)}; roll ${c.roll.toFixed(2)} (${c.rollFrom})`);
   }
+  // the server at rest, d [x, y] m from the spot
+  const rest = makeTrial(rng(4), makeServer({ footX: rec.footX, footY: BASELINE_MID, side: rec.side }), { kind: 'hit', dribbles: 0, t0: 100, Yr: 0.5, apexY: 0.6, aim: false }).primsAt(99);
+  const by = (p, d) => [p[0] + d[0], p[1] + d[1], p[2]];
+  const bodyAt = (d) => rest.map((p) => ({ ...p, a: by(p.a, d), ...(p.b ? { b: by(p.b, d) } : {}) }));
   // a player standing on the line, walking across it, then 2 m along it to a farther spot
   {
-    const tr = makeTrial(rng(4), makeServer({ footX: rec.footX, footY: BASELINE_MID, side: rec.side }), { kind: 'hit', dribbles: 0, t0: 100, Yr: 0.5, apexY: 0.6, aim: false });
-    const rest = tr.primsAt(99);
     const lerp = (a, b, u) => a + (b - a) * Math.min(1, Math.max(0, u));
     const offAt = (t) => {
       if (t < 4) return [0, 0];
       if (t < 6) return [0, t < 5 ? lerp(0, 0.7, t - 4) : lerp(0.7, -0.7, t - 5)];
       return [lerp(0, -rec.side * 2, (t - 6) / 3), lerp(-0.7, 0, (t - 6) / 3)];
     };
-    const mv = (p, d) => ({ ...p, a: [p.a[0] + d[0], p.a[1] + d[1], p.a[2]], ...(p.b ? { b: [p.b[0] + d[0], p.b[1] + d[1], p.b[2]] } : {}) });
-    const { line } = watchRun({ pic0: p0, until: 12, prims: (t) => (t < 0.5 ? [] : rest.map((p) => mv(p, offAt(t)))) });
+    const { line } = watchRun({ pic0: p0, until: 12, prims: (t) => (t < 0.5 ? [] : bodyAt(offAt(t))) });
     check(`line watch: a player standing on the line, walking across it and 2 m along it: no line-watch event`, line.length === 0, fmtLine(line));
+  }
+  // the phone tilted up 12 deg: the tap near the bottom, the watched line runs
+  // up the picture behind the legs of the server standing on it; a 3 deg turn
+  // is seen once the server has stepped 0.6 m into the court
+  {
+    const up = rec.moved({ dpitch: 12 });
+    const pic = picture('up12', up, 'REC'), turned = picture('up12turn3', up.moved({ dyaw: 3 }), 'REC');
+    const { line, setupRes } = watchRun({ pic0: pic, move: { at: 7, pic: turned }, until: 10, step: 2, prims: (t) => (t < 0.5 ? [] : bodyAt([0, t < 7 ? 0.2 : 0.6])) });
+    check(`line watch: a phone tilted up 12 deg, the server standing on the line: no line-watch event, a 3 deg turn stops it`, setupRes.from === 'snap' && line.length === 1 && !line[0].ok && line[0].at > 7, `${setupRes.from} ${fmtLine(line)}`);
+  }
+  // a leg beside the covered line is a straight bright band too, of another colour
+  {
+    const rgba = new Uint8ClampedArray(PW * PH * 4);
+    const bandAt = (x0, x1, y0, y1, c) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) for (let i = 0; i < 3; i++) rgba[4 * (y * PW + x) + i] = c[i]; };
+    const img = { data: rgba, width: PW, height: PH }, q = [[180, 610], [180, 330]];
+    bandAt(0, PW, 0, PH, [70, 100, 150]); bandAt(178, 182, 320, 380, [230, 230, 230]); bandAt(190, 197, 320, 620, [206, 160, 128]);
+    const leg = snapSideLine(img, ...q), own = snapSideLine(img, ...q, { tint: [1, 0.15] });
+    bandAt(178, 182, 380, 620, [230, 230, 230]);
+    const line = snapSideLine(img, ...q, { tint: [1, 0.15] });
+    check(`snapSideLine: \`tint\` keeps to the line's colour: a leg beside the covered line is found without it only`, Math.abs(leg?.a[0] - 193.5) < 0.1 && Math.abs(leg.tint - 128 / 206) < 0.01 && own === null && Math.abs(line?.a[0] - 180) < 0.1 && Math.abs(line.tint - 1) < 0.01, `${leg?.a[0].toFixed(2)} ${leg?.tint.toFixed(2)}; ${own?.a[0]}; ${line?.a[0].toFixed(2)} ${line?.tint.toFixed(2)}`);
   }
   // a two-tap set-up is not watched
   {
