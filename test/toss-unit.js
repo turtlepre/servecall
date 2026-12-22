@@ -717,6 +717,13 @@ section('TossTracker', () => {
   cases.push(['contact, seen, then a lob where a caught ball would be', toss({ ...low, uEnd: tA(low) + 0.2, after: hitAfter }), null, 'contact', (r) => r.seen === true, (t) => (t > tc + 0.045 && t < tc + 0.2 ? [at[0] + 100 * (t - tc - 0.1), at[1]] : null)]);
   // caught 0.35 s after the apex: the hand stops the ball within about 0.1 s
   cases.push(['catch', toss({ uEnd: tA({}) + 0.35, after: (dt, P, V) => P.map((p, i) => p + V[i] * 0.03 * (1 - Math.exp(-dt / 0.03))) }), null, 'catch', () => true]);
+  // the same with a stray detection beside the hand just after the ball first
+  // slowed, or with another ball crossing there on two frames: neither is the
+  // hit ball, the ball in the hand is seen all along
+  const caught = toss({ uEnd: tA({}) + 0.35, after: (dt, P, V) => P.map((p, i) => p + V[i] * 0.03 * (1 - Math.exp(-dt / 0.03))) }), t1 = 0.2 + tA({}) + 0.35;
+  const beside = (way) => (t) => { const q = cam.project(caught.at(t)), d = way[Math.floor((t - t1) * 60)]; return d ? [q[0] + d[0], q[1] + d[1]] : null; };
+  cases.push(['catch, a stray detection beside the hand', caught, null, 'catch', () => true, beside({ 2: [-45, 45] })]);
+  cases.push(['catch, another ball crossing beside the hand', caught, null, 'catch', () => true, beside({ 1: [110, 10], 2: [220, 20] })]);
   // dropped: the court at BALL_R, a rebound of 0.7
   cases.push(['drop', toss({ after: null }), null, 'drop', () => true]);
   {

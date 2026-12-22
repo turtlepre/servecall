@@ -350,10 +350,13 @@ export class TossTracker {
       // frame tells them apart.
       // A hand catches no higher than catchTop above the court. And once the
       // hit ball was seen twice, nothing beside the fall is the toss ball (a
-      // lob passing there made a catch of the hit).
+      // lob passing there made a catch of the hit), unless the first of the
+      // two was where a caught ball would be, or a ball is seen there by now:
+      // a caught ball with a stray detection beside it looks like that too.
+      const hitSeen = T.hits.length >= 2 && !T.hits[0].slowed && !T.slowed.length;
       const slowedNow = new Set();
       cands.forEach((cd, i) => {
-        if (used.has(i) || T.hits.length >= 2) return;
+        if (used.has(i) || hitSeen) return;
         const dy = cd.y - pr.q[1], dx = cd.x - pr.q[0];
         const reach = !T.cl.g || T.cl.g.z(cd.x, cd.y, k) <= c.catchTop;
         if (Math.abs(dx) <= c.catchSide * k && dy < -gate * 0.5 && cd.y >= last.y - c.catchUp * k && v[1] > 0 && reach) {
