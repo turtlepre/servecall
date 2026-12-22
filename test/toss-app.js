@@ -464,6 +464,34 @@ const V32_ROWS = [
   check('CSV toss row values', col(toss[0], '잰 토스') === '3' && col(toss[0], '못 잼') === '1' && col(toss[0], '친 토스') === '2' && col(toss[0], '잡은 토스') === '1'
     && col(toss[0], '정점 평균(m)') === (((293 + 301 + 270) / 3) / 100).toFixed(2) && col(toss[1], '끝 모름') === '1' && col(toss[1], '안 친 토스') === '1'
     && col(toss[0], '정점→타점 평균(초)') === '0.125' && col(toss[0], '토스 높이 평균(m, 약)') === '1.40', toss.map((r) => r.join(',')).join(' | '));
+  // Every toss column by its name, on a day whose 19 cells all differ, so that
+  // no two columns can change places unseen: the values worked out here from
+  // the records (cm and ms; the deviation over n - 1).
+  const day = [
+    ...[[310, 12, 262, 41, 120, 151], [296, -6, 268, 9, 80, null], [302, 25, 255, 38, 160, 143], [288, 3, 271, -2, 30, 139], [305, 18, 259, 27, 140, null]]
+      .map(([apex, apexY, contact, contactY, dt, toss], i) => tossRec(at(10, 9, i), 'hit', apex, apexY, { contact, contactY, dt, toss })),
+    tossRec(at(10, 9, 5), 'hit', 299, 8), // (its contact not measured)
+    ...[270, 281, 276].map((z, i) => tossRec(at(10, 9, 10 + i), 'catch', z, -4 - i)),
+    ...[300, 292, 285, 307].map((z, i) => tossRec(at(10, 9, 20 + i), 'drop', z, 14 + 5 * i)),
+    ...[290, 295].map((z, i) => tossRec(at(10, 9, 30 + i), 'unknown', z, 33 - i)),
+    ...[0, 1, 2, 3, 4, 5, 6].map((i) => ({ at: at(10, 9, 40 + i), mode: 'toss', unsure: true, why: 'hidden' })),
+  ];
+  const meas = day.filter((r) => !r.unsure), kinds = (k) => meas.filter((r) => r.kind === k).length;
+  const v = (f) => meas.map((r) => r[f]).filter((x) => x !== null);
+  const avg = (l) => l.reduce((t, x) => t + x, 0) / l.length, sdOf = (l) => Math.sqrt(l.reduce((t, x) => t + (x - avg(l)) ** 2, 0) / (l.length - 1));
+  const wantCells = {
+    '잰 토스': meas.length, '못 잼': day.length - meas.length, '친 토스': kinds('hit'), '잡은 토스': kinds('catch'), '안 친 토스': kinds('drop'), '끝 모름': kinds('unknown'),
+    '정점 평균(m)': (avg(v('apex')) / 100).toFixed(2), '정점 편차(cm)': sdOf(v('apex')).toFixed(1), '정점 앞뒤 평균(cm)': avg(v('apexY')).toFixed(1), '정점 앞뒤 편차(cm)': sdOf(v('apexY')).toFixed(1),
+    '타점 수': v('contact').length, '타점 평균(m)': (avg(v('contact')) / 100).toFixed(2), '타점 편차(cm)': sdOf(v('contact')).toFixed(1),
+    '타점 앞뒤 평균(cm)': avg(v('contactY')).toFixed(1), '타점 앞뒤 편차(cm)': sdOf(v('contactY')).toFixed(1),
+    '정점→타점 평균(초)': (avg(v('dt')) / 1000).toFixed(3), '정점→타점 편차(초)': (sdOf(v('dt')) / 1000).toFixed(3),
+    '떨어진 거리 평균(cm)': avg(v('fall')).toFixed(1), '토스 높이 평균(m, 약)': (avg(v('toss')) / 100).toFixed(2),
+  };
+  const [head2, row2] = historyCSV(buildHistory(day)).replace(/^\uFEFF/, '').split('\r\n').filter(Boolean).map(cells);
+  const gotCells = Object.fromEntries(head2.slice(19).map((name, i) => [name, row2[19 + i]]));
+  const off = Object.entries(wantCells).filter(([name, x]) => gotCells[name] !== String(x));
+  check('CSV toss row: every column by its name', !off.length && head2.length === 38 && new Set(Object.values(wantCells).map(String)).size === 19 && row2[0] === '2026-12-10' && row2[1] === '토스',
+    `${off.map(([name, x]) => `${name} ${gotCells[name]} (want ${x})`).join(', ')} | ${Object.values(wantCells).join(' ')}`);
   // the history keeps counting the same with toss entries in it
   const h2 = emptyHistory();
   for (const c of [...V32_CALLS, ...RECS]) countInto(h2, c);

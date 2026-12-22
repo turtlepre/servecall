@@ -2822,8 +2822,8 @@ const xyOf = (p) => (Array.isArray(p) ? { x: p[0], y: p[1] } : { x: p.x, y: p.y 
 // the line found there, or one through the tap)
 const SERVE_TAP = () => xyOf(truth.corners[0]);
 
-async function openToss(browser, { viewport = UPRIGHT, init = null, timezoneId } = {}) {
-  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, ...(timezoneId ? { timezoneId } : {}), acceptDownloads: true });
+async function openToss(browser, { viewport = UPRIGHT, init = null, timezoneId, userAgent } = {}) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, ...(timezoneId ? { timezoneId } : {}), ...(userAgent ? { userAgent } : {}), acceptDownloads: true });
   if (init) await ctx.addInitScript(init.fn, init.arg);
   const page = await ctx.newPage();
   const errors = [];
@@ -3023,9 +3023,11 @@ async function runTossLandscape(browser) {
 // The level on the set-up screen from synthetic tilt readings: none at
 // first ("읽지 못했습니다" after 1.5 s), level green, 2 degrees yellow, 5
 // red, the picture lying on its side; the reading the set-up passes to the
-// engine; while judging a 2-degree step held 2 s gives the bump notice. And
-// the installed app with the portrait lock held: the sideways text without
-// the advice about auto-rotate.
+// engine; while judging a 2-degree step held 2 s is a bump: the notice, its
+// toast and voice, and the engine told once that the next drop measures the
+// camera height anew. The installed app with the portrait lock held: the
+// sideways text without the advice about auto-rotate. And an iPhone, whose
+// readings have the opposite sign: the same level and the same pitch.
 async function runTossSensor(browser) {
   const clip = tossCamera;
   const tap = clip ? xyOf(tossTruth.tap) : SERVE_TAP();
@@ -3051,11 +3053,24 @@ async function runTossSensor(browser) {
   res.pitch = args?.sensor ? args.sensor.pitch : null;
   res.guardGone = (await tossState(page)).guard === '';
   res.judging = await tossFinish(page, { lensCm: 150, courtSide: clip ? tossTruth.courtSide : 1 });
+  await page.evaluate(() => {
+    const e = window.__servecall.toss.engine(), f = e.remeasureHeight;
+    window.__remeasured = 0;
+    e.remeasureHeight = function remeasureHeight() { window.__remeasured++; return f.call(this); };
+  });
   await feedTilt(page, gOf(2.3));
   const t0 = Date.now();
   res.bump = await until(page, (t) => window.__servecall.toss.card().notice === t, tossWords.BUMP.text, 6000);
   res.bumpAfter = (Date.now() - t0) / 1000;
   if (shotsDir) await page.screenshot({ path: join(shotsDir, 'toss-bump.png') });
+  // (the voice waits for a pause between the calls of the clip's serves; the
+  // tilt stays, and 3 s later it is still the one bump)
+  res.bumpSaid = await until(page, (t) => window.__servecall.voice.spoken.some((x) => x.text === t), tossWords.BUMP.say, 15000);
+  await page.waitForTimeout(Math.max(0, 3000 - (Date.now() - t0 - 1000 * res.bumpAfter)));
+  const bump = await page.evaluate(([shown, said]) => ({
+    remeasured: window.__remeasured, toasts: window.__servecall.state.toastLog.filter((x) => x.msg === shown).length, said: window.__servecall.voice.spoken.filter((x) => x.text === said).length,
+  }), [tossWords.BUMP.text, tossWords.BUMP.say]);
+  res.bumpOnce = bump.remeasured === 1 && bump.toasts === 1 && bump.said === 1;
   await feedTilt(page, null);
   await ctx.close();
   // the installed app, the lock held
@@ -3065,12 +3080,20 @@ async function runTossSensor(browser) {
   res.locked = await until(inst.page, (t) => window.__servecall.toss.setupState().guard === t, tossWords.SIDEWAYS.locked.text, 4000);
   const lockedText = (await tossState(inst.page)).guard;
   await inst.ctx.close();
+  const ios = await openToss(browser, { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1' });
+  await tossSetupScreen(ios.page);
+  const g = gOf(0.3);
+  await feedTilt(ios.page, { x: -g.x, y: -g.y, z: -g.z });
+  res.ios = await until(ios.page, () => { const l = window.__servecall.toss.level(); return l.status === 'ok' && l.cls === 'green' && Math.abs(l.pitch - 0.3) < 0.01 && !l.sideways; }, null, 4000);
+  const iosLevel = await tossLevel(ios.page);
+  await ios.ctx.close();
   const ok = res.none && res.green.ok && res.green.text === '수평입니다.' && res.yellow.ok && res.red.ok && res.sideways
-    && res.pitch !== null && Math.abs(res.pitch - 0.3) <= 0.05 && res.guardGone && res.judging && res.bump && res.bumpAfter >= 1.5
-    && res.locked && lockedText === '화면이 옆으로 누워 있습니다. 폰을 세로로 세우세요.' && !lockedText.includes('자동 회전') && !errors.length && !inst.errors.length;
+    && res.pitch !== null && Math.abs(res.pitch - 0.3) <= 0.05 && res.guardGone && res.judging && res.bump && res.bumpAfter >= 1.5 && res.bumpOnce
+    && res.locked && lockedText === '화면이 옆으로 누워 있습니다. 폰을 세로로 세우세요.' && !lockedText.includes('자동 회전')
+    && res.ios && !errors.length && !inst.errors.length && !ios.errors.length;
   console.log(`\n[토스: 기울기 센서${clip ? '' : ' (서브 영상 화면)'}] 처음 ${res.wait}, 1.5초 뒤 "읽지 못했습니다" ${res.none ? '예' : '아니오'} · 0° ${res.green.cls} "${res.green.text}" · 2° ${res.yellow.cls} · 5° ${res.red.cls} · 옆으로 누움 ${res.sideways ? '안내함' : '안내 없음'} · 설정에 넘긴 위아래 ${res.pitch === null ? '없음' : `${res.pitch.toFixed(3)}°`} (0.3°)`);
-  console.log(`  판정 중 2° 움직임: ${res.bump ? `${res.bumpAfter.toFixed(1)}초 뒤 "${tossWords.BUMP.text}"` : '안내 없음'} · 홈 화면 앱(세로 고정됨) "${lockedText}"${ok ? '' : '  ✗'}`);
-  if (errors.length || inst.errors.length) console.log('page errors:', [...errors, ...inst.errors]);
+  console.log(`  판정 중 2° 움직임: ${res.bump ? `${res.bumpAfter.toFixed(1)}초 뒤 "${tossWords.BUMP.text}"` : '안내 없음'} · 알림 ${bump.toasts}번, 음성 ${bump.said}번${res.bumpSaid ? '' : ' (기다려도 없음)'}, 엔진에 높이 다시 재기 ${bump.remeasured}번${res.bumpOnce ? '' : '  ✗'} · 홈 화면 앱(세로 고정됨) "${lockedText}" · 아이폰(부호 반대) ${iosLevel.cls} "${iosLevel.text}" 위아래 ${iosLevel.pitch?.toFixed(2) ?? '없음'}°${ok ? '' : '  ✗'}`);
+  if (errors.length || inst.errors.length || ios.errors.length) console.log('page errors:', [...errors, ...inst.errors, ...ios.errors]);
   return ok;
 }
 
