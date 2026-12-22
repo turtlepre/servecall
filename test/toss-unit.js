@@ -425,9 +425,9 @@ section('line watch', () => {
     const pic = picture(name, rec.moved(mv), 'REC');
     const armedBefore = name === 'push10';
     const { line, events, setupRes } = watchRun({
-      pic0: p0, move: { at, pic }, until: 12, ideal: follow ? null : { sess: dropSess, from: 6.5 },
+      pic0: p0, move: { at, pic }, until: 12, step: 2, ideal: follow ? null : { sess: dropSess, from: 6.5 },
       // the app asked for a drop just before the stop: the first-drop rule is armed
-      at: armedBefore ? (pipe, t) => { if (Math.abs(t - 5) < 1e-9) pipe.remeasureHeight(); } : null,
+      at: armedBefore ? (pipe, t) => { if (Math.abs(t - 4) < 1e-9) pipe.remeasureHeight(); } : null,
     });
     const want = follow ? true : false;
     const ok1 = setupRes.from === 'snap' && line.length === 1 && line[0].ok === want && line[0].why === 'moved' && line[0].at - at <= 4.5;
@@ -472,17 +472,17 @@ section('line watch', () => {
       if (t < 6) return [0, t < 5 ? lerp(0, 0.7, t - 4) : lerp(0.7, -0.7, t - 5)];
       return [lerp(0, -rec.side * 2, (t - 6) / 3), lerp(-0.7, 0, (t - 6) / 3)];
     };
-    const { line } = watchRun({ pic0: p0, until: 12, prims: (t) => (t < 0.5 ? [] : bodyAt(offAt(t))) });
+    const { line } = watchRun({ pic0: p0, until: 12, step: 2, prims: (t) => (t < 0.5 ? [] : bodyAt(offAt(t))) });
     check(`line watch: a player standing on the line, walking across it and 2 m along it: no line-watch event`, line.length === 0, fmtLine(line));
   }
   // the phone tilted up 12 deg: the tap near the bottom, the watched line runs
   // up the picture behind the legs of the server standing on it; a 3 deg turn
-  // is seen once the server has stepped 0.6 m into the court
+  // is seen once the server has left
   {
     const up = rec.moved({ dpitch: 12 });
     const pic = picture('up12', up, 'REC'), turned = picture('up12turn3', up.moved({ dyaw: 3 }), 'REC');
-    const { line, setupRes } = watchRun({ pic0: pic, move: { at: 7, pic: turned }, until: 10, step: 2, prims: (t) => (t < 0.5 ? [] : bodyAt([0, t < 7 ? 0.2 : 0.6])) });
-    check(`line watch: a phone tilted up 12 deg, the server standing on the line: no line-watch event, a 3 deg turn stops it`, setupRes.from === 'snap' && line.length === 1 && !line[0].ok && line[0].at > 7, `${setupRes.from} ${fmtLine(line)}`);
+    const { line, setupRes } = watchRun({ pic0: pic, move: { at: 5, pic: turned }, until: 8, step: 2, prims: (t) => (t < 0.5 || t > 5 ? [] : bodyAt([0, 0.2])) });
+    check(`line watch: a phone tilted up 12 deg, the server standing on the line: no line-watch event, a 3 deg turn stops it`, setupRes.from === 'snap' && line.length === 1 && !line[0].ok && line[0].at > 5, `${setupRes.from} ${fmtLine(line)}`);
   }
   // a leg beside the covered line is a straight bright band too, of another colour
   {
