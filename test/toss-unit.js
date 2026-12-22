@@ -331,6 +331,32 @@ section('set-up protocol', () => {
     const off = res.line ? Math.max(...T.map((q) => distToLine(q, res.line))) : Infinity;
     check(`side-view snap ${name} (rendered, one tap): from 'snap', the baseline's centre line within 1 px`, res.ok && res.from === 'snap' && res.need === null && res.why === null && off <= 1, `${res.from}, ${off.toFixed(2)} px`);
   }
+  // The second, wider look: a finger 5.5 mm beside the line, and a low lens,
+  // where the line toward the phone is as wide as the first look's window. The
+  // low picture is painted (a white 10 cm band on a plain court, the renderer
+  // takes 0.3 s): what counts there is the band's width in it.
+  const low = tossCamera({ D: 5.5, Hc: 0.7, pitch: 0 }), painted = new Uint8ClampedArray(PW * PH * 4).fill(255);
+  const pl = low.atSize(PW, PH);
+  for (let y = 0; y < PH; y++) {
+    for (let x = 0; x < PW; x++) {
+      let w = 0;
+      for (const sx of [0.25, 0.75]) { // two samples a pixel, across the line
+        const d = pl.ray(x + sx, y + 0.5);
+        if (d[2] < -1e-6 && Math.abs(pl.C[1] - d[1] * pl.C[2] / d[2] - BASELINE_MID) < 0.05) w += 0.5;
+      }
+      const n = NOISE[(y * PW + x) & 0xffff], o = (y * PW + x) * 4;
+      painted[o] = 60 + 175 * w + n; painted[o + 1] = 95 + 140 * w + n; painted[o + 2] = 130 + 105 * w + n;
+    }
+  }
+  for (const [name, cam, rgba, dx] of [['REC', tossCamera('REC'), frameOf(picture('REC'), 0), [-55, 55]], ['the lens at 0.7 m (5.5 m away)', low, painted, [-30, 0, 30]]]) {
+    const T = truthLine(cam);
+    const got = dx.map((d) => {
+      const r = new TossPipeline({ fps: 60 }).setup({ W: cam.W, H: cam.H, frame: { rgba, w: PW, h: PH }, taps: [{ x: T[0][0] + d, y: T[0][1] }], courtSide: cam.courtSide, sensor: sensorFromCamera(cam), hfov: cam.fovLong });
+      return { d, from: r.from, off: r.line ? Math.max(...T.map((q) => distToLine(q, r.line))) : Infinity };
+    });
+    check(`side-view snap, ${name}: a tap ${dx.includes(0) ? 'on the line and ' : ''}${Math.max(...dx)} px beside it finds the centre line within 1 px`,
+      got.every((g) => g.from === 'snap' && g.off <= 1), got.map((g) => `${g.d}: ${g.from} ${g.off.toFixed(2)} px`).join(', '));
+  }
   const cam = tossCamera('REC');
   const T = truthLine(cam);
   const base = { W: cam.W, H: cam.H, courtSide: cam.courtSide, sensor: sensorFromCamera(cam), hfov: cam.fovLong };

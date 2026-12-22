@@ -114,7 +114,13 @@ export class TossPipeline {
     const room = img.height - 4 - tapS[1];
     const len = room > 0.12 * img.height ? Math.min(room, 0.35 * img.height) : -Math.min(0.3 * img.height, n * s);
     const b = [tapS[0] + dx / n * len, tapS[1] + dy / n * len];
-    return snapSideLine(img, tapS, b, { radius: 20 * Math.max(img.width, img.height) / OUT_LONG, sweep: 20 });
+    // A finger can land 6 mm beside the line (60 px of a 720p picture), and a
+    // low lens sees the line toward the phone about as wide as the window (0.7
+    // m: 40 of 640 px): when nothing is found, one more look, in a wider one.
+    // Without a line the player taps it twice, which costs up to 9 cm of
+    // front/back and the line watch.
+    const look = (r) => snapSideLine(img, tapS, b, { radius: r * Math.max(img.width, img.height) / OUT_LONG, sweep: 20 });
+    return look(20) ?? look(32);
   }
 
   setSensor(sensor) {
