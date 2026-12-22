@@ -205,11 +205,15 @@ export function byToss(out) {
 function checkScene(name, out, { expect, calibs = null, fps, strideFrom = null }) {
   const { rows, stray, lobs } = byToss(out);
   check(`${name}: no serve event outside a toss`, stray.length === 0, stray.map((e) => `${e.type}/${e.why ?? e.kind}@${e.at.toFixed(2)}`).join(' '));
+  const period = 1 / fps;
   // A lob on the next court that passes the toss gate (rising from 1 m, its
   // apex within 3 m front/back) is a toss-like flight beside the spot: its
-  // one event is unmeasured 'sideways' or 'far', never a measured toss.
-  if (lobs.length) check(`${name}: next-court lobs that pass the gate are 'sideways' or 'far' (${lobs.length})`, lobs.every((e) => e.type === 'toss-unmeasured' && (e.why === 'sideways' || e.why === 'far')), lobs.map((e) => `${e.type}/${e.why ?? e.kind}@${e.at.toFixed(2)}`).join(' '));
-  const period = 1 / fps;
+  // one event is unmeasured 'sideways' or 'far' ('short' when it left the
+  // picture sooner than a measurement needs, as for a toss below), never a
+  // measured toss.
+  const free = (e) => { const P = e.debug.pts.filter((p) => p.phase === 'free'); return P.length ? P[P.length - 1].t - P[0].t : 0; };
+  const lobOk = (e) => e.type === 'toss-unmeasured' && (e.why === 'sideways' || e.why === 'far' || (e.why === 'short' && free(e) < 0.35 + 2 * period));
+  if (lobs.length) check(`${name}: next-court lobs that pass the gate are 'sideways' or 'far' (${lobs.length})`, lobs.every(lobOk), lobs.map((e) => `${e.type}/${e.why ?? e.kind}@${e.at.toFixed(2)}`).join(' '));
   // the period the pipeline sees (stride 2 skips every other frame)
   const periodAt = (t) => (strideFrom !== null && t >= strideFrom ? 2 : 1) / fps;
   const sightings = (i) => out.seen.filter((q) => q.id === i).map((q) => q.t);
@@ -383,10 +387,11 @@ export const SCENES = [
       // for a hit off the server's dribble, in 336 for a caught one); a toss
       // that begins where a lob was last seen (105, 153); a lob's second
       // bounce at the edge of the scale gate, 'sideways' and no toss-calib
-      // (44). Left as it is: seed 286, a lob that bounces hidden behind the
-      // server, 1.6 m farther than the spot, and comes up in the measurement's
-      // scale gate as a measured 'unknown' toss.
-      for (const seed of seeds(44, 105, 108, 109, 153, 160, 336)) {
+      // (44); a lob seen on 9 frames, 'short' (101). Left as it is: seed 286,
+      // a lob that bounces hidden behind the server, 1.6 m farther than the
+      // spot, and comes up in the measurement's scale gate as a measured
+      // 'unknown' toss.
+      for (const seed of seeds(44, 101, 105, 108, 109, 153, 160, 336)) {
         const out = scene({ ...o, fps, seed });
         checkScene(named(name, seed), out, { fps, expect: usual, calibs: usualCalibs(out) });
       }
