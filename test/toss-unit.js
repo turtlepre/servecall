@@ -224,6 +224,17 @@ section('toss-calib why', () => {
     const c = calibEvents(out).filter((e) => e.from === 'drop');
     check(`toss-calib ok false '${why}' on an armed drop`, c.length === 1 && c[0].ok === false && c[0].why === why, c.map((e) => `${e.ok}/${e.why}`).join(' ') || 'none');
   }
+  // Nor can a ball let fall and caught low (0.75 and 0.8 m): the hand turns
+  // its fall as a bounce would, but it hardly comes up. Taken for a bounce,
+  // these two gave a camera height of 0.93 and 0.85 m (1.5 true).
+  {
+    const got = [];
+    for (const o of [{ rise: 1.2, apexY: 0.3, xOff: 0.3, catchZ: 0.75 }, { rise: 0.9, apexY: 0.4, xOff: 0.15, catchZ: 0.8 }]) {
+      const { out } = measured({ cam: 'REC', fps: 30, sigma: 0.5, sess: { trials: [{ kind: 'catch', dribbles: 0, vx: 0, ...o }] } });
+      got.push(calibEvents(out));
+    }
+    check(`toss-calib ok false 'fit' for a ball caught low instead of dropped`, got.every((c) => c.length === 1 && !c[0].ok && c[0].why === 'fit'), got.map((c) => c.map((e) => `${e.ok}/${e.why}/${e.Hc === null ? '-' : e.Hc.toFixed(2)}`).join(' ') || 'none').join('; '));
+  }
   // the sensor off by 2 deg in roll: the first drop's flight disagrees
   const cam = tossCamera('REC');
   const s = sensorFromCamera(cam);
@@ -764,9 +775,9 @@ section('TossTracker', () => {
   const cam = tossCamera('REC'), g = 9.81, side = cam.side;
   const two = truthLine(cam).map(toXY);
   // the tracker as the pipeline makes it (a lens height entered: its gate has heights)
-  const tracker = () => {
+  const tracker = (lensHeight = 1.5) => {
     const p = new TossPipeline({ fps: 60 });
-    p.setup({ W: cam.W, H: cam.H, taps: two, courtSide: cam.courtSide, sensor: sensorFromCamera(cam), hfov: cam.fovLong, lensHeight: 1.5 });
+    p.setup({ W: cam.W, H: cam.H, taps: two, courtSide: cam.courtSide, sensor: sensorFromCamera(cam), hfov: cam.fovLong, lensHeight });
     return p.tracker;
   };
   // A toss: the hand lifts the ball from rest for c = 0.2 s at a constant
@@ -783,8 +794,8 @@ section('TossTracker', () => {
     };
     return { at, tA, c };
   };
-  const run = (ts, hidden = () => false, T1 = 3, other = null) => {
-    const tk = tracker(), outs = [];
+  const run = (ts, hidden = () => false, T1 = 3, other = null, lens = 1.5) => {
+    const tk = tracker(lens), outs = [];
     for (let k = 0; k / 60 <= T1; k++) {
       const t = k / 60 + 0.004, P = ts.at(t);
       const q = P && P[2] > 0 && !hidden(t) ? cam.project(P) : null;
@@ -845,6 +856,28 @@ section('TossTracker', () => {
     const specks = { 2: [-224, 181], 4: [-172, 143], 6: [-128, 75] }; // by frame, px from the ball's first place
     const outs = run({ at: (t) => (t < t0 ? null : ts.at(t - t0)) }, undefined, 3, (t) => { const d = specks[Math.round((t - 0.004) * 60)]; return d ? [q0[0] + d[0], q0[1] + d[1]] : null; });
     check('TossTracker: specks of noise near the court beside the ball do not make its toss a rebound, and are cut from its track', outs.length === 1 && outs[0].end === 'contact' && outs[0].pts[0].t > t0, outs.map((o) => `${o.end} from ${o.pts[0].t.toFixed(3)} s`).join('; ') || 'no end');
+  }
+  // Specks in the ball's own way: five that lay still at the court under the
+  // hip, one at the shin, then the ball, already on its way up (toss 7 of
+  // night60 with the seed 4777). The toss was refused as a rebound at every
+  // look, with no event. A ball that came up from the court on this flight
+  // would still have been far under it when the specks were seen.
+  {
+    const t0 = 0.35, tR = t0 + 0.15, v = 4.6, tC = tR + v / g + 0.13;
+    const flight = (t) => { const u = Math.max(0, t - tR); return [cam.footX + side * 0.1, 0.17 + 1.15 * (t - tR), 1.63 + v * (t - tR) - g / 2 * u * u]; };
+    const ts = { at: (t) => (t < t0 ? null : t < tC ? flight(t) : hitAfter(t - tC, flight(tC))) }, q0 = cam.project(ts.at(21 / 60 + 0.004));
+    const specks = { 7: [-73, 156], 8: [-73, 156], 9: [-73, 162], 10: [-73, 158], 11: [-73, 155], 15: [-49, 114] }; // by frame (the ball's first: 21), px from its place there
+    const outs = run(ts, undefined, 3, (t) => { const d = specks[Math.round((t - 0.004) * 60)]; return d ? [q0[0] + d[0], q0[1] + d[1]] : null; });
+    check('TossTracker: nor do specks that lay still near the court in its way', outs.length === 1 && outs[0].end === 'contact' && outs[0].pts[0].t >= t0, outs.map((o) => `${o.end} from ${o.pts[0].t.toFixed(3)} s`).join('; ') || 'no end');
+  }
+  // With the lens height typed 0.4 m too low the hand that lifts the ball from
+  // the hip (0.85 m) reads as near the court: no rebound either, the ball rode
+  // the hand, slower than its flight. (That toss has to be told of: measured
+  // or not, its event is what shows that the typed height is wrong.)
+  {
+    const low = { Zr: 1.4, rise: 1.6 };
+    const outs = run(toss({ ...low, uEnd: tA(low) + 0.15, after: hitAfter }), undefined, 3, null, 1.1);
+    check('TossTracker: nor does the hand at the hip with the lens height typed 0.4 m too low', outs.length === 1 && outs[0].end === 'contact', outs.map((o) => `${o.end} from ${o.pts[0].t.toFixed(3)} s`).join('; ') || 'no end');
   }
   // A ball that came up from the court on its flight's own way is one: its
   // first sightings, half hidden by a shoe, are 13 px low, so the free flight
@@ -1083,8 +1116,8 @@ section('contract shape', () => {
   const cam = tossCamera('REC'), p = new TossPipeline();
   const r = p.setup({ W: cam.W, H: cam.H, taps: truthLine(cam).map(toXY), sensor: sensorFromCamera(cam), hfov: cam.fovLong, lensHeight: 1.5 });
   const c = p.calib;
-  const calibOk = keys(c, ['roi', 'W', 'H', 'ready', 'Hc', 'sdHc', 'hcFrom', 'pitch', 'pitchFrom', 'roll', 'rollFrom', 'courtSide', 'line', 'from', 'marks'])
-    && keys(c.roi, ['x', 'y', 'w', 'h', 'outW', 'outH']) && c.roi.outW === 360 && c.roi.outH === 640 && c.ready === true && c.hcFrom === 'entered'
+  const calibOk = keys(c, ['roi', 'W', 'H', 'ready', 'Hc', 'sdHc', 'hcFrom', 'hcDoubt', 'pitch', 'pitchFrom', 'roll', 'rollFrom', 'courtSide', 'line', 'from', 'marks'])
+    && keys(c.roi, ['x', 'y', 'w', 'h', 'outW', 'outH']) && c.roi.outW === 360 && c.roi.outH === 640 && c.ready === true && c.hcFrom === 'entered' && c.hcDoubt === true
     && c.line.length === 2 && c.line.every(xy) && keys(c.marks, ['base', 'ground', 'ticks', 'top36']) && c.marks.base.every(xy) && c.marks.ground.every(xy)
     && c.marks.ticks.length === 3 && c.marks.ticks.every((k) => keys(k, ['h', 'y']) && num(k.y)) && num(c.marks.top36);
   const before = new TossPipeline().calib;

@@ -349,8 +349,8 @@ function nextUsesDrop(name, out, Hc0) {
   const d = cal[1];
   check(`${name}: the drop's Hc within 1.5 cm, its prev the first ${Hc0}`, !!(d && Math.abs(d.Hc - 1.5) <= 0.015 && Math.abs(d.prev.Hc - Hc0) < 1e-9 && out.pipe.calib.Hc === d.Hc), d ? `${d.Hc.toFixed(4)}, in use ${out.pipe.calib.Hc.toFixed(4)}` : '');
   const { rows } = byToss(out);
-  const e = rows[2].evs[0];
-  check(`${name}: the next toss is measured with the drop's Hc (apex within 3 cm)`, !!(e && e.type === 'toss' && Math.abs(e.apex.Z - rows[2].T.apex.Z) <= 0.03), e && e.apex ? `${(100 * (e.apex.Z - rows[2].T.apex.Z)).toFixed(2)} cm` : '');
+  const next = rows[rows.findIndex((r) => r.tr.calib) + 1], e = next.evs[0];
+  check(`${name}: the next toss is measured with the drop's Hc (apex within 3 cm)`, !!(e && e.type === 'toss' && Math.abs(e.apex.Z - next.T.apex.Z) <= 0.03), e && e.apex ? `${(100 * (e.apex.Z - next.T.apex.Z)).toFixed(2)} cm` : '');
 }
 
 // The seeds a scene runs: the one asked for; by default 5 and the seeds that
@@ -575,6 +575,25 @@ export const SCENES = [
       const out = scene({ fps, setup: { prior: { Hc: 1.7, sdHc: 0.01, pitch: 0, roll: 0 } }, sess: { trials: [{ kind: 'hit', dribbles: 0 }, { kind: 'drop', calib: true, dribbles: 0, rise: 1.2, apexY: 0.2, xOff: 0, vx: 0 }, { kind: 'hit', dribbles: 0, dtc: 0.2 }] } });
       checkScene(name, out, { fps, expect: (row) => (row.tr.calib ? { type: 'toss', kind: 'drop' } : asKind(row)), calibs: [{ from: 'prior', ok: true, n: 0, prev: null }, { from: 'drop', ok: true, n: 1, prev: 'prior', why: null }] });
       nextUsesDrop(name, out, 1.7);
+    },
+  },
+  {
+    name: 'wrongHeight',
+    run(name, fps) {
+      // A lens height typed (or resumed with the tripod moved, the baseline
+      // tapped anew) 60 or 100 cm too low, or 90 cm too high: the first drop at
+      // the spot replaces it, whatever the difference (E5), as one drop with
+      // one event. Before: at 0.90 the drop was refused as 'far', or started so
+      // low by that height that the toss gate heard nothing; at 2.40 its rebound
+      // came up above the height at which a stopped ball is a caught one, and
+      // the drop gave two or three catches.
+      const trials = [{ kind: 'drop', calib: true, dribbles: 0, rise: 1.2, apexY: 0.2, xOff: 0, vx: 0 }, { kind: 'hit', dribbles: 0, dtc: 0.2 }, { kind: 'hit', dribbles: 0 }];
+      for (const seed of seeds(6)) for (const [from, Hc] of [['entered', 0.5], ['entered', 0.9], ['entered', 2.4], ['prior', 0.9], ['prior', 2.4]]) {
+        const label = named(`${name} ${from} ${Hc.toFixed(2)}`, seed);
+        const out = scene({ fps, seed, setup: from === 'entered' ? { lensHeight: Hc } : { prior: { Hc, sdHc: 0.01, pitch: 0, roll: 0 } }, sess: { trials } });
+        checkScene(label, out, { fps, expect: asKind, calibs: [{ from, ok: true, n: 0, prev: null }, { from: 'drop', ok: true, n: 1, prev: from, why: null }] });
+        nextUsesDrop(label, out, Hc);
+      }
     },
   },
   {

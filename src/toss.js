@@ -135,7 +135,7 @@ export class TossPipeline {
       // held: the seconds it had before the times last jumped)
       const h = this.bumpHold ??= { t: null, held: 0 };
       if (h.t === null) h.t = this.lastT ?? null;
-      else if (h.held + t - h.t >= 2 - 1e-6) { this.cal.armed = true; this.bumpRef = v; this.bumpHold = null; }
+      else if (h.held + t - h.t >= 2 - 1e-6) { this.cal.rearm(); this.bumpRef = v; this.bumpHold = null; }
     } else this.bumpHold = null;
   }
 
@@ -143,7 +143,7 @@ export class TossPipeline {
     if (this.cal) { this.cal.courtSide = courtSide >= 0 ? 1 : -1; this.tracker.courtSide = this.cal.courtSide; }
   }
 
-  remeasureHeight() { if (this.cal) this.cal.armed = true; }
+  remeasureHeight() { if (this.cal) this.cal.rearm(); }
 
   resetState() {
     this._timesJumped();
@@ -182,7 +182,8 @@ export class TossPipeline {
     const m = c.marks();
     return {
       roi: { x: 0, y: 0, w: W, h: H, outW, outH },
-      W, H, ready: c.ready, Hc: c.Hc, sdHc: c.sdHc, hcFrom: c.hcFrom,
+      // (hcDoubt: this height may be far off, tossmeasure.js; not in E6's list)
+      W, H, ready: c.ready, Hc: c.Hc, sdHc: c.sdHc, hcFrom: c.hcFrom, hcDoubt: c.hcDoubt,
       pitch: c.pitch + this.dUse[0], pitchFrom: c.pitchFrom, roll: c.roll + this.dUse[1], rollFrom: c.rollFrom,
       courtSide: c.courtSide, line: c.line.map(xy), from: c.from,
       marks: {
@@ -214,15 +215,38 @@ export class TossPipeline {
   // Is a tail's scale (px/m) outside the measurement's scale gate? A ball on
   // the next court, or far along the line: measured 'sideways' at best, so the
   // tracker may leave it for a toss in the server's plane. False until Hc is
-  // known.
-  _offScale(k) {
-    const sRef = this.cal.Hc !== null ? this.cal.refScale() : null;
+  // known. (Hc: the camera height to go by, the one in use unless given.)
+  _offScale(k, Hc = this.cal.Hc) {
+    const sRef = this.cal.refScale(Hc);
     return sRef !== null && k > 0 && (k < TOSS_MEASURE.scaleLo * sRef || k > TOSS_MEASURE.scaleHi * sRef);
+  }
+
+  // Is a drop (h: its dropHeight) away from the serving spot? A ball far along
+  // the line, its scale outside the measurement's gate at the bounce or at the
+  // apex (a lob from the next court), or one whose apex was far in front of or
+  // behind the baseline, by the drop's own flight (the gate's estimate rests on
+  // the short tail at the gate, whose scale, and so depth, can be a third off).
+  // That goes by the camera height in use. While the first-drop rule is armed
+  // that height was typed, or kept from the last set-up, or the phone was
+  // bumped since: it can be far off, and this drop is there to replace it
+  // whatever the difference (E5). So the drop is away only when the height it
+  // gives itself says so too (that comes to the row it bounced on against the
+  // tapped row: how far away it landed, whatever the height).
+  _awayDrop(h) {
+    const c = this.cal, apx = apexOf(h.fit);
+    const away = (Hc) => {
+      if (this._offScale(h.vertex.sc, Hc) || (apx && this._offScale(apx.sc, Hc))) return true;
+      const fb = apx ? c.frontBack([apx.U, apx.V, c.f / apx.sc], Hc) : null;
+      return fb !== null && Math.abs(fb) > TOSS_MEASURE.far;
+    };
+    return away(c.Hc) && !(c.armed && !away(h.Hc));
   }
 
   // The tracker's gate geometry for a free tail (E3): heights and front/back
   // from Hc and the tail's own scale in the rectified picture once Hc is known,
-  // else from the tap's ground row and the line.
+  // else from the tap's ground row and the line. While the Hc in use may be far
+  // off, the latter too (`alt`; its lens: the camera height that would put the
+  // tail at the tapped spot).
   _tailGeo(pts) {
     const c = this.cal, rc = c.rect();
     const rp = pts.map((p) => { const q = rc.to(p.x, p.y); return { t: p.t, x: q[0], y: q[1] }; });
@@ -245,17 +269,16 @@ export class TossPipeline {
     const k = Math.hypot(ax, ay) / 9.81;
     if (!(k > 0)) return null;
     const conv = (x, y) => rc.to(x, y);
-    if (c.Hc !== null) {
-      return {
-        k,
-        // kk: a better scale for the same ball when the caller has one (the
-        // tail at the gate is short and its gravity rough)
-        z: (x, y, kk = k) => c.Hc - (conv(x, y)[1] - c.cy) / kk,
-        fb: (x, y) => { const q = conv(x, y); const fbv = c.frontBack([(q[0] - c.cx) / k, (q[1] - c.cy) / k, c.f / k]); return fbv ?? 0; },
-      };
-    }
     const [gx, gy] = conv(c.tap[0], c.tap[1]);
-    return { k, z: (x, y, kk = k) => (gy - conv(x, y)[1]) / kk, fb: (x, y) => c.courtSide * (conv(x, y)[0] - gx) / k };
+    // kk: a better scale for the same ball when the caller has one (the tail at
+    // the gate is short and its gravity rough)
+    const tap = { k, lens: (gy - c.cy) / k, z: (x, y, kk = k) => (gy - conv(x, y)[1]) / kk, fb: (x, y) => c.courtSide * (conv(x, y)[0] - gx) / k };
+    if (c.Hc === null) return tap;
+    return {
+      k, alt: c.hcDoubt ? tap : null,
+      z: (x, y, kk = k) => c.Hc - (conv(x, y)[1] - c.cy) / kk,
+      fb: (x, y) => { const q = conv(x, y); const fbv = c.frontBack([(q[0] - c.cx) / k, (q[1] - c.cy) / k, c.f / k]); return fbv ?? 0; },
+    };
   }
 
   // ---- frames -----------------------------------------------------------------------
@@ -321,9 +344,15 @@ export class TossPipeline {
   // 3.5 m along the baseline is 'sideways'), and keeps the settle: its
   // rebound, judged in the server's plane by the gate's rough scale, would
   // otherwise start a second flight and a second event (E6). A lob has no hand
-  // phase before its free flight, so its release is 'half'.
+  // phase before its free flight, so its release is 'half'. So does a drop that
+  // landed at the spot by its own height, while the height in use may be far
+  // off (_awayDrop): 'sideways' is then that height's fault.
   _settle(res, t) {
     if (res.end !== 'drop' || !this.cal.ready) return;
+    if (this.cal.armed) {
+      const d = dropData(res), h = d && dropHeight(this.cal, d, this._sigma());
+      if (h && h.Hc > 0.2 && h.Hc < 4 && !this._awayDrop(h)) return;
+    }
     const m = measureFlight(this.cal, res, { sigma: this._sigma(), period: this.period, fps: 1 / (this.period || 1 / this.fps) });
     if ((m.why === 'sideways' || m.why === 'far') && !(m.release && m.release.how === 'kink')) this.tracker.quietUntil = Math.min(this.tracker.quietUntil, t);
   }
@@ -395,7 +424,7 @@ export class TossPipeline {
       if (fr) {
         rollHat = fr.r;
         const a = c.addRoll(fr.r, fr.sd);
-        if (a.jump) c.armed = true;
+        if (a.jump) c.rearm();
         if (a.accepted) {
           // twice: again with the refined belief
           const fr2 = flightRoll(c, fp, sigma);
@@ -409,7 +438,11 @@ export class TossPipeline {
     // can be a third off: a flight whose whole fit puts its apex farther than
     // maxOff from the baseline is no serve after all (E3), and gives no event.
     if (m.why === 'far' && m.apex && m.apex.Y !== null && Math.abs(m.apex.Y) > TOSS_TRACK.maxOff) return;
-    if (m.fit && m.ok) { this.sigmas.push(m.rms); if (this.sigmas.length > 15) this.sigmas.shift(); }
+    if (m.fit && m.ok) {
+      this.sigmas.push(m.rms); if (this.sigmas.length > 15) this.sigmas.shift();
+      // at the tapped spot by the Hc in use, as a server's tosses are
+      if (Math.abs(c.refScale() / m.apex.sc - 1) <= TOSS_MEASURE.vouch) c.vouched = true;
+    }
     let why = m.why;
     if (!why && rollHat !== null && Math.abs(rollHat - c.roll) > TOSS_MEASURE.maxRho) why = 'tilt';
     if (why) return unmeasured(why, kind, m.apex);
@@ -451,7 +484,7 @@ export class TossPipeline {
     const fr = flightRoll(c, dp, sigma);
     if (!fr) return fail('fit');
     const a = c.addRoll(fr.r, fr.sd);
-    if (a.jump) c.armed = true;
+    if (a.jump) c.rearm();
     // A drop off the belief by a jump that no second flight has confirmed yet
     // (a bump, or a stray flight) gives its height under its own roll: 'tilt'
     // is only for a gravity more than 3 deg off the vertical (E6). It is not
@@ -467,17 +500,11 @@ export class TossPipeline {
     const rollOf = () => (own ? fr.r : c.roll);
     let h = dropHeight(c, d, sigma, c.pitch, rollOf());
     if (!h || !(h.Hc > 0.2 && h.Hc < 4)) return fail('fit');
-    // a ball far along the line (its scale outside the measurement's gate at
-    // the bounce or at the apex: a lob from the next court) is no drop at the
-    // spot; its serve event is 'sideways'
-    const apx = c.Hc !== null ? apexOf(h.fit) : null;
-    if (this._offScale(h.vertex.sc) || (apx && this._offScale(apx.sc))) return fail('far');
-    // nor one whose apex was far in front of or behind the baseline, by the
-    // drop's own flight (the gate's estimate rests on the short tail at the
-    // gate, whose scale, and so depth, can be a third off)
-    const fbA = apx ? c.frontBack([apx.U, apx.V, c.f / apx.sc]) : null;
-    if (fbA !== null && Math.abs(fbA) > M.far) return fail('far');
-    // the front/back of the drop's apex, now that a height is known: far from the spot?
+    // a ball that hardly comes up was caught low, not bounced: its height above
+    // the court would be missing from Hc
+    if (!(h.vertex.vOut[2] >= M.minRebound * -h.vertex.vIn[2])) return fail('fit');
+    // (before Hc is known the gate's front/back above has to do)
+    if (c.Hc !== null && this._awayDrop(h)) return fail('far');
     d.depth = h.depth;
     if (!own) c.drops.push(d);
     if (c.drops.length > 6) c.drops.shift();

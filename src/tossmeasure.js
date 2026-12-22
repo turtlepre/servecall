@@ -37,6 +37,8 @@ export const TOSS_MEASURE = Object.freeze({
   far: 1.5, // m: an apex farther than this from the baseline is not at the serving spot
   floorZ: 0.015, floorY: 0.01, baseSd: 0.008, // m: systematic floors (pitch, lens; the line)
   hcOut: 0.05, hcAgree: 0.03, // m: a camera-height value off by more than hcOut needs a second within hcAgree
+  minRebound: 0.45, // a drop's rebound against its fall (vertical speeds): 0.65-0.85 off a court, up to 0.32 in a low hand
+  vouch: 0.2, // a toss measured with its scale this near (as a share) to the tapped spot's by Hc says that Hc is about right
   rollJump: 0.5, rollAgree: 0.3, // deg: two flights in a row off by more than rollJump that agree: a bump
   disagree: 1.5, // deg: sensor against flights / drops
   pitchDepth: 1.0, // m: two drops at least this far apart in depth solve the pitch
@@ -153,6 +155,7 @@ export class TossCalib {
     if (o.lensHeight) { this.Hc = o.lensHeight; this.sdHc = TOSS_MEASURE.enteredSd; this.hcFrom = 'entered'; }
     else if (o.prior && o.prior.Hc) { this.Hc = o.prior.Hc; this.sdHc = o.prior.sdHc ?? TOSS_MEASURE.priorSd; this.hcFrom = 'prior'; }
     this.armed = true; // the next good drop replaces Hc outright
+    this.vouched = false; // a toss since then was measured at the tapped spot's scale
     this.disagreed = { roll: false, pitch: false };
     this._ground = null;
   }
@@ -160,29 +163,37 @@ export class TossCalib {
   get n() { return this.values.length; }
   get ready() { return this.Hc !== null; }
 
+  // The first-drop rule again: the next good drop replaces Hc outright.
+  rearm() { this.armed = true; this.vouched = false; }
+  // May the Hc in use be far off? It was typed (a slip of a digit, the wrong
+  // thing measured), or kept from the last set-up, or measured before a bump,
+  // and no toss has vouched for it yet.
+  get hcDoubt() { return this.Hc !== null && this.armed && !this.vouched; }
+
   rect(pitch = this.pitch, roll = this.roll) {
     return rectifier({ f: this.f, cx: this.cx, cy: this.cy, pitch, roll });
   }
 
   // The baseline's two ground points in the level camera frame (m), or null.
-  ground() {
-    if (this.Hc === null) return null;
-    const key = `${this.Hc}|${this.pitch}|${this.roll}|${this.line[0]}|${this.line[1]}`;
+  // (Hc here and below: the camera height to go by, the one in use unless given.)
+  ground(Hc = this.Hc) {
+    if (Hc === null) return null;
+    const key = `${Hc}|${this.pitch}|${this.roll}|${this.line[0]}|${this.line[1]}`;
     if (this._ground && this._ground.key === key) return this._ground.g;
     const rc = this.rect();
     const g = this.line.map((p) => {
       const [x, y] = rc.to(p[0], p[1]);
       if (!(y - this.cy > 0.5)) return null;
-      const k = this.Hc / (y - this.cy);
-      return [(x - this.cx) * k, this.Hc, this.f * k];
+      const k = Hc / (y - this.cy);
+      return [(x - this.cx) * k, Hc, this.f * k];
     });
     this._ground = { key, g: g[0] && g[1] ? g : null };
     return this._ground.g;
   }
 
   // Front/back (m, + into the court) of a point P = [lateral, down, depth] in the level frame.
-  frontBack(P) {
-    const g = this.ground();
+  frontBack(P, Hc = this.Hc) {
+    const g = this.ground(Hc);
     if (!g) return null;
     const [A, B] = g;
     const dx = B[0] - A[0], dz = B[2] - A[2], L = Math.hypot(dx, dz);
@@ -193,10 +204,10 @@ export class TossCalib {
   }
 
   // The scale (px/m) at the tap's ground depth: the reference of the scale gate.
-  refScale() {
-    if (this.Hc === null) return null;
+  refScale(Hc = this.Hc) {
+    if (Hc === null) return null;
     const [, y] = this.rect().to(this.tap[0], this.tap[1]);
-    return y - this.cy > 0.5 ? (y - this.cy) / this.Hc : null;
+    return y - this.cy > 0.5 ? (y - this.cy) / Hc : null;
   }
 
   // Overlay marks in the set-up pose (E6 calib.marks), full-frame px points:

@@ -21,8 +21,9 @@
 //
 // Heights and front/back for the gate come from `geo.tail(points)` (the
 // pipeline: from Hc once it is known, with the tail's own scale in the
-// rectified picture; before that from the tapped point's ground row). Without
-// a geo the tapped point's row is the ground, as in the prototype.
+// rectified picture; before that from the tapped point's ground row, and from
+// it as well (`alt`) while the Hc in use may be far off). Without a geo the
+// tapped point's row is the ground, as in the prototype.
 
 import { fitQuad, posAt, velAt, accOf } from './tossfit.js';
 
@@ -35,14 +36,16 @@ export const TOSS_TRACK = Object.freeze({
   minFree: 5, minFreeTime: 0.13,
   minApex: 1.5, minRise: 0.3, minStart: 0.6, // m
   maxOff: 3.0, // m: apex front/back beyond this is not a serve
+  maxLens: 1.8, // m: no camera stands higher: a ball that would need one to be at the tapped spot is farther away
   maxGap: 0.3, endWait: 0.12, topWait: 2.0,
   hitSpeed: 10, hitReach: 2.5, // m/s, m
   vMax: 14, maxTracks: 16,
   settle: 0.4, settleDrop: 1.5,
-  rebound: 0.5, reboundWindow: 0.3, reboundSide: 0.2, // m, s, m: a tail that came up from the ground
+  rebound: 0.5, reboundWindow: 0.3, reboundSide: 0.2, reboundAbove: 0.3, // m, s, m, m: a tail that came up from the ground
   catchUp: 0.6, catchSide: 0.35, // m: where a slowed ball is a caught one
   catchTop: 2.6, // m: no hand catches a ball higher above the court
   catchAir: 0.5, // m: a dropped ball stopped higher above the court (by its prediction) was caught
+  bounceUp: 0.4, // ... unless the height may be wrong and it comes up at this share of the fall's speed
   follow: 0.3, // s of points the prediction is fitted on
   trim: 0.05, // s: the start of a free tail left out of the gate (the hand)
   bounceAfter: 6, bounceWait: 0.35, // points (s) after a drop's bounce
@@ -159,7 +162,23 @@ export class TossTracker {
     if (!g || !(g.k > 0)) return { ok: false };
     const ay = f.y[2];
     if (!(ay > 0)) return { ok: false };
-    const tA = f.tref - f.y[1] / (2 * ay), a = posAt(f, tA);
+    const cl = this._judge(tr, fIn, f, j0, g);
+    // While the camera height in use may be far off (typed 0.6 m too low, every
+    // toss starts under minStart, or the hand at the hip seems a bounce), the
+    // tail is judged by the tapped ground row too, as before a height is known:
+    // else the drop that is to correct that height would go unheard, as would
+    // the serves. Not a ball that only a very high camera could see at the
+    // tapped spot: that row is no ground for it (a lob's rebound on the next
+    // court would seem to start from a hand).
+    const alt = !cl.ok && g.alt && g.alt.lens <= c.maxLens ? this._judge(tr, fIn, f, j0, g.alt) : null;
+    return alt && alt.ok ? alt : cl;
+  }
+
+  // The same by the heights and the front/back of g (f: the tail's fit from
+  // its point j0 on).
+  _judge(tr, fIn, f, j0, g) {
+    const c = this.cfg, P = tr.pts, p0 = P[fIn.i0];
+    const tA = f.tref - f.y[1] / (2 * f.y[2]), a = posAt(f, tA);
     const hA = g.z(a[0], a[1]), h0 = g.z(p0.x, p0.y), fbA = g.fb(a[0], a[1]);
     const rising = velAt(f, p0.t)[1] < 0;
     let ok = rising && h0 >= c.minStart && hA >= c.minApex && hA - h0 >= c.minRise && Math.abs(fbA) <= c.maxOff;
@@ -167,16 +186,28 @@ export class TossTracker {
     // tail, on the way the tail came (a ball that bounced comes up straight in
     // the picture's x). One off to the side is not the ball: at night specks
     // of noise along the server's legs chain into a short track that the ball
-    // then joins. The track before the ball's own points is cut (`from`): it
-    // refused the server's toss without a word, and would mislead the release.
+    // then joins. Nor did the ball bounce when a low point lies well above the
+    // flight extended back: the track was down there already when a ball
+    // coming up from the court was still far under it (the specks again, now
+    // in the ball's way), or the ball rode a hand, slower than its flight. (A
+    // ball on its way down to the bounce is above the flight extended back
+    // too, but only as far above the court as that is below it.) The track
+    // before the ball's own points is cut (`from`): the specks refused the
+    // server's toss without a word, and would mislead the release.
     let from = 0;
     if (ok) {
       const wx = lineX(P, j0, fIn.i1), aside = (p) => Math.abs(p.x - wx(p.t)) > c.reboundSide * g.k;
+      let low = -1; // the newest point near the ground
       for (let i = fIn.i0 - 1; i >= 0 && P[i].t >= p0.t - c.reboundWindow; i--) {
-        if (g.z(P[i].x, P[i].y) >= c.rebound) continue;
-        if (!aside(P[i])) ok = false;
-        else { from = i + 1; while (from < fIn.i0 && aside(P[from])) from++; }
-        break;
+        const p = P[i], z = g.z(p.x, p.y);
+        if (z >= c.rebound) continue;
+        if (low < 0) {
+          low = i;
+          if (aside(p)) { from = i + 1; while (from < fIn.i0 && aside(P[from])) from++; break; }
+          ok = false;
+        }
+        const q = posAt(f, p.t), zq = g.z(q[0], q[1]);
+        if (z - zq > c.reboundAbove && !(zq < 0 && z >= -0.5 * zq)) { ok = true; from = low + 1; break; }
       }
     }
     return { ok, k: g.k, hA, h0, fbA, g, tA, apex: a, from };
@@ -485,7 +516,19 @@ export class TossTracker {
       else if (sl >= 0) {
         used.add(sl);
         T.slowed.push({ t, x: cands[sl].x, y: cands[sl].y });
-        if (T.slowed.length >= 2) return this._end(T, t, out, 'catch', { tEnd: T.slowed[0].t - this.period / 2, tLo: lastIn.t, tHi: T.slowed[0].t, seen: true });
+        if (T.slowed.length >= 2) {
+          // While the camera height in use may be far off (one typed 0.7 m too
+          // high puts the court itself above catchAir), a ball last seen near
+          // the tapped ground row that comes up fast has bounced: a rebound
+          // keeps 0.7 of the fall's speed, a hand that caught the ball stops it.
+          const [a, b] = T.slowed, alt = T.cl.g.alt, kg = this._gravity(T.fit) || k;
+          if (!(alt && alt.z(lastIn.x, lastIn.y, kg) <= c.catchAir && a.y - b.y >= c.bounceUp * v[1] * (b.t - a.t))) {
+            return this._end(T, t, out, 'catch', { tEnd: a.t - this.period / 2, tLo: lastIn.t, tHi: a.t, seen: true });
+          }
+          B.bounced = true; B.tBounce = a.t;
+          for (const p of T.slowed) B.outPts.push({ ...p, r: 0, phase: 'out' });
+          T.slowed = [];
+        }
       }
     } else {
       const O = B.outPts, lo = O[O.length - 1];
