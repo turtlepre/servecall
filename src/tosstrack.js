@@ -46,7 +46,7 @@ export const TOSS_TRACK = Object.freeze({
   follow: 0.3, // s of points the prediction is fitted on
   trim: 0.05, // s: the start of a free tail left out of the gate (the hand)
   bounceAfter: 6, bounceWait: 0.35, // points (s) after a drop's bounce
-  onRebound: 25, // px: for 0.5 s after a drop a track this near the way it rebounded is that ball
+  onRebound: 25, // px: a new track this near the way the last drop rebounded is that ball
 });
 
 const DEG = Math.PI / 180;
@@ -265,9 +265,10 @@ export class TossTracker {
         // so the ground check on this track's points cannot see it). After a
         // ball that landed off the server's plane (a lob) the server's toss
         // can begin there too, beside it in the picture: _isRebound tells
-        // the two apart.
+        // the two apart, so its rebound may come up later there (a bounce
+        // hidden behind the server).
         const p0 = tr.pts[0];
-        const fromDrop = !!(D && p0.t > D.t && p0.t - D.t < 0.3 && Math.hypot(p0.x - D.x, p0.y - D.y) < D.k * (0.3 + 6 * (p0.t - D.t)));
+        const fromDrop = !!(D && p0.t > D.t && p0.t - D.t < (D.off ? 0.6 : 0.3) && Math.hypot(p0.x - D.x, p0.y - D.y) < D.k * (0.3 + 6 * (p0.t - D.t)));
         if (fromDrop && !D.off) continue;
         const f = this._freeTail(tr);
         if (!f) continue;
@@ -597,15 +598,15 @@ export class TossTracker {
   // lob, D) was last seen that ball's rebound, and not the server's toss
   // beside it? Its scale tells (k, at the gate): a rebound keeps the lob's or,
   // coming nearer, gets a third of the way to the spot's at most, and a toss
-  // at the spot is 0.8 of the way there or more: a rebound below halfway. A
-  // short tail's scale is too rough for that (0.8 of the way for a rebound
-  // before 0.3 s): for 0.5 s it is the rebound too while it keeps to the way
-  // the drop rebounded (9 of 10 rebounds stay within 16 px of it that long;
-  // the server's toss can too, but shows its scale by then).
+  // at the spot is 0.8 of the way there or more: a rebound below halfway. The
+  // scale of a track younger than 0.3 s is too rough for that (0.8 of the way
+  // for some rebounds): it is the rebound too unless it left the way the drop
+  // rebounded (9 of 10 rebounds stay within 16 px of it for 0.5 s; not known
+  // after a bounce not seen).
   _isRebound(tr, D, t, k) {
     if (Math.log(k / D.k) / Math.log(this.geo.refScale() / D.k) < 0.5) return true;
-    if (!D.way || t - D.t > 0.5) return false;
-    return tr.pts.every((p) => { const q = D.way(p.t); return Math.hypot(p.x - q[0], p.y - q[1]) <= this.cfg.onRebound * this.px; });
+    if (t - tr.pts[0].t > 0.3) return false;
+    return !D.way || tr.pts.every((p) => { const q = D.way(p.t); return Math.hypot(p.x - q[0], p.y - q[1]) <= this.cfg.onRebound * this.px; });
   }
 
   // The hand-off to measurement (tracking §4.7).

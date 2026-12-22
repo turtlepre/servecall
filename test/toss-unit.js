@@ -742,16 +742,17 @@ section('TossTracker', () => {
   // A lob from the next court (125 px/m at its apex, the spot's scale is 219)
   // comes down beside the spot in the picture and its settle is cut, as the
   // pipeline does: its rebound starts no toss, nor when the ball comes nearer
-  // (its scale up 12 % a second), but the server's toss going up from that
-  // very place and moment does. The toss is the hardest one to tell apart:
-  // lifted at 2 m/s for 0.05 s and thrown at 4 m/s, it keeps the rebound's
-  // speed in the picture for half a second.
-  const afterLob = ({ near = 0, toss = false }, seed) => {
+  // (its scale up 12 % a second) or bounces unseen (behind the server for
+  // 0.36 s), but the server's toss going up from that very place and moment
+  // does. The toss is the hardest one to tell apart: lifted at 2 m/s for
+  // 0.05 s and thrown at 4 m/s, it keeps the rebound's speed in the picture
+  // for half a second.
+  const afterLob = ({ near = 0, unseen = false, toss = false }, seed) => {
     const tk = tracker(), r = rng(seed), x = cam.project([cam.footX, 0, 0])[0], z0 = 1.0, v0 = 8, t1 = 0.5;
     const vb = Math.sqrt(v0 * v0 + 2 * g * (z0 - BALL_R)), tb = t1 + (v0 + vb) / g, vr = 0.75 * vb;
     const z = (t) => (t < tb ? z0 + v0 * (t - t1) - g / 2 * (t - t1) ** 2 : BALL_R + vr * (t - tb) - g / 2 * (t - tb) ** 2);
     const lob = (t) => [x, cam.H / 2 + (cam.Hc - z(t)) * 125 * (1 + near * (t - t1 - v0 / g))];
-    let at = (t) => (t < t1 ? null : lob(t)), end = null, from = null, more = 0;
+    let at = (t) => (t < t1 || (unseen && (t < t1 + 0.15 || (t > tb - 0.12 && t < tb + 0.24))) ? null : lob(t)), end = null, from = null, more = 0;
     for (let i = 0; i / 60 < tb + vr / g + 0.6; i++) {
       const t = i / 60 + 0.004, was = tk.toss, q = at(t);
       for (const o of tk.update(t, q ? [{ x: q[0] + 0.5 * r.gauss(), y: q[1] + 0.5 * r.gauss(), r: 6, area: 30, cover: 1 }] : [], [])) {
@@ -770,9 +771,10 @@ section('TossTracker', () => {
   const many = (o) => Array.from({ length: 12 }, (_, i) => afterLob(o, i + 1));
   const said = (a) => a.map((o) => (o.end === null ? 'no drop' : o.from === null ? '-' : o.from.toFixed(2))).join(' ');
   const none = (a) => a.every((o) => o.end !== null && o.from === null && o.more === 0);
-  const reb = many({}), nearer = many({ near: 0.12 }), up = many({ toss: true });
+  const reb = many({}), nearer = many({ near: 0.12 }), blind = many({ near: 0.12, unseen: true }), up = many({ toss: true });
   check("TossTracker: a lob's rebound beside the spot starts no toss (12 noisy runs)", none(reb), said(reb));
   check("TossTracker: nor does the rebound of a lob coming nearer (12 noisy runs)", none(nearer), said(nearer));
+  check("TossTracker: nor when its bounce was not seen (12 noisy runs)", none(blind), said(blind));
   check("TossTracker: a toss from the place and moment of a lob's rebound is followed (12 noisy runs)", up.every((o) => o.end !== null && o.from !== null && o.from < 0.7), `s after the lob's end: ${said(up)}`);
 });
 
