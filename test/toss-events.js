@@ -382,16 +382,17 @@ export const SCENES = [
     name: 'lob',
     opts: { sess: { n: 6, kinds: hitOnly, lob: true } },
     run(name, fps, o) {
-      // Of 400 sessions: a lob's rebound beside the spot measured as a toss,
-      // and the server's own toss missed meanwhile (108, 160; in 109 taken
-      // for a hit off the server's dribble, in 336 for a caught one); a toss
-      // that begins where a lob was last seen (105, 153); a lob's second
-      // bounce at the edge of the scale gate, 'sideways' and no toss-calib
-      // (44); a lob seen on 9 frames, 'short' (101). Left as it is: seed 286,
-      // a lob that bounces hidden behind the server, 1.6 m farther than the
-      // spot, and comes up in the measurement's scale gate as a measured
-      // 'unknown' toss.
-      for (const seed of seeds(44, 101, 105, 108, 109, 153, 160, 336)) {
+      // Of 800 sessions: a lob's rebound beside the spot measured as a toss
+      // (109, 336; 405, 686: the ball coming nearer), and the server's own
+      // toss missed meanwhile (108, 160, 438); a toss that begins where a lob
+      // was last seen (105, 153); a lob's second bounce at the edge of the
+      // scale gate, 'sideways' and no toss-calib (44); a lob seen on 9 frames,
+      // 'short' (101). Left as they
+      // are: 286, 409, 638, 716 and 759, where a lob bounces 1.6 to 2.8 m
+      // farther than the spot, unseen (behind the server, or as their hit
+      // ends the toss), and comes up in the measurement's scale gate: a
+      // measured toss.
+      for (const seed of seeds(44, 101, 105, 108, 109, 153, 160, 336, 405, 438, 686)) {
         const out = scene({ ...o, fps, seed });
         checkScene(named(name, seed), out, { fps, expect: usual, calibs: usualCalibs(out) });
       }

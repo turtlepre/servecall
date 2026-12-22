@@ -92,7 +92,7 @@ export class TossPipeline {
     this.slowSince = this.stride === 2 ? -Infinity : null;
     this.sigmas = [];
     this.setupEvent = this.cal.ready ? { from: this.cal.hcFrom } : null;
-    this.tracker = new TossTracker({ W, H, f, ground: this.cal.tap, courtSide: this.cal.courtSide, geo: { tail: (pts, q) => this._tailGeo(pts, q), offScale: (k) => this._offScale(k) } });
+    this.tracker = new TossTracker({ W, H, f, ground: this.cal.tap, courtSide: this.cal.courtSide, geo: { tail: (pts, q) => this._tailGeo(pts, q), offScale: (k) => this._offScale(k), refScale: () => this.cal.refScale() } });
     this.detector.reset();
     this._clearRun();
     return { ok: true, line: line.map((p) => ({ x: p[0], y: p[1] })), from, need, why };

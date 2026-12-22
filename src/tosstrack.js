@@ -46,7 +46,7 @@ export const TOSS_TRACK = Object.freeze({
   follow: 0.3, // s of points the prediction is fitted on
   trim: 0.05, // s: the start of a free tail left out of the gate (the hand)
   bounceAfter: 6, bounceWait: 0.35, // points (s) after a drop's bounce
-  onRebound: 25, // px: a track this near the way the last drop rebounded is that ball (for 0.5 s, then growing)
+  onRebound: 25, // px: for 0.5 s after a drop a track this near the way it rebounded is that ball
 });
 
 const DEG = Math.PI / 180;
@@ -258,26 +258,20 @@ export class TossTracker {
       const D = this.dropEnd;
       for (const tr of this.tracks) {
         if (tr.pts[tr.pts.length - 1].t !== t) continue;
-        // the rebound of the last drop: a track that begins where that ball
+        // The rebound of the last drop: a track that begins where that ball
         // was last seen, soon after (its bounce is in the drop's own track,
-        // so the ground check on this track's points cannot see it). A ball
-        // that landed off the server's plane (a lob) may land beside the spot
-        // in the picture, where the server's toss can begin at that moment:
-        // after it only a track that stays on the way the drop rebounded is
-        // the rebound. (Its short tail's scale cannot tell: at the gate it is
-        // 25-50 % rough. Rebounds taken for a toss in the server's plane were
-        // measured as one in 5 of 400 sessions with lobs, and in two of them
-        // the server's own toss was missed meanwhile.)
+        // so the ground check on this track's points cannot see it). After a
+        // ball that landed off the server's plane (a lob) the server's toss
+        // can begin there too, beside it in the picture: _isRebound tells
+        // the two apart.
         const p0 = tr.pts[0];
         const fromDrop = !!(D && p0.t > D.t && p0.t - D.t < 0.3 && Math.hypot(p0.x - D.x, p0.y - D.y) < D.k * (0.3 + 6 * (p0.t - D.t)));
-        if (fromDrop && (!D.off || this._onRebound(tr, D))) continue;
+        if (fromDrop && !D.off) continue;
         const f = this._freeTail(tr);
         if (!f) continue;
         const cl = this._classify(tr, f);
         if (!cl.ok || (offOnly && off(cl.k))) continue;
-        // a ball that landed off the server's plane (a lob) may land beside
-        // the spot in the picture: only a tail in that plane starts there then
-        if (fromDrop && off(cl.k)) continue;
+        if (fromDrop && (off(cl.k) || this._isRebound(tr, D, t, cl.k))) continue;
         others++;
         // a tail in the server's plane before one off it (a lob beside the
         // spot in the picture), else the longest
@@ -568,10 +562,9 @@ export class TossTracker {
     const drop = end === 'drop';
     this.quietUntil = t + (drop ? c.settleDrop : c.settle);
     if (drop) {
-      const B = T.bounce, P = T.tr.pts;
+      const B = T.bounce, P = T.tr.pts, k = this._gravity(T.fit) || T.k;
       const lp = B && B.outPts.length ? B.outPts[B.outPts.length - 1] : B && B.inPts.length ? B.inPts[B.inPts.length - 1] : P[P.length - 1];
-      const kd = this._gravity(T.fit) || T.k;
-      this.dropEnd = { t: lp.t, x: lp.x, y: lp.y, k: kd, off: !!(this.geo && this.geo.offScale && this.geo.offScale(kd)), way: this._reboundWay(B ? B.outPts : [], T.fit) };
+      this.dropEnd = { t: lp.t, x: lp.x, y: lp.y, k, off: !!(this.geo && this.geo.offScale && this.geo.offScale(k)), way: this._reboundWay(B ? B.outPts : [], T.fit) };
     }
     // after a drop the tracks are kept (a rebound must be seen rising from the court)
     if (!drop) this.tracks = [];
@@ -596,21 +589,19 @@ export class TossTracker {
     return (t) => { const d = t - t0; return [x0 + vx * d, y0 + vy * d + h * d * d]; };
   }
 
-  // Is a track that began near the last drop's end that ball's rebound? It
-  // stays on the rebound's way then: within 25 px for 0.5 s, and after that
-  // within a tolerance growing by 100 px/s, as the way, drawn on from a few
-  // sightings and without the air's drag, gets rougher (over 400 sessions with
-  // lobs, 9 of 10 rebounds stayed within 16 px of it for 0.5 s and 59 px for
-  // 1 s, and the server's tosses that began there were 49 px or more off by
-  // 0.5 s and 270 px by 0.8 s). A toss at the spot always leaves it: its scale
-  // is 40 % or more from the drop's, and so its gravity in the picture.
-  _onRebound(tr, D) {
-    if (!D.way) return false;
-    for (const p of tr.pts) {
-      const q = D.way(p.t), tol = this.cfg.onRebound * Math.max(1, 1 + 4 * (p.t - D.t - 0.5));
-      if (Math.hypot(p.x - q[0], p.y - q[1]) > tol * this.px) return false;
-    }
-    return true;
+  // Is a track that began where a ball that landed off the server's plane (a
+  // lob, D) was last seen that ball's rebound, and not the server's toss
+  // beside it? Its scale tells (k, at the gate): a rebound keeps the lob's or,
+  // coming nearer, gets a third of the way to the spot's at most, and a toss
+  // at the spot is 0.8 of the way there or more: a rebound below halfway. A
+  // short tail's scale is too rough for that (0.8 of the way for a rebound
+  // before 0.3 s): for 0.5 s it is the rebound too while it keeps to the way
+  // the drop rebounded (9 of 10 rebounds stay within 16 px of it that long;
+  // the server's toss can too, but shows its scale by then).
+  _isRebound(tr, D, t, k) {
+    if (Math.log(k / D.k) / Math.log(this.geo.refScale() / D.k) < 0.5) return true;
+    if (!D.way || t - D.t > 0.5) return false;
+    return tr.pts.every((p) => { const q = D.way(p.t); return Math.hypot(p.x - q[0], p.y - q[1]) <= this.cfg.onRebound * this.px; });
   }
 
   // The hand-off to measurement (tracking §4.7).
