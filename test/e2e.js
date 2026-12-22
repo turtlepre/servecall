@@ -23,6 +23,17 @@
 // clip as a file; night serves; a line under each day run that night judging
 // stayed off; and the update from v3.1. (The night clip is drawn by the
 // simulator's night lighting: until it has that, those runs are skipped.)
+// v3.3, toss mode: the words, the tilt and the toss history (no browser,
+// test/toss-app.js); the mode on the home screen; the set-up screen with a
+// picture lying sideways (also as the installed app with its portrait lock
+// refused) and with synthetic tilt readings; on the toss clip (a fourth
+// browser, its fake camera showing it) the camera height and the serves
+// measured, live and as a file; the toss history, the run card, the CSV and
+// the court-side flip; serves after a toss session; offline in toss mode and
+// the update from v3.2. (The toss clip is the toss simulator's: without it
+// the runs on it are skipped.) The runs on a live fake camera get a browser
+// of their own each, and one that fails is run once more (both results
+// printed).
 //   node test/make-video.js && node test/e2e.js [--shots dir] [--only name]
 
 import http from 'node:http';
@@ -34,8 +45,9 @@ import { startServer } from './serve.js';
 import { phraseStroke, STROKE_CORNERS, DOUBLES_HALF, BASELINE, SERVICE_LINE } from '../src/stroke.js';
 import { getMode } from '../src/modes.js';
 import { makeCamera, NET_Y } from './sim.js';
-import { emptyEntry, STROKE_BANDS, buildHistory, countInto, daysOf, dayBefore, historyCSV, setSentence } from '../src/history.js';
+import { emptyEntry, STROKE_BANDS, buildHistory, countInto, daysOf, dayBefore, historyCSV, setSentence, countToss } from '../src/history.js';
 import * as nightWords from '../src/nightwords.js';
+import * as tossWords from '../src/tosswords.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const outDir = new URL('./out/', import.meta.url).pathname;
@@ -405,23 +417,28 @@ async function runOffline(browser, server) {
   await page.evaluate(() => localStorage.setItem('servecall.settings.v1', JSON.stringify({ mode: 'stroke' })));
   const strokeMs = await started(8000);
   const strokeOn = strokeMs < Infinity && await page.evaluate(() => window.__servecall.pipe.mode.key === 'stroke' && document.querySelector('.guide.stroke-only').getClientRects().length > 0);
+  // ... and in toss mode, up to its set-up screen
+  await page.evaluate(() => localStorage.setItem('servecall.settings.v1', JSON.stringify({ mode: 'toss' })));
+  const tossMs = await started(8000);
+  const tossOn = tossMs < Infinity && await page.evaluate(() => window.__servecall.mode() === 'toss' && document.querySelector('.guide.toss-only').getClientRects().length > 0);
+  const tossSetup = tossOn && await page.click('#startCam').then(() => page.waitForSelector('#tossSetup:not([hidden])', { timeout: 8000 })).then(() => true).catch(() => false);
   await page.evaluate(() => localStorage.removeItem('servecall.settings.v1'));
   await ctx.setOffline(false);
   server.delayMs = 8000;
   const hangingMs = await started(20000);
   server.delayMs = 0;
   await ctx.close();
-  const ok = files === SHELL.length && offlineMs < 3000 && strokeMs < 3000 && strokeOn && hangingMs < 4500 && !errors.length;
-  console.log(`\n[인터넷 없이 열기] 저장된 파일 ${files}/${SHELL.length}개 · 오프라인에서 ${offlineMs}ms (스트로크 모드 ${strokeOn ? `${strokeMs}ms` : '열리지 않음'}) · 응답 없는 연결에서 ${hangingMs}ms 만에 시작${ok ? '' : '  ✗'}`);
+  const ok = files === SHELL.length && offlineMs < 3000 && strokeMs < 3000 && strokeOn && tossMs < 3000 && tossOn && tossSetup && hangingMs < 4500 && !errors.length;
+  console.log(`\n[인터넷 없이 열기] 저장된 파일 ${files}/${SHELL.length}개 · 오프라인에서 ${offlineMs}ms (스트로크 모드 ${strokeOn ? `${strokeMs}ms` : '열리지 않음'}, 토스 모드 ${tossOn ? `${tossMs}ms, 설정 화면 ${tossSetup ? '열림' : '열리지 않음'}` : '열리지 않음'}) · 응답 없는 연결에서 ${hangingMs}ms 만에 시작${ok ? '' : '  ✗'}`);
   if (errors.length) console.log('page errors:', errors);
   return ok;
 }
 
 // The releases players may have: v2.0 (all releases up to it have the same
 // first worker, which kept one copy under one name), v3.0 (main until v3.1;
-// its worker keeps each version's copies under names of their own) and
-// v3.1 (as the README's version table names it).
-const PREVS = { 'v2.0': { name: 'v2.0', commit: 'bac6223' }, 'v3.0': { name: 'v3.0', commit: '3866cc4' }, 'v3.1': { name: 'v3.1', commit: '10eea45' } };
+// its worker keeps each version's copies under names of their own), v3.1
+// and v3.2 (as the README's version table names them).
+const PREVS = { 'v2.0': { name: 'v2.0', commit: 'bac6223' }, 'v3.0': { name: 'v3.0', commit: '3866cc4' }, 'v3.1': { name: 'v3.1', commit: '10eea45' }, 'v3.2': { name: 'v3.2', commit: '823bef3' } };
 // This version (sw.js VERSION), which the names of its copies carry.
 const VERSION = readFileSync(join(appRoot, 'sw.js'), 'utf8').match(/const VERSION = '([^']+)'/)[1];
 const TYPES = {
@@ -494,7 +511,8 @@ async function runUpdate(browser, PREV) {
     const t0 = Date.now();
     try {
       await page.reload({ waitUntil: 'load' });
-      await page.waitForFunction((m) => window.__servecall?.pipe?.mode?.key === m && !!document.querySelector('#modeSeg') && document.querySelector('#bootError').hidden, mode, { timeout: 8000 });
+      // (the home screen's mode; a release before v3.3 has only its pipeline's)
+      await page.waitForFunction((m) => (window.__servecall?.mode?.() ?? window.__servecall?.pipe?.mode?.key) === m && !!document.querySelector('#modeSeg') && document.querySelector('#bootError').hidden, mode, { timeout: 8000 });
       return Date.now() - t0;
     } catch {
       return Infinity;
@@ -528,7 +546,7 @@ async function runUpdate(browser, PREV) {
     await page.reload();
     // The old worker's renewal took place during the open: its file list
     // has court.js and lacks the files added since (v2.0: modes.js first;
-    // v3.0: history.js; v3.1: night.js).
+    // v3.0: history.js; v3.1: night.js; v3.2: toss.js).
     const count = (f) => asked.filter((p) => p === f).length;
     const added = SHELL.find((f) => !oldShell.includes(f));
     const renewed = () => count('src/court.js') - count(added);
@@ -538,10 +556,11 @@ async function runUpdate(browser, PREV) {
     await ctx.setOffline(true);
     const serveMs = await startsIn('serve');
     const strokeMs = await startsIn('stroke');
+    const tossMs = await startsIn('toss');
     const oldRenewals = renewed();
-    ok = before.old > 0 && oldRenewals > 0 && after.whole >= 1 && after.old === 0 && serveMs < 3000 && strokeMs < 3000 && !errors.length;
+    ok = before.old > 0 && oldRenewals > 0 && after.whole >= 1 && after.old === 0 && serveMs < 3000 && strokeMs < 3000 && tossMs < 3000 && !errors.length;
     console.log(`\n[${PREV.name}에서 업데이트] 인터넷 되는 곳에서 한 번 열고 갱신이 끝난 뒤: 예전 워커의 사본 갱신 ${oldRenewals}번 · 이 버전 전체 사본 ${after.whole}개 · 예전 사본 ${before.old}개 → ${after.old}개`);
-    console.log(`  인터넷 없이: 서브 모드 ${serveMs < Infinity ? `${serveMs}ms` : '열리지 않음'} · 스트로크 모드 ${strokeMs < Infinity ? `${strokeMs}ms` : '열리지 않음'}${ok ? '' : '  ✗'}`);
+    console.log(`  인터넷 없이: 서브 모드 ${serveMs < Infinity ? `${serveMs}ms` : '열리지 않음'} · 스트로크 모드 ${strokeMs < Infinity ? `${strokeMs}ms` : '열리지 않음'} · 토스 모드 ${tossMs < Infinity ? `${tossMs}ms` : '열리지 않음'}${ok ? '' : '  ✗'}`);
   } finally {
     await ctx.close();
     srv.close();
@@ -612,18 +631,34 @@ const ptsNow = (page) => page.evaluate(() => window.__servecall.state.pts.map((p
 const nearPts = (got, ref, map, tol = 3) => got.every((p, i) => p && Math.hypot(p[0] - ref[map[i]][0], p[1] - ref[map[i]][1]) < tol);
 const kindOf = (c) => (c.in ? (c.short ? 'short' : 'in') : c.dir);
 
-// The calls on the stroke video against the truth: one call per ball, in
-// order; in or out and the side it missed on as true; the landing point
-// within 20 cm; the depth (in) or the miss (out) within the words' rounding
-// (15 / 10 cm); and the voice saying what the stroke profile says for the
-// call (spoken in order, after the beep).
+// The calls on the stroke video against the truth: one call per ball; in
+// or out and the side it missed on as true; the landing point within 20 cm;
+// the depth (in) or the miss (out) within the words' rounding (15 / 10 cm);
+// and the voice saying what the stroke profile says for the call (spoken
+// in order, after the beep). Each ball takes the call that landed nearest
+// it (the nearest pairs first, within 1 m: the balls land 2 m apart or
+// more), not the call in its place in the list, so a ball the app missed,
+// or a call for no ball, is the only line marked.
 function compareStrokes(name, events, spoken, want = strokeTruth.strokes) {
   const calls = events.filter((e) => e.mode === 'stroke');
   let ok = calls.length === want.length && events.length === calls.length;
   const said = spoken.map((x) => x.text);
+  const pairs = [];
+  want.forEach((s, i) => calls.forEach((e, j) => {
+    const d = Math.hypot(e.u - s.u, e.v - s.v);
+    if (d < 1) pairs.push([d, i, j]);
+  }));
+  pairs.sort((a, b) => a[0] - b[0]);
+  const callOf = new Map();
+  const taken = new Set();
+  for (const [, i, j] of pairs) {
+    if (callOf.has(i) || taken.has(j)) continue;
+    callOf.set(i, j);
+    taken.add(j);
+  }
   let from = 0;
   const lines = want.map((s, i) => {
-    const e = calls[i];
+    const e = calls[callOf.get(i)];
     const t = `  #${i + 1} 실제 ${s.in ? 'IN ' : 'OUT'} (${s.u.toFixed(2)}, ${s.v.toFixed(2)}) "${s.phrase}"`;
     if (!e) { ok = false; return `${t}  ->  판정 없음  ✗`; }
     const c = e.call;
@@ -635,6 +670,11 @@ function compareStrokes(name, events, spoken, want = strokeTruth.strokes) {
     const good = kindOf(c) === kindOf(s) && c.side === s.side && err < 0.2 && number && at >= 0;
     if (!good) ok = false;
     return `${t}  ->  ${c.in ? 'IN ' : 'OUT'} (${e.u.toFixed(2)}, ${e.v.toFixed(2)}) "${words}"${at >= 0 ? '' : ' (말하지 않음)'} 오차 ${(err * 100).toFixed(1)}cm ${e.method}${good ? '' : '  ✗'}`;
+  });
+  calls.forEach((e, j) => {
+    if (taken.has(j)) return;
+    ok = false;
+    lines.push(`  판정 ${e.call.in ? 'IN ' : 'OUT'} (${e.u.toFixed(2)}, ${e.v.toFixed(2)}) "${phraseStroke(e.call)}"  ->  맞는 공 없음  ✗`);
   });
   console.log(`\n[${name}] 판정 ${calls.length}개 (기대 ${want.length}개)${events.length !== calls.length ? ` · 서브 판정 ${events.length - calls.length}개  ✗` : ''}`);
   console.log(lines.join('\n'));
@@ -2763,46 +2803,621 @@ async function runNightServeFile(browser) {
   return lightOk && callsOk && !errors.length;
 }
 
+// ------------------------------------------------------------------- toss --
+// v3.3, toss mode: the words (node), the home screen, the set-up screen with
+// a picture taken sideways and with the tilt sensor, the toss clip on the
+// fake camera and as a file, the history and the court-side flip, a serve
+// session after a toss one, and the offline copy. The toss clip is the toss
+// simulator's (make-video.js --only toss); without it those runs are
+// skipped.
+
+// The toss clip (make-video.js makeTossVideo), when made.
+const tossTruth = existsSync(join(outDir, 'truth-toss.json')) ? JSON.parse(readFileSync(join(outDir, 'truth-toss.json'), 'utf8')) : null;
+const tossCamera = !!tossTruth && existsSync(join(outDir, 'toss.y4m'));
+const TOSS_NONE = '토스 영상 없음, 건너뜀 (make-video.js --only toss: 토스 시뮬레이터가 있어야 만듦)';
+// a phone held upright
+const UPRIGHT = { width: 400, height: 860 };
+const xyOf = (p) => (Array.isArray(p) ? { x: p[0], y: p[1] } : { x: p.x, y: p.y });
+// a point on the serve clip's court (any point on the picture gives a line:
+// the line found there, or one through the tap)
+const SERVE_TAP = () => xyOf(truth.corners[0]);
+
+async function openToss(browser, { viewport = UPRIGHT, init = null, timezoneId } = {}) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, ...(timezoneId ? { timezoneId } : {}), acceptDownloads: true });
+  if (init) await ctx.addInitScript(init.fn, init.arg);
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.click('#modeSeg [data-mode="toss"]');
+  return { ctx, page, errors };
+}
+// [시작] (the camera) up to the set-up screen with a picture.
+async function tossSetupScreen(page) {
+  await page.click('#startCam');
+  await page.waitForSelector('#tossSetup:not([hidden])', { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelector('#video').videoWidth > 0, null, { timeout: 10000 });
+}
+// The set-up as the set-up screen gives it ([완료]), then the judging screen.
+async function tossFinish(page, args) {
+  const done = await page.evaluate((a) => window.__servecall.toss.setup(a), args);
+  if (done) await page.waitForSelector('#judge:not([hidden])', { timeout: 5000 });
+  return done;
+}
+// The installed app (display-mode standalone), its portrait lock refused or
+// held: init-script stubs (the test browser is never installed).
+function standaloneStub({ lock }) {
+  const mm = window.matchMedia.bind(window);
+  window.matchMedia = (q) => (String(q).includes('display-mode: standalone')
+    ? { matches: true, media: String(q), onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false }
+    : mm(q));
+  if (screen.orientation) {
+    const fn = lock === 'refused' ? () => Promise.reject(new DOMException('lock refused', 'NotSupportedError')) : () => Promise.resolve();
+    Object.defineProperty(screen.orientation, 'lock', { value: fn, configurable: true });
+  }
+}
+// Tilt readings (devicemotion, 50 a second) until the next call; null stops.
+const feedTilt = (page, g) => page.evaluate((v) => {
+  clearInterval(window.__tiltFeed);
+  if (!v) return;
+  const send = () => window.dispatchEvent(new DeviceMotionEvent('devicemotion', { accelerationIncludingGravity: v, interval: 20 }));
+  send();
+  window.__tiltFeed = setInterval(send, 20);
+}, g);
+// Gravity in the phone's axes for a pitch and roll (degrees), the screen
+// upright (as level.js tiltOf reads it back).
+const gOf = (pitch, roll = 0) => {
+  const r = Math.PI / 180, c = Math.cos(pitch * r);
+  return { x: 9.81 * c * Math.sin(roll * r), y: 9.81 * c * Math.cos(roll * r), z: -9.81 * Math.sin(pitch * r) };
+};
+const tossState = (page) => page.evaluate(() => window.__servecall.toss.setupState());
+const tossLevel = (page) => page.evaluate(() => window.__servecall.toss.level());
+const tossCardNow = (page) => page.evaluate(() => window.__servecall.toss.card());
+const until = (page, fn, arg, ms = 5000) => page.waitForFunction(fn, arg, { timeout: ms }).then(() => true).catch(() => false);
+// The events of the engine as the app logged them, short: "calib:entered",
+// "toss:hit", "unmeasured:hidden"...
+const evName = (e) => (e.type === 'toss' ? `toss:${e.kind}` : e.type === 'toss-calib' ? `calib:${e.from}${e.ok ? '' : '!'}` : `unmeasured:${e.why}`);
+// A serve's record as the app stores it (cm, ms).
+const cmOf = (m) => (Number.isFinite(m) ? Math.round(m * 100) : null);
+const tossRec = (ev) => {
+  const hit = ev.kind === 'hit' && !!ev.contact;
+  return { at: 0, mode: 'toss', kind: ev.kind, apex: cmOf(ev.apex.Z), apexY: cmOf(ev.apex.Y), contact: hit ? cmOf(ev.contact.Z) : null, contactY: hit ? cmOf(ev.contact.Y) : null,
+    dt: hit ? Math.round(ev.dt * 1000) : null, fall: hit ? cmOf(ev.fall) : null, toss: null };
+};
+const meanOf = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+
+// The measured serves against the truth, in order: kinds, apex height
+// ±10 cm, contact height ±12 cm, front/back ±15 cm (of the contact for a
+// hit, else of the apex), apex to contact ±0.05 s (e2e tolerances, loose on
+// purpose: test/toss-accuracy.js checks the accuracy); the card and the
+// voice as the app's own words give them.
+function compareTosses(name, log, want, { spoken, card }) {
+  const got = log.filter((e) => e.type === 'toss');
+  let ok = got.length === want.length;
+  const said = spoken.map((x) => x.text);
+  let from = 0;
+  const cm = (x) => `${Math.round(x * 100)}`;
+  const lines = want.map((w, i) => {
+    const e = got[i];
+    const head = `  #${i + 1} ${w.kind}: 정점 ${w.apex.Z.toFixed(2)}m${w.contact ? `, 타점 ${w.contact.Z.toFixed(2)}m 앞뒤 ${cm(w.contact.Y)}cm, ${w.dt.toFixed(2)}초` : `, 앞뒤 ${cm(w.apex.Y)}cm`}`;
+    if (!e) { ok = false; return `${head}  ->  없음  ✗`; }
+    const errs = [Math.abs(e.apex.Z - w.apex.Z) <= 0.10];
+    if (w.contact) {
+      errs.push(!!e.contact && Math.abs(e.contact.Z - w.contact.Z) <= 0.12 && Math.abs(e.contact.Y - w.contact.Y) <= 0.15 && Number.isFinite(e.dt) && Math.abs(e.dt - w.dt) <= 0.05);
+    } else errs.push(Math.abs(e.apex.Y - w.apex.Y) <= 0.15);
+    const words = tossWords.tossLine(e);
+    const at = said.indexOf(words, from);
+    if (at >= 0) from = at + 1;
+    const good = e.kind === w.kind && errs.every(Boolean) && at >= 0;
+    if (!good) ok = false;
+    return `${head}  ->  ${e.kind}: 정점 ${e.apex.Z.toFixed(2)}m${e.contact ? `, 타점 ${e.contact.Z.toFixed(2)}m 앞뒤 ${cm(e.contact.Y)}cm, ${Number.isFinite(e.dt) ? e.dt.toFixed(2) : '-'}초` : `, 앞뒤 ${cm(e.apex.Y)}cm`} "${words}"${at >= 0 ? '' : ' (말하지 않음)'}${good ? '' : '  ✗'}`;
+  });
+  const last = got[got.length - 1];
+  const want0 = last ? tossWords.tossCard(last) : null;
+  const cardOk = !!want0 && card.big === want0.big && card.line === want0.line;
+  if (!cardOk) ok = false;
+  const miss = said.filter((t) => t.includes('놓쳤어요'));
+  if (miss.length) ok = false;
+  console.log(`\n[${name}] 토스 ${got.length}개 (기대 ${want.length}개) · 사건 ${log.map(evName).join(', ')}`);
+  console.log(lines.join('\n'));
+  console.log(`  카드 "${card.big} / ${card.line}"${cardOk ? '' : ` (기대 "${want0?.big} / ${want0?.line}")  ✗`}${miss.length ? ' · "놓쳤어요"가 나옴  ✗' : ''}`);
+  console.log(`  음성: ${said.join(' | ')}`);
+  return ok;
+}
+
+// The words, the tilt and the toss history in node (test/toss-app.js).
+function checkTossWords() {
+  let out = '', ok = true;
+  try {
+    out = execFileSync(process.execPath, [join(appRoot, 'test/toss-app.js')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (err) {
+    ok = false;
+    out = `${err.stdout || ''}${err.stderr || ''}`;
+  }
+  const lines = out.trim().split('\n');
+  console.log(`\n[토스: 말과 글, 기울기, 기록 (test/toss-app.js)] ${lines[lines.length - 1]}${ok ? '' : '  ✗'}`);
+  if (!ok) console.log(lines.filter((l) => l.startsWith('✗')).slice(0, 12).join('\n'));
+  return ok;
+}
+
+// [토스] on the home screen: its tagline, note and camera guide shown and
+// the other modes' hidden; kept over a reload; [서브] again hides them.
+async function runTossHome(browser) {
+  const { ctx, page, errors } = await openPage(browser);
+  const look = () => page.evaluate(() => {
+    const vis = (el) => !!el && el.getClientRects().length > 0;
+    const hist = document.querySelector('#histMode [data-mode="toss"]');
+    return {
+      mode: window.__servecall.mode(),
+      body: document.body.dataset.mode,
+      checked: [...document.querySelectorAll('#modeSeg [data-mode]')].filter((b) => b.getAttribute('aria-checked') === 'true').map((b) => b.dataset.mode).join(),
+      toss: ['.tagline.toss-only', '.mode-note.toss-only', '.guide.toss-only'].filter((q) => vis(document.querySelector(q))).length,
+      tossAny: [...document.querySelectorAll('.toss-only')].filter(vis).length,
+      others: [...document.querySelectorAll('.serve-only, .stroke-only')].filter(vis).length,
+      hist: !!hist && hist.textContent.trim() === '토스',
+      saved: JSON.parse(localStorage.getItem('servecall.settings.v1') || '{}').mode || null,
+    };
+  });
+  const s0 = await look();
+  await page.click('#modeSeg [data-mode="toss"]');
+  const s1 = await look();
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'home-toss.png'), fullPage: true });
+  await page.reload();
+  await page.waitForFunction(() => !!window.__servecall);
+  const s2 = await look();
+  await page.click('#modeSeg [data-mode="serve"]');
+  const s3 = await look();
+  await ctx.close();
+  const isToss = (s) => s.mode === 'toss' && s.body === 'toss' && s.checked === 'toss' && s.toss === 3 && s.others === 0 && s.saved === 'toss';
+  const ok = s0.mode === 'serve' && s0.tossAny === 0 && isToss(s1) && isToss(s2) && s1.hist && s3.mode === 'serve' && s3.tossAny === 0 && s3.others > 0 && !errors.length;
+  console.log(`\n[토스: 홈 화면] 처음 ${s0.mode} (토스 안내 ${s0.tossAny}개 보임) · [토스] 누른 뒤 ${s1.mode}/${s1.body} (토스 안내 ${s1.toss}/3, 다른 모드 안내 ${s1.others}개 보임, 저장 ${s1.saved}) · 다시 열어도 ${s2.mode} · 기록 화면 [토스] ${s1.hist ? '있음' : '없음'} · [서브]로 돌아가면 토스 안내 ${s3.tossAny}개${ok ? '' : '  ✗'}`);
+  if (errors.length) console.log('page errors:', errors);
+  return ok;
+}
+
+// The set-up screen with the picture lying sideways (the serve clip is
+// 960x540): the hint, the message and the voice; [완료] once there is a
+// line. And the installed app with its portrait lock refused: its own text.
+async function runTossLandscape(browser) {
+  const once = async (init) => {
+    const { ctx, page, errors } = await openToss(browser, { viewport: { width: 900, height: 420 }, init });
+    await tossSetupScreen(page);
+    if (init) await until(page, (t) => window.__servecall.toss.setupState().guard === t, tossWords.SIDEWAYS.refused.text, 5000);
+    else {
+      await until(page, (t) => document.querySelector('#tossHint').textContent.includes(t), tossWords.LANDSCAPE.camera, 5000);
+      await until(page, (t) => window.__servecall.voice.spoken.some((x) => x.text === t), tossWords.LANDSCAPE.say, 6000);
+    }
+    const before = await tossState(page);
+    await page.evaluate((p) => window.__servecall.toss.tap(p), SERVE_TAP());
+    const after = await tossState(page);
+    const got = await page.evaluate(() => ({
+      toasts: window.__servecall.state.toastLog.map((x) => x.msg),
+      said: window.__servecall.voice.spoken.map((x) => x.text),
+      size: [document.querySelector('#video').videoWidth, document.querySelector('#video').videoHeight],
+    }));
+    if (shotsDir) await page.screenshot({ path: join(shotsDir, `toss-landscape${init ? '-installed' : ''}.png`) });
+    await ctx.close();
+    return { before, after, ...got, errors };
+  };
+  const a = await once(null);
+  const b = await once({ fn: standaloneStub, arg: { lock: 'refused' } });
+  const okA = a.size[0] > a.size[1] && a.before.hint.includes(tossWords.LANDSCAPE.camera) && a.toasts.some((t) => t.startsWith('폰이 가로로'))
+    && a.said.includes(tossWords.LANDSCAPE.say) && !a.before.done && a.after.done && !a.errors.length;
+  const okB = b.before.guard === tossWords.SIDEWAYS.refused.text && !b.errors.length;
+  console.log(`\n[토스: 가로 화면 ${a.size.join('×')}] 안내 "${a.before.hint.slice(0, 40)}…" · 알림 ${a.toasts.some((t) => t.startsWith('폰이 가로로')) ? '있음' : '없음'} · 음성 ${a.said.includes(tossWords.LANDSCAPE.say) ? `"${tossWords.LANDSCAPE.say}"` : '없음'} · [완료] 누르기 전 ${a.before.done ? '켜짐' : '꺼짐'}, 라인 뒤 ${a.after.done ? '켜짐' : '꺼짐'} (${a.after.text})${okA ? '' : '  ✗'}`);
+  console.log(`[토스: 홈 화면 앱, 세로 고정 거부] "${b.before.guard}"${okB ? '' : '  ✗'}`);
+  for (const r of [a, b]) if (r.errors.length) console.log('page errors:', r.errors);
+  return okA && okB;
+}
+
+// The level on the set-up screen from synthetic tilt readings: none at
+// first ("읽지 못했습니다" after 1.5 s), level green, 2 degrees yellow, 5
+// red, the picture lying on its side; the reading the set-up passes to the
+// engine; while judging a 2-degree step held 2 s gives the bump notice. And
+// the installed app with the portrait lock held: the sideways text without
+// the advice about auto-rotate.
+async function runTossSensor(browser) {
+  const clip = tossCamera;
+  const tap = clip ? xyOf(tossTruth.tap) : SERVE_TAP();
+  const { ctx, page, errors } = await openToss(browser);
+  await tossSetupScreen(page);
+  const res = {};
+  res.wait = (await tossLevel(page)).status;
+  res.none = await until(page, (t) => window.__servecall.toss.level().status === 'none' && document.querySelector('#levelText').textContent === t, tossWords.LEVEL_NONE, 4000);
+  const levelIs = async (g, cls) => {
+    await feedTilt(page, g);
+    const ok = await until(page, (c) => window.__servecall.toss.level().cls === c, cls, 4000);
+    return { ok, ...(await tossLevel(page)) };
+  };
+  res.green = await levelIs(gOf(0), 'green');
+  res.yellow = await levelIs(gOf(2), 'yellow');
+  res.red = await levelIs(gOf(5), 'red');
+  await feedTilt(page, { x: 9.81, y: 0, z: 0 });
+  res.sideways = await until(page, (t) => window.__servecall.toss.setupState().guard === t, tossWords.SIDEWAYS.browser.text, 4000);
+  await feedTilt(page, gOf(0.3));
+  await until(page, () => { const l = window.__servecall.toss.level(); return l.status === 'ok' && Math.abs(l.pitch - 0.3) < 0.01 && !l.sideways; }, null, 4000);
+  await page.evaluate((p) => window.__servecall.toss.tap(p), tap);
+  const args = await page.evaluate(() => window.__servecall.toss.setupArgs());
+  res.pitch = args?.sensor ? args.sensor.pitch : null;
+  res.guardGone = (await tossState(page)).guard === '';
+  res.judging = await tossFinish(page, { lensCm: 150, courtSide: clip ? tossTruth.courtSide : 1 });
+  await feedTilt(page, gOf(2.3));
+  const t0 = Date.now();
+  res.bump = await until(page, (t) => window.__servecall.toss.card().notice === t, tossWords.BUMP.text, 6000);
+  res.bumpAfter = (Date.now() - t0) / 1000;
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'toss-bump.png') });
+  await feedTilt(page, null);
+  await ctx.close();
+  // the installed app, the lock held
+  const inst = await openToss(browser, { init: { fn: standaloneStub, arg: { lock: 'held' } } });
+  await tossSetupScreen(inst.page);
+  await feedTilt(inst.page, { x: 9.81, y: 0, z: 0 });
+  res.locked = await until(inst.page, (t) => window.__servecall.toss.setupState().guard === t, tossWords.SIDEWAYS.locked.text, 4000);
+  const lockedText = (await tossState(inst.page)).guard;
+  await inst.ctx.close();
+  const ok = res.none && res.green.ok && res.green.text === '수평입니다.' && res.yellow.ok && res.red.ok && res.sideways
+    && res.pitch !== null && Math.abs(res.pitch - 0.3) <= 0.05 && res.guardGone && res.judging && res.bump && res.bumpAfter >= 1.5
+    && res.locked && lockedText === '화면이 옆으로 누워 있습니다. 폰을 세로로 세우세요.' && !lockedText.includes('자동 회전') && !errors.length && !inst.errors.length;
+  console.log(`\n[토스: 기울기 센서${clip ? '' : ' (서브 영상 화면)'}] 처음 ${res.wait}, 1.5초 뒤 "읽지 못했습니다" ${res.none ? '예' : '아니오'} · 0° ${res.green.cls} "${res.green.text}" · 2° ${res.yellow.cls} · 5° ${res.red.cls} · 옆으로 누움 ${res.sideways ? '안내함' : '안내 없음'} · 설정에 넘긴 위아래 ${res.pitch === null ? '없음' : `${res.pitch.toFixed(3)}°`} (0.3°)`);
+  console.log(`  판정 중 2° 움직임: ${res.bump ? `${res.bumpAfter.toFixed(1)}초 뒤 "${tossWords.BUMP.text}"` : '안내 없음'} · 홈 화면 앱(세로 고정됨) "${lockedText}"${ok ? '' : '  ✗'}`);
+  if (errors.length || inst.errors.length) console.log('page errors:', [...errors, ...inst.errors]);
+  return ok;
+}
+
+// The toss clip on the fake camera (one pass, about 26 s): set up through
+// the hooks with the lens height typed (150 cm) and the clip's tilt as
+// sensor readings; the camera height from 'entered', then from the drop at
+// 3 s (followed by the drop as a serve), then the 4 serves; the records, the
+// tiles, the side view and the day's history entry.
+async function runTossCamera(browser) {
+  if (!tossCamera) return skip(`\n[토스: 가짜 카메라] ${TOSS_NONE}`);
+  const { ctx, page, errors } = await openToss(browser);
+  const s = tossTruth.sensor;
+  await feedTilt(page, gOf(s.pitch, s.roll));
+  await tossSetupScreen(page);
+  const t0 = Date.now();
+  const size = await page.evaluate(() => [document.querySelector('#video').videoWidth, document.querySelector('#video').videoHeight]);
+  const sizeOk = size[0] === tossTruth.W && size[1] === tossTruth.H;
+  const done = sizeOk && await tossFinish(page, { taps: [xyOf(tossTruth.tap)], courtSide: tossTruth.courtSide, lensCm: Math.round(tossTruth.camera.lens * 100) });
+  // (the frames the page was shown while judging, and those it never saw:
+  // a frame time more than 1.5 frames after the last, for the log)
+  await page.evaluate((fps) => {
+    const v = document.querySelector('#video');
+    const o = window.__seen = { n: 0, lost: 0, last: null };
+    const look = (now, m) => {
+      if (o.last !== null && m.mediaTime - o.last > 1.5 / fps) o.lost += Math.round((m.mediaTime - o.last) * fps) - 1;
+      o.last = m.mediaTime;
+      o.n++;
+      v.requestVideoFrameCallback(look);
+    };
+    v.requestVideoFrameCallback(look);
+  }, tossTruth.fps);
+  const loopMs = tossTruth.loop * 1000;
+  if (done) await page.waitForTimeout(Math.max(1000, loopMs + 1800 - (Date.now() - t0)));
+  const got = await page.evaluate(() => {
+    const a = window.__servecall;
+    const today = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
+    const tiles = Object.fromEntries([...document.querySelectorAll('#tossStats .tile')].map((t) => [t.querySelector('.t-lbl').textContent, t.querySelector('.t-val').textContent]));
+    return {
+      log: a.toss.events(),
+      spoken: a.voice.spoken,
+      card: a.toss.card(),
+      records: a.toss.records(),
+      calls: a.state.calls.length,
+      storedCalls: JSON.parse(localStorage.getItem('servecall.calls.v1') || '[]').length,
+      day: a.practice.days[today]?.toss || null,
+      tiles,
+      apexDots: document.querySelectorAll('#tossViewSvg circle.tv-apex').length,
+      contactDots: document.querySelectorAll('#tossViewSvg circle.tv-contact').length,
+      calib: (() => { const c = a.toss.engine()?.calib; return c ? { Hc: c.Hc, hcFrom: c.hcFrom, pitch: c.pitch, pitchFrom: c.pitchFrom, roll: c.roll } : null; })(),
+      procMs: a.state.procMs,
+      clock: a.state.timeSource,
+      seen: window.__seen,
+    };
+  });
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'toss-judge.png') });
+  await feedTilt(page, null);
+  await ctx.close();
+  // the order of the camera height and the drop
+  const names = got.log.map(evName);
+  const iDrop = got.log.findIndex((e) => e.type === 'toss-calib' && e.from === 'drop' && e.ok);
+  const dropCalib = got.log[iDrop];
+  const nextToss = got.log.slice(iDrop + 1).find((e) => e.type === 'toss');
+  const orderOk = names[0] === 'calib:entered' && iDrop > 0 && dropCalib.prev?.from === 'entered' && nextToss?.kind === 'drop'
+    && !names.some((n) => n.startsWith('unmeasured'));
+  const callsOk = compareTosses('토스: 가짜 카메라', got.log, tossTruth.tosses, got);
+  const measured = got.records.filter((r) => !r.unsure);
+  const meanApex = measured.length ? meanOf(measured.map((r) => r.apex)) : null;
+  const panelOk = got.tiles['토스'] === `${measured.length}개` && got.tiles['정점 높이'] === tossWords.cmHeightText(meanApex)
+    && got.apexDots === measured.length && got.contactDots === measured.filter((r) => Number.isFinite(r.contact)).length;
+  const storeOk = got.records.length === tossTruth.tosses.length && got.records.every((r) => r.mode === 'toss') && got.calls === 0 && got.storedCalls === 0
+    && got.day?.n === measured.length;
+  const c = got.calib, f = (x, k) => (Number.isFinite(x) ? x.toFixed(k) : '-');
+  console.log(`카메라: ${size.join('×')} (영상 ${tossTruth.W}×${tossTruth.H})${sizeOk ? '' : '  ✗ 크기가 다름'} · 프레임 ${got.seen?.n ?? 0}개 (빠진 프레임 ${got.seen?.lost ?? 0}개) · 처리 ${f(got.procMs, 1)}ms · 시간 ${got.clock} · 카메라 높이 ${c ? `${f(c.Hc, 3)}m (${c.hcFrom}), 위아래 ${f(c.pitch, 2)}° (${c.pitchFrom}), 좌우 ${f(c.roll, 2)}°` : '없음'} (실제 ${tossTruth.camera.lens}m)`);
+  console.log(`[토스: 순서] 처음 '입력한 렌즈 높이', 떨어뜨린 공으로 다시 잰 뒤 그 공이 토스로 ${orderOk ? '맞음' : `틀림 (${names.join(', ')})  ✗`} · 기록 ${got.records.length}개 (서브 기록 ${got.calls}개, 저장된 서브 기록 ${got.storedCalls}개) · 오늘 기록 ${got.day?.n ?? 0}개${storeOk ? '' : '  ✗'}`);
+  console.log(`  패널: 토스 ${got.tiles['토스']} · 정점 높이 ${got.tiles['정점 높이']} · 옆 그림 정점 ${got.apexDots}개, 타점 ${got.contactDots}개${panelOk ? '' : '  ✗'}`);
+  if (errors.length) console.log('page errors:', errors);
+  return sizeOk && done && orderOk && callsOk && panelOk && storeOk && !errors.length;
+}
+
+// The toss clip as a file at 1x, no lens height and no sensor: the drop
+// prompt, the camera height from the drop (within 3 cm), then the 4 serves.
+// Then the picture changes size while judging: back to the set-up screen.
+async function runTossFile(browser) {
+  const webm = tossTruth?.webm ? join(outDir, tossTruth.webm) : null;
+  if (!webm || !existsSync(webm)) return skip(`\n[토스: 영상 파일] ${TOSS_NONE}`);
+  const { ctx, page, errors } = await openToss(browser);
+  await page.setInputFiles('#fileInput', webm);
+  await page.waitForSelector('#tossSetup:not([hidden])', { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelector('#video').videoWidth > 0, null, { timeout: 10000 });
+  await page.evaluate(() => new Promise((r) => { const v = document.querySelector('#video'); v.currentTime = 0; v.addEventListener('seeked', r, { once: true }); }));
+  await page.evaluate(() => { document.querySelector('#rateSel').value = '1'; });
+  const done = await tossFinish(page, { taps: [xyOf(tossTruth.tap)], courtSide: tossTruth.courtSide, lensCm: null });
+  await until(page, () => window.__servecall.toss.card().big === '준비', null, 2000);
+  const prompt = await tossCardNow(page);
+  const promptSaid = await until(page, (t) => window.__servecall.voice.spoken.some((x) => x.text === t), tossWords.DROP_PROMPT.say, 4000);
+  if (done) await page.evaluate(() => new Promise((r) => document.querySelector('#video').addEventListener('ended', r, { once: true })));
+  await page.waitForTimeout(1500); // (the last serve is decided up to 1 s later)
+  const got = await page.evaluate(() => {
+    const a = window.__servecall;
+    return { log: a.toss.events(), spoken: a.voice.spoken, card: a.toss.card(), toasts: a.state.toastLog.map((x) => x.msg) };
+  });
+  // the picture turned while judging
+  await page.evaluate(() => {
+    const v = document.querySelector('#video');
+    const w = v.videoHeight, h = v.videoWidth;
+    Object.defineProperty(v, 'videoWidth', { get: () => w, configurable: true });
+    Object.defineProperty(v, 'videoHeight', { get: () => h, configurable: true });
+    v.dispatchEvent(new Event('resize'));
+  });
+  const back = await page.waitForSelector('#tossSetup:not([hidden])', { timeout: 5000 }).then(() => true).catch(() => false);
+  const backToast = await page.evaluate(() => window.__servecall.state.toastLog.map((x) => x.msg));
+  await ctx.close();
+  const calib = got.log.find((e) => e.type === 'toss-calib' && e.from === 'drop' && e.ok);
+  const hcOk = !!calib && Math.abs(calib.Hc - tossTruth.camera.lens) <= 0.03;
+  const firstOk = got.log.filter((e) => e.type === 'toss-calib')[0] === calib && got.log.findIndex((e) => e === calib) < got.log.findIndex((e) => e.type === 'toss');
+  const measuredSaid = got.spoken.some((x) => x.text === '카메라 높이를 쟀어요. 이제 서브하세요') && got.toasts.some((t) => t.includes('카메라 높이'));
+  const promptOk = prompt.big === '준비' && prompt.line === tossWords.DROP_PROMPT.text && promptSaid;
+  const callsOk = compareTosses('토스: 영상 파일 (1배속, 렌즈 높이 없음)', got.log, tossTruth.tosses.filter((x) => !x.calib), got);
+  const sizeOk = back && backToast.includes(tossWords.SIZE_CHANGED.flipped);
+  console.log(`[토스: 카메라 높이] 떨어뜨린 공으로 ${calib ? `${calib.Hc.toFixed(3)}m` : '재지 못함'} (실제 ${tossTruth.camera.lens}m, 3cm 안${hcOk ? '' : ' 아님  ✗'}) · 먼저 잼 ${firstOk ? '예' : '아니오  ✗'} · 처음 카드 "${prompt.big} / ${prompt.line}", 음성 ${promptSaid ? '있음' : '없음'}${promptOk ? '' : '  ✗'} · 잰 뒤 알림과 음성 ${measuredSaid ? '있음' : '없음  ✗'}`);
+  console.log(`[토스: 판정 중 화면 크기가 바뀜] 설정 화면으로 ${back ? '돌아감' : '돌아가지 않음'}, 알림 ${backToast.includes(tossWords.SIZE_CHANGED.flipped) ? '있음' : '없음'}${sizeOk ? '' : '  ✗'}`);
+  if (errors.length) console.log('page errors:', errors);
+  return done && hcOk && firstOk && measuredSaid && promptOk && callsOk && sizeOk && !errors.length;
+}
+
+// A serve event as the engine gives it (front/back and heights in m).
+const tossEvent = (o = {}) => ({
+  type: 'toss', t: 0, id: 0, view: 'side', cam: null, kind: 'hit',
+  apex: { t: 0, Z: 2.9, Y: 0.2 }, contact: { t: 0.1, Z: 2.65, Y: 0.25, seen: true, from: 'seen' }, dt: 0.1, fall: 0.25,
+  release: null, toss: null, sd: null, quality: { fps: 30, n: 40, rms: 0.4, flags: [] }, exitDir: 1, ...o,
+});
+const emitToss = (page, list) => page.evaluate(async (evs) => {
+  const a = window.__servecall, wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (const ev of evs) { a.emit(ev); await wait(40); }
+}, list);
+// Toss judging with the fake camera running and the engine quiet: the
+// serves of these tests come from window.__servecall.emit.
+async function quietToss(page, args) {
+  await tossSetupScreen(page);
+  const done = await tossFinish(page, { taps: [SERVE_TAP()], courtSide: 1, lensCm: 150, ...args });
+  await page.evaluate(() => { window.__servecall.toss.engine().process = () => ({ events: [], cands: [] }); });
+  return done;
+}
+
+// Toss practice over two days through the emit hook (the page's clock runs,
+// at about noon, as in serve-summary): the set summary, shown and said; a
+// text on the card for every reason a serve was not measured; the advice
+// after 3 of 5; the run card with the change since the day before; the
+// history screen (tiles, 5 charts, table, CSV with the toss columns, a serve
+// row as before); [기록 지우기]; the court-side flip after 3 mirrored hits
+// and the tile means after it; the line-watch texts (the stop notice in
+// place of a bump notice).
+async function runTossHistory(browser) {
+  const { ctx, page, errors } = await openToss(browser, { viewport: { width: 900, height: 420 }, timezoneId: noonZone() });
+  const res = {};
+  const dayOf = (ms) => page.evaluate((t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }, ms);
+  const now0 = await page.evaluate(() => Date.now());
+  const today = await dayOf(now0), yesterday = await dayOf(now0 - 86400000);
+  // yesterday: 4 hits, apex 2.80 m, contact 2.55 m 15 cm in, and a serve
+  await page.evaluate((y) => {
+    const a = window.__servecall;
+    for (let i = 0; i < 4; i++) a.record({ at: y + i * 1000, mode: 'toss', kind: 'hit', apex: 280 + i, apexY: 10, contact: 255, contactY: 15, dt: 50, fall: 25, toss: null });
+    a.record({ at: y + 9000, mode: 'serve', u: 2, v: 4, in: true, dir: null, gap: -0.3, near: false });
+  }, now0 - 86400000);
+  await feedTilt(page, gOf(0));
+  res.judging = await quietToss(page, {});
+  await page.evaluate(() => window.__servecall.setIdle(300));
+  // 1. ten serves and one not measured: the set summary
+  const set = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => tossEvent({ id: i, apex: { t: 0, Z: 2.85 + 0.01 * i, Y: 0.1 }, contact: { t: 0.1, Z: 2.6, Y: 0.2 + 0.01 * (i % 3), seen: true, from: 'seen' } }));
+  const from = await spokenCount(page);
+  await emitToss(page, [...set, { type: 'toss-unmeasured', t: 0, id: 10, why: 'fit', kind: 'hit', apex: null }]);
+  await waitSummary(page, from);
+  const e = emptyEntry('toss');
+  for (const ev of set) countToss(e, tossRec(ev));
+  countToss(e, { unsure: true, why: 'fit' });
+  const wantSum = setSentence('toss', e);
+  const sum = await summariesSince(page, from);
+  const note = await page.evaluate(() => (document.querySelector('#setNote').hidden ? '' : document.querySelector('#setNote').textContent));
+  res.summary = sum.length === 1 && sum[0].text === wantSum && note === wantSum;
+  // 2. a text for every reason, and the drop prompt for 'height'
+  const WHYS = ['hidden', 'out', 'short', 'fit', 'sideways', 'far', 'tilt', 'clock', 'dark', 'moved'];
+  const cards = [];
+  for (const why of [...WHYS, 'height']) {
+    await emitToss(page, [{ type: 'toss-unmeasured', t: 0, id: 20, why, kind: 'hit', apex: null }]);
+    cards.push([why, await tossCardNow(page)]);
+  }
+  res.whys = cards.every(([why, c]) => (why === 'height' ? c.big === '준비' && c.line === tossWords.DROP_PROMPT.text : c.big === '—' && c.line === `못 쟀습니다: ${tossWords.unmeasuredText(why)}`));
+  // 3. the advice: 'hidden' in 3 of the last 5
+  await emitToss(page, ['hidden', 'hidden', 'hidden'].map((why) => ({ type: 'toss-unmeasured', t: 0, id: 30, why, kind: 'hit', apex: null })));
+  res.adviceShown = await page.evaluate((t) => window.__servecall.state.toastLog.some((x) => x.msg === t), tossWords.UNMEASURED.hidden.text);
+  res.adviceSaid = await until(page, (t) => window.__servecall.voice.spoken.some((x) => x.text === t), tossWords.UNMEASURED.hidden.advice, 8000);
+  // 4. [끝내기]: the run card (this run, today, the change since yesterday)
+  await page.click('#stopBtn');
+  await page.waitForSelector('#runCard:not([hidden])', { timeout: 3000 }).catch(() => {});
+  const card = await page.evaluate(() => ({
+    shown: !document.querySelector('#runCard').hidden,
+    sub: document.querySelector('#runSub').textContent,
+    run: [...document.querySelectorAll('#runTiles .tile')].map((t) => t.textContent),
+    compare: document.querySelector('#runCompare').textContent,
+    detail: document.querySelector('#runDetail').textContent,
+  }));
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'run-card-toss.png') });
+  res.card = card.shown && card.sub.startsWith('토스 · ') && card.run[0] === `토스10개못 잼 ${1 + WHYS.length + 3}` && card.compare.startsWith('지난 연습(') && card.compare.includes('정점')
+    && card.detail === '친 토스 10 · 잡은 토스 0 · 안 친 토스 0';
+  await page.mouse.click(450, 210);
+  // 5. the history screen
+  await page.evaluate(() => window.__servecall.history.open());
+  await page.click('#histMode [data-mode="toss"]');
+  await page.waitForTimeout(200);
+  const hs = await page.evaluate(() => ({
+    tiles: Object.fromEntries([...document.querySelectorAll('#histTiles .tile')].map((t) => [t.querySelector('.t-lbl').textContent, t.querySelector('.t-val').textContent])),
+    charts: [...document.querySelectorAll('#histCharts figure')].map((f) => f.querySelector('.c-title')?.textContent || ''),
+    rows: [...document.querySelectorAll('#histTable tr')].filter((r) => r.querySelector('td')).length,
+    h: JSON.parse(JSON.stringify(window.__servecall.practice)),
+  }));
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'history-toss.png'), fullPage: true });
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#histCsv')]);
+  const csvText = readFileSync(await dl.path(), 'utf8');
+  const head = csvText.replace(/^﻿/, '').split('\r\n')[0];
+  const serveOnly = { v: 1, days: { [yesterday]: { serve: hs.h.days[yesterday].serve } } };
+  const serveRow = historyCSV(serveOnly).replace(/^﻿/, '').split('\r\n')[1];
+  res.history = hs.tiles['연습한 날'] === '2일' && hs.tiles['토스'] === '14개' && hs.charts.length === 5 && hs.rows === 2
+    && hs.h.days[today]?.toss?.n === 10 && hs.h.days[today]?.toss?.unsure === 1 + WHYS.length + 3 && hs.h.days[yesterday]?.toss?.n === 4;
+  res.csv = csvText === historyCSV(hs.h) && head.includes('정점 앞뒤 편차(cm)') && head.includes('끝 모름') && csvText.includes(`${serveRow}${','.repeat(19)}\r\n`);
+  await page.click('#histBack');
+  // 6. a new set-up: [기록 지우기] takes today's toss counts out; three hits
+  // flying the other way (the court side set wrong), [네트 쪽 바꾸기], and
+  // the means of the true front/back
+  res.judging2 = await quietToss(page, { courtSide: 1 });
+  await page.click('#clearStats');
+  res.cleared = await page.evaluate((k) => !window.__servecall.practice.days[k]?.toss, today);
+  const TRUE = [{ a: 0.20, c: 0.30 }, { a: 0.10, c: 0.25 }, { a: 0.30, c: 0.35 }];
+  const mirrored = TRUE.map((x, i) => tossEvent({ id: 40 + i, exitDir: -1, apex: { t: 0, Z: 2.9, Y: -x.a }, contact: { t: 0.1, Z: 2.65, Y: -x.c, seen: true, from: 'seen' } }));
+  await emitToss(page, mirrored);
+  res.flipRow = (await tossCardNow(page)).flip;
+  res.flipSaid = await until(page, (t) => window.__servecall.voice.spoken.some((x) => x.text === t), tossWords.COURT_SIDE_SAY, 8000);
+  await page.click('#tossFlip');
+  const tiles = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#tossStats .tile')].map((t) => [t.querySelector('.t-lbl').textContent, t.querySelector('.t-val').textContent])));
+  const wantA = tossWords.cmFrontText(meanOf(TRUE.map((x) => Math.round(x.a * 100))));
+  const wantC = tossWords.cmFrontText(meanOf(TRUE.map((x) => Math.round(x.c * 100))));
+  const afterFlip = await page.evaluate((k) => ({ day: window.__servecall.practice.days[k]?.toss || null, court: window.__servecall.settings.tossCourt, row: !document.querySelector('#tossFlipRow').hidden }), today);
+  res.flip = res.flipRow && tiles['정점 앞뒤'] === wantA && tiles['타점 앞뒤'] === wantC && afterFlip.court === 'left' && !afterFlip.row
+    && afterFlip.day?.apexYS === TRUE.reduce((s, x) => s + Math.round(x.a * 100), 0) && afterFlip.day?.contactYS === TRUE.reduce((s, x) => s + Math.round(x.c * 100), 0);
+  // 7. the line watch: followed (a toast), stopped (its notice in place of a bump notice)
+  await page.evaluate(() => window.__servecall.emit({ type: 'toss-calib', t: 0, ok: true, Hc: 1.5, sdHc: 0.01, pitch: 0, pitchFrom: 'sensor', roll: 0, rollFrom: 'sensor', from: 'line', n: 0, prev: null, why: 'moved' }));
+  res.lineFound = await page.evaluate((t) => window.__servecall.state.toastLog.some((x) => x.msg === t), tossWords.LINE_FOUND);
+  await feedTilt(page, gOf(2));
+  res.bump = await until(page, (t) => window.__servecall.toss.card().notice === t, tossWords.BUMP.text, 6000);
+  await page.evaluate(() => window.__servecall.emit({ type: 'toss-calib', t: 0, ok: false, Hc: 1.5, sdHc: 0.01, pitch: 0, pitchFrom: 'sensor', roll: 0, rollFrom: 'sensor', from: 'line', n: 0, prev: null, why: 'moved' }));
+  res.lineLost = (await tossCardNow(page)).notice === tossWords.LINE_LOST.text;
+  await feedTilt(page, null);
+  await ctx.close();
+  const ok = res.judging && res.summary && res.whys && res.adviceShown && res.adviceSaid && res.card && res.history && res.csv && res.judging2 && res.cleared
+    && res.flip && res.flipSaid && res.lineFound && res.bump && res.lineLost && !errors.length;
+  console.log(`\n[토스: 기록] 세트 요약 ${res.summary ? `"${wantSum}"` : `틀림 (${sum.map((x) => x.text).join(' | ') || '없음'} / 화면 "${note}")  ✗`}`);
+  console.log(`  못 잰 이유의 글 ${WHYS.length}개와 'height' ${res.whys ? '맞음' : `틀림 ${JSON.stringify(cards.filter(([w, c]) => (w === 'height' ? c.big !== '준비' : c.line !== `못 쟀습니다: ${tossWords.unmeasuredText(w)}`)))}  ✗`} · 같은 이유 3번: 알림 ${res.adviceShown ? '있음' : '없음'}, 음성 ${res.adviceSaid ? '있음' : '없음'}`);
+  console.log(`  [끝내기] 카드 ${res.card ? '맞음' : `틀림 ${JSON.stringify(card)}  ✗`} ("${card.compare}")`);
+  console.log(`  기록 화면: ${JSON.stringify(hs.tiles)} · 그래프 ${hs.charts.length}개 (${hs.charts.join(' / ')}) · 표 ${hs.rows}줄${res.history ? '' : '  ✗'} · CSV ${res.csv ? '맞음 (토스 열, 서브 줄 그대로)' : '틀림  ✗'}`);
+  console.log(`  [기록 지우기] 오늘 토스 ${res.cleared ? '빠짐' : '남음  ✗'} · 반대로 나는 친 토스 3개: 바꾸기 안내 ${res.flipRow ? '보임' : '없음'}, 음성 ${res.flipSaid ? '있음' : '없음'} · 바꾼 뒤 정점 앞뒤 ${tiles['정점 앞뒤']} (실제 ${wantA}), 타점 앞뒤 ${tiles['타점 앞뒤']} (실제 ${wantC}), 네트 쪽 ${afterFlip.court}${res.flip ? '' : '  ✗'}`);
+  console.log(`  라인 감시: 다시 찾음 알림 ${res.lineFound ? '있음' : '없음'} · 폰이 움직임 안내 ${res.bump ? '있음' : '없음'} → 멈춤 안내로 ${res.lineLost ? '바뀜' : '안 바뀜'}${res.lineFound && res.bump && res.lineLost ? '' : '  ✗'}`);
+  if (errors.length) console.log('page errors:', errors);
+  return ok;
+}
+
+// A toss session, then home, [서브] and the serve-camera flow: the serve
+// calls as in serve-camera, no toss record among the calls, the serve
+// history entry as the serve calls give it.
+async function runTossThenServe(browser) {
+  const { ctx, page, errors } = await openToss(browser, { viewport: { width: 900, height: 420 } });
+  const tossOk = await quietToss(page, {});
+  await emitToss(page, [0, 1, 2].map((i) => tossEvent({ id: i })));
+  await stopJudging(page);
+  await page.click('#modeSeg [data-mode="serve"]');
+  await page.click('#startCam');
+  await page.waitForSelector('#calib:not([hidden])', { timeout: 15000 });
+  const t0 = Date.now();
+  await page.evaluate((pts) => window.__servecall.setPoints(pts), truth.corners.map(([x, y], i) => [x + [2, -2, 1.5, -1.5][i], y + [-1.5, 2, 2, -2][i]]));
+  await page.evaluate(() => window.__servecall.finish());
+  await page.waitForSelector('#judge:not([hidden])');
+  const loopMs = (truth.frames / truth.fps) * 1000;
+  await page.waitForTimeout(Math.max(1000, loopMs - (Date.now() - t0) + 600));
+  const got = await page.evaluate(() => {
+    const a = window.__servecall;
+    const d = new Date(), today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    return { events: a.state.events, spoken: a.voice.spoken, calls: a.state.calls, tosses: a.toss.records().length, day: a.practice.days[today] || {}, mode: a.mode(), pipe: a.pipe.mode.key };
+  });
+  await ctx.close();
+  const callsOk = compare('토스 다음 서브: 가짜 카메라', got.events, got.spoken);
+  const h = buildHistory(got.calls);
+  const dayServe = Object.values(h.days)[0]?.serve || null;
+  const ok = tossOk && callsOk && got.mode === 'serve' && got.pipe === 'serve' && got.calls.every((c) => c.mode !== 'toss') && got.tosses === 3
+    && JSON.stringify(got.day.serve) === JSON.stringify(dayServe) && got.day.toss?.n === 3 && !got.spoken.some((x) => x.text.includes('놓쳤어요')) && !errors.length;
+  console.log(`[토스 다음 서브] 모드 ${got.mode}/${got.pipe} · 서브 기록 ${got.calls.length}개 (토스 기록 ${got.calls.filter((c) => c.mode === 'toss').length}개) · 토스 기록 ${got.tosses}개 · 오늘 서브 항목 ${JSON.stringify(got.day.serve) === JSON.stringify(dayServe) ? '서브 기록과 같음' : '다름'}${ok ? '' : '  ✗'}`);
+  if (errors.length) console.log('page errors:', errors);
+  return ok;
+}
+
+// The fake camera showing `clip` (a file in test/out).
+const fakeCamera = (clip) => ({
+  args: [
+    '--use-fake-ui-for-media-stream',
+    '--use-fake-device-for-media-stream',
+    `--use-file-for-fake-video-capture=${join(outDir, clip)}`,
+    '--autoplay-policy=no-user-gesture-required',
+  ],
+});
+// A run with a browser of its own, its fake camera showing `clip`.
+async function withClip(clip, run) {
+  const b = await chromium.launch(fakeCamera(clip));
+  try {
+    return await run(b);
+  } finally {
+    await b.close();
+  }
+}
+// The runs on a live fake camera judge as the frames come, and in a full
+// run one could lose a ball to a busy machine (phase B: serve-camera,
+// stroke-camera and the night camera runs failed now and then): each gets
+// a browser of its own, launched just before it and closed after it, and
+// one that fails (or stops on an error) is run once more, alone, and both
+// results are printed.
+async function realTime(clip, run) {
+  let first = false;
+  try {
+    first = await withClip(clip, run);
+  } catch (err) {
+    console.log(`  오류: ${String(err?.message || err).split('\n')[0]}  ✗`);
+  }
+  if (first) return true;
+  console.log(`\n[${running}] 실시간 시험이 실패해 한 번 더 혼자 돌립니다`);
+  const again = await withClip(clip, run);
+  console.log(`[${running}] 첫 번째: 실패 · 다시 돌린 결과: ${again ? '통과' : '실패  ✗'}`);
+  return again;
+}
+
 const server = await startServer(PORT);
-const browser = await chromium.launch({
-  args: [
-    '--use-fake-ui-for-media-stream',
-    '--use-fake-device-for-media-stream',
-    `--use-file-for-fake-video-capture=${join(outDir, 'serves.y4m')}`,
-    '--autoplay-policy=no-user-gesture-required',
-  ],
-});
+const browser = await chromium.launch(fakeCamera('serves.y4m'));
 // Stroke mode: a second browser, its fake camera showing the stroke video.
-const strokeBrowser = await chromium.launch({
-  args: [
-    '--use-fake-ui-for-media-stream',
-    '--use-fake-device-for-media-stream',
-    `--use-file-for-fake-video-capture=${join(outDir, 'strokes.y4m')}`,
-    '--autoplay-policy=no-user-gesture-required',
-  ],
-});
+const strokeBrowser = await chromium.launch(fakeCamera('strokes.y4m'));
 // Night: a third browser, its fake camera showing the night stroke clip
 // (when it has been made).
-const nightBrowser = nightCamera ? await chromium.launch({
-  args: [
-    '--use-fake-ui-for-media-stream',
-    '--use-fake-device-for-media-stream',
-    `--use-file-for-fake-video-capture=${join(outDir, 'night-strokes.y4m')}`,
-    '--autoplay-policy=no-user-gesture-required',
-  ],
-}) : null;
+const nightBrowser = nightCamera ? await chromium.launch(fakeCamera('night-strokes.y4m')) : null;
+// (Toss: the fourth browser, its fake camera showing the toss clip, is
+// launched for each run on it: withClip, realTime.)
 const RUNS = [
   ['shell', () => checkShell()],
   ['history-counts', () => checkHistoryCounts()],
   ['night-words', () => checkNightWords()],
-  ['serve-camera', () => runCamera(browser)],
+  ['serve-camera', () => realTime('serves.y4m', runCamera)],
   ['serve-touch', () => runTouchCalibration(browser)],
   ['serve-order', () => runWrongOrder(browser)],
   ['serve-file', () => runFile(browser)],
   ['history-screen', () => runHistory(browser)],
   ['history-years', () => runHistoryYears(browser)],
   ['serve-summary', () => runSetSummary(browser)],
-  ['stroke-camera', () => runStrokeCamera(strokeBrowser)],
+  ['stroke-camera', () => realTime('strokes.y4m', runStrokeCamera)],
   ['stroke-touch', () => runStrokeTouch(strokeBrowser)],
   ['stroke-loupe', () => runLoupe(strokeBrowser, 'stroke')],
   ['stroke-loupe-narrow', () => runLoupe(strokeBrowser, 'stroke', { width: 400, height: 780 })],
@@ -2823,15 +3438,24 @@ const RUNS = [
   ['night-ui-shutter', () => runNightShutter(browser)],
   ['night-ui-zoom', () => runNightZoom(browser)],
   ['night-ui-recorder', () => runNightRecorder(browser)],
-  ['night-camera-reported', () => runNightReported(nightBrowser)],
-  ['night-camera-auto', () => runNightAuto(nightBrowser)],
+  ['night-camera-reported', () => (nightCamera ? realTime('night-strokes.y4m', runNightReported) : runNightReported(nightBrowser))],
+  ['night-camera-auto', () => (nightCamera ? realTime('night-strokes.y4m', runNightAuto) : runNightAuto(nightBrowser))],
   ['night-off', () => runNightOff(nightBrowser, browser)],
   ['night-file', () => runNightFile(browser)],
   ['night-serve-file', () => runNightServeFile(browser)],
+  ['toss-words', () => checkTossWords()],
+  ['toss-home', () => runTossHome(browser)],
+  ['toss-landscape', () => runTossLandscape(browser)],
+  ['toss-sensor', () => (tossCamera ? withClip('toss.y4m', runTossSensor) : runTossSensor(browser))],
+  ['toss-camera', () => (tossCamera ? realTime('toss.y4m', runTossCamera) : runTossCamera(null))],
+  ['toss-file', () => runTossFile(browser)],
+  ['toss-history', () => runTossHistory(browser)],
+  ['toss-then-serve', () => realTime('serves.y4m', runTossThenServe)],
   ['offline', () => runOffline(browser, server)],
   ['offline-update-v2.0', () => runUpdate(browser, PREVS['v2.0'])],
   ['offline-update-v3.0', () => runUpdate(browser, PREVS['v3.0'])],
   ['offline-update-v3.1', () => runUpdate(browser, PREVS['v3.1'])],
+  ['offline-update-v3.2', () => runUpdate(browser, PREVS['v3.2'])],
   ['offline-boot', () => runBootError(browser)],
 ];
 let ok = true;

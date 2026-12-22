@@ -11,11 +11,15 @@
 //                                           groundstrokes under court lights (v3.2), the stroke spot
 //   night-serves.webm (truth in truth-night.json)
 //                                           serves under court lights, spot A
-//   node test/make-video.js [outDir] [--only day|night]
-// (--only night makes the night clips alone, --only day the others. The
-// night clips need the simulator's night lighting - exposurePath,
-// setLighting, the renderer's light and tint: without it they are skipped.
-// Their WebMs are lossless VP9, see toWebM.)
+//   toss.y4m, toss.webm, truth-toss.json  serve tosses (v3.3): the phone upright on the
+//                                           baseline extension, 4.5 m from the server
+//   node test/make-video.js [outDir] [--only day|night|toss]
+// (--only night makes the night clips alone, --only toss the toss clip
+// alone, --only day the others. The night clips need the simulator's night
+// lighting - exposurePath, setLighting, the renderer's light and tint:
+// without it they are skipped. Their WebMs are lossless VP9, see toWebM.
+// The toss clip is the toss simulator's (test/tosssim.js tossClip); without
+// that file it is skipped.)
 
 import { openSync, writeSync, closeSync, writeFileSync, mkdirSync, existsSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -27,6 +31,14 @@ import { makeCamera, renderBackground, FrameRenderer, aimServe, aimStroke, expos
 // (the night additions, looked up when used: a simulator without them still
 // makes the day clips)
 import * as sim from './sim.js';
+// (the toss simulator, when there is one: without it the other clips are
+// made all the same)
+let tosssim = null;
+try {
+  tosssim = await import('./tosssim.js');
+} catch {
+  tosssim = null;
+}
 
 const W = 960, H = 540, FPS = 30;
 // A serve every 3.6 s: about as fast as anyone can serve from a basket.
@@ -346,12 +358,36 @@ function makeNightServeClip(outDir) {
   };
 }
 
+// ---- toss practice (v3.3)
+// The toss simulator's clip for the browser test (tossClip, its script
+// 'e2e'): the phone upright at the recommended spot (4.5 m out on the
+// baseline extension, lens 1.5 m, level), portrait 360x640 at 30 fps, 24 s
+// (the fake camera's loop): a drop at 3 s (for the camera height), then a
+// hit, a hit, a catch and a hit, 4 s apart; the first 3 s and the last 1.5 s
+// still. Its truth (the camera, the baseline tap and line, each toss's apex,
+// contact, dt, fall and release) goes to truth-toss.json with the file
+// names. (Never a portrait Y4M taller than 720 rows: the fake camera crops
+// one.) null without the toss simulator.
+export const TOSS_SKIP = '토스 시뮬레이터가 없어 toss 영상을 건너뜁니다';
+export function makeTossVideo(outDir) {
+  if (typeof tosssim?.tossClip !== 'function') return null;
+  mkdirSync(outDir, { recursive: true });
+  const clip = tosssim.tossClip({ W: 360, H: 640, fps: FPS });
+  const { W: w, H: h } = clip.truth;
+  const y4m = join(outDir, 'toss.y4m');
+  writeY4M(y4m, clip.n, (k) => clip.frame(k), [w, h]);
+  const webm = toWebM(y4m, join(outDir, 'toss.webm'));
+  const truth = { ...clip.truth, y4m: 'toss.y4m', webm: webm ? 'toss.webm' : null };
+  writeFileSync(join(outDir, 'truth-toss.json'), JSON.stringify(truth, null, 1));
+  return { y4m, webm, truth };
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
   const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
-  if (only && only !== 'day' && only !== 'night') { console.error('--only day | night'); process.exit(2); }
+  if (only && only !== 'day' && only !== 'night' && only !== 'toss') { console.error('--only day | night | toss'); process.exit(2); }
   const out = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--only') || new URL('./out/', import.meta.url).pathname;
-  if (only !== 'night') {
+  if (!only || only === 'day') {
     const r = makeVideo(out);
     console.log(`wrote ${r.y4m}${r.webm ? ' and ' + r.webm : ''} (${r.truth.frames} frames)`);
     for (const s of r.truth.serves) console.log(`  t=${s.tBounce.toFixed(2)}s (${s.u.toFixed(2)}, ${s.v.toFixed(2)}) ${s.in ? 'IN' : 'OUT'}`);
@@ -363,7 +399,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const pt = st.truth.portrait;
     console.log(`wrote ${pt.webm ? join(out, pt.webm) : '(no WebM: ffmpeg missing)'}: ${pt.W}x${pt.H}, ${pt.camera.hfov.toFixed(1)} degrees across, corners refused: ${pt.refused || 'no'}`);
   }
-  if (only !== 'day') {
+  if (!only || only === 'night') {
     const n = makeNightVideo(out);
     if (!n) {
       console.log('night clips skipped: the simulator has no night lighting (sim.js exposurePath, setLighting)');
@@ -373,6 +409,17 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       for (const s of n.truth.strokes) console.log(`  t=${s.tBounce.toFixed(2)}s (${s.u.toFixed(2)}, ${s.v.toFixed(2)}) ${s.shot}, ${s.kmh} km/h ${s.in ? 'IN' : 'OUT'}  "${s.phrase}"`);
       const ns = n.truth.serve;
       console.log(`wrote ${ns.webm ? join(out, ns.webm) : '(no WebM: ffmpeg missing)'}: ${ns.serves.length} serves at night (${ns.frames} frames)`);
+    }
+  }
+  if (!only || only === 'toss') {
+    const t = makeTossVideo(out);
+    if (!t) {
+      console.log(TOSS_SKIP);
+      if (only === 'toss') process.exit(1);
+    } else {
+      const c = t.truth.camera;
+      console.log(`wrote ${t.y4m}${t.webm ? ' and ' + t.webm : ''} (${t.truth.frames} frames, ${t.truth.W}x${t.truth.H}, ${c.distance} m out, lens ${c.lens} m, ${t.truth.hfov.toFixed(1)} degrees along the long side)`);
+      for (const x of t.truth.tosses) console.log(`  ${x.kind}${x.calib ? ' (camera height)' : ''}: apex t=${x.apex.t.toFixed(2)}s ${x.apex.Z.toFixed(2)} m, ${x.apex.Y >= 0 ? '+' : ''}${x.apex.Y.toFixed(2)} m${x.contact ? `; contact ${x.contact.Z.toFixed(2)} m at ${x.contact.Y >= 0 ? '+' : ''}${x.contact.Y.toFixed(2)} m, dt ${x.dt.toFixed(3)} s` : ''}`);
     }
   }
   if (!existsSync(out)) process.exit(1);

@@ -26,9 +26,10 @@ const SHELL = [
   'src/bounce.js', 'src/timing.js', 'src/snap.js', 'src/geometry.js', 'src/court.js',
   'src/modes.js', 'src/stroke.js', 'src/voice.js', 'src/store.js', 'src/history.js',
   'src/night.js', 'src/nightwords.js',
+  'src/toss.js', 'src/tossdet.js', 'src/tosstrack.js', 'src/tossfit.js', 'src/tossmeasure.js', 'src/tosswords.js', 'src/level.js',
 ];
 // The version of the app this worker stores (raise it with each release).
-const VERSION = '3.2';
+const VERSION = '3.3';
 const WAIT = 2500; // ms to wait for the network when a stored copy exists
 
 const ROOT = new URL('./', self.location).href;
