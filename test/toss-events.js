@@ -550,11 +550,19 @@ export const SCENES = [
       // the serving spot 3.5 m farther: past the scale gate, every toss
       // 'sideways'; a dropped toss there that rebounds high still gives one
       // event (its rebound is the player's ball: the settle after a drop
-      // stays, E6; before that rule two of these drops gave two events each)
+      // stays, E6; before that rule two of these drops gave two events each).
+      // The hits are tossed over the spot itself (xOff 0, no drift) and hit
+      // 0.15 s after the apex: the sim's usual hit, up to 0.6 m toward the
+      // phone, can come back inside the gate (depth 1.65 times the tap's
+      // against the gate's 1 / 0.6) and is then rightly measured or 'fit'
+      // (seeds 65, 95, 115 and 205); a hit at its apex leaves the drift free,
+      // so its apex scale can be 'fit', 'short' or, rarely, inside the gate
+      // (seeds 64, 113, 213, 227 and 262 of 400).
+      const hit = { kind: 'hit', dribbles: 0, xOff: 0, vx: 0, dtc: 0.15 };
       const out = scene({ fps, sess: { spot: 3.5, trials: [
         { kind: 'drop', calib: true, dribbles: 0, rise: 1.2, apexY: 0.2, xOff: 0, vx: 0 },
-        { kind: 'hit', dribbles: 0 }, { kind: 'drop', dribbles: 0, Zr: 1.9, rise: 2.0, apexY: 0.3, xOff: 0.1, vx: 0 },
-        { kind: 'hit', dribbles: 0 }, { kind: 'drop', dribbles: 0, Zr: 1.9, rise: 2.6, apexY: 0.3, xOff: 0.1, vx: 0 }, { kind: 'hit', dribbles: 0 },
+        { ...hit }, { kind: 'drop', dribbles: 0, Zr: 1.9, rise: 2.0, apexY: 0.3, xOff: 0.1, vx: 0 },
+        { ...hit }, { kind: 'drop', dribbles: 0, Zr: 1.9, rise: 2.6, apexY: 0.3, xOff: 0.1, vx: 0 }, { ...hit },
       ] } });
       checkScene(name, out, { fps, expect: (row) => (row.i === 0 ? { type: null } : { type: 'toss-unmeasured', kind: row.T.kind, why: 'sideways' }), calibs: [{ from: 'drop', ok: true, n: 1, prev: null }] });
     },
