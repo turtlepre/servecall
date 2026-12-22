@@ -653,12 +653,14 @@ body[data-mode="toss"] .not-toss { display: none !important; }
 .chip:focus-visible { outline: 3px solid var(--ball); outline-offset: 2px; }
 .toss-panel .inline.grow input { accent-color: var(--court); }
 .toss-panel .cam-info { margin: 0; }
-/* [홈] and [완료] stay in reach at the bottom of the panel */
+/* [홈] and [완료] stay in reach at the bottom of the panel, over its padding
+   too (or what scrolls by shows, cut off, in a strip under them) */
 .toss-bar {
-  position: sticky; bottom: 0;
+  --under: max(12px, env(safe-area-inset-bottom)); /* .panel's */
+  position: sticky; bottom: calc(-1 * var(--under));
   display: flex; gap: 8px;
-  margin-top: auto;
-  padding-top: 8px;
+  margin-block: auto calc(-1 * var(--under));
+  padding-block: 8px var(--under);
   background: var(--surface);
 }
 .toss-bar .btn { flex: 1 1 0; }

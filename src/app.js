@@ -4317,13 +4317,15 @@ function renderTossHistory(list) {
 // The charts (chartFigure, drawChart): heights and front/back on an axis
 // that starts where the data do (spec.min: 5 cm must show), rounded out to
 // 0.5 m, 10 cm (0 included: the baseline) and 0.05 s, over an even number of
-// steps (the middle grid line falls on a step too).
+// steps (the middle grid line falls on a step too). The deviations start at 0,
+// over an even number of cm: 0, 0.5 and 1 would read 0cm, 1cm, 1cm.
 function tossChartSpecs(list) {
   const mean = (k, unit = 1) => (e) => { const x = tossMean(e, k); return x === null ? null : x / unit; };
   const sdOf = (k) => (e) => tossSd(e, k);
+  const valuesOf = (gets) => list.flatMap((x) => gets.map((g) => g(x.e))).filter(Number.isFinite);
   const range = (gets, step, zero = false) => {
-    const ys = list.flatMap((x) => gets.map((g) => g(x.e))).filter(Number.isFinite);
-    if (!ys.length) return {};
+    const ys = valuesOf(gets);
+    if (!ys.length) return zero ? { min: 0, max: 2 * step } : {};
     let lo = Math.floor(Math.min(...ys) / step + 1e-9), hi = Math.ceil(Math.max(...ys) / step - 1e-9); // (in steps)
     // (with 0 on the axis the top stays above it: drawChart takes a top of 0 for none)
     if (zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 1); }
@@ -4334,6 +4336,8 @@ function tossChartSpecs(list) {
   const heights = [mean('apex', 100), mean('contact', 100)];
   const fronts = [mean('contactY'), mean('apexY')];
   const dt = mean('dt', 1000);
+  const spreads = [sdOf('apex'), sdOf('apexY'), sdOf('contactY')];
+  const spreadTop = niceTop(Math.max(1, ...valuesOf(spreads)));
   return [
     { title: '정점·타점 높이 (평균)', kind: 'line', unit: 'm2', ...range(heights, 0.5), series: [
       { name: '정점', cls: 'c-in', get: heights[0] },
@@ -4343,10 +4347,10 @@ function tossChartSpecs(list) {
       { name: '타점 앞뒤', cls: 'c-wide', get: fronts[0] },
       { name: '정점 앞뒤', cls: 'c-center', get: fronts[1] },
     ] },
-    { title: '고른 정도 (편차, 작을수록 고름)', kind: 'line', unit: 'cm', series: [
-      { name: '정점 편차', cls: 'c-in', get: sdOf('apex') },
-      { name: '정점 앞뒤 편차', cls: 'c-center', get: sdOf('apexY') },
-      { name: '타점 앞뒤 편차', cls: 'c-wide', get: sdOf('contactY') },
+    { title: '고른 정도 (편차, 작을수록 고름)', kind: 'line', unit: 'cm', max: spreadTop + (spreadTop % 2), series: [
+      { name: '정점 편차', cls: 'c-in', get: spreads[0] },
+      { name: '정점 앞뒤 편차', cls: 'c-center', get: spreads[1] },
+      { name: '타점 앞뒤 편차', cls: 'c-wide', get: spreads[2] },
     ] },
     { title: '정점→타점 시간', kind: 'line', unit: 's2', ...range([dt], 0.05, true), series: [{ name: '평균', cls: 'c-depth', get: dt }] },
     { title: '하루 토스 수', kind: 'stack', unit: '개', series: [

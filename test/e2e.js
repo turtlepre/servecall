@@ -2978,7 +2978,9 @@ async function runTossHome(browser) {
 
 // The set-up screen with the picture lying sideways (the serve clip is
 // 960x540): the hint, the message and the voice; [완료] once there is a
-// line. And the installed app with its portrait lock refused: its own text.
+// line; the panel scrolls here, and nothing of it shows under the bar with
+// [홈] and [완료]. And the installed app with its portrait lock refused: its
+// own text.
 async function runTossLandscape(browser) {
   const once = async (init) => {
     const { ctx, page, errors } = await openToss(browser, { viewport: { width: 900, height: 420 }, init });
@@ -3000,9 +3002,19 @@ async function runTossLandscape(browser) {
       said: window.__servecall.voice.spoken.map((x) => x.text),
       size: [document.querySelector('#video').videoWidth, document.querySelector('#video').videoHeight],
     }));
+    const bar = await page.evaluate(() => {
+      const panel = document.querySelector('.toss-panel'), el = panel.querySelector('.toss-bar'), far = panel.scrollHeight - panel.clientHeight;
+      const under = new Set();
+      for (const f of [0, 0.25, 0.5, 0.75, 1]) {
+        panel.scrollTop = f * far;
+        const p = panel.getBoundingClientRect(), from = document.querySelector('#tossDone').getBoundingClientRect().bottom;
+        for (let y = from + 1; y < p.bottom - 1; y += 2) for (let x = p.left + 20; x < p.right - 20; x += 10) if (!el.contains(document.elementFromPoint(x, y))) under.add(document.elementFromPoint(x, y)?.id || 'panel');
+      }
+      return { far, under: [...under] };
+    });
     if (shotsDir) await page.screenshot({ path: join(shotsDir, `toss-landscape${init ? '-installed' : ''}.png`) });
     await ctx.close();
-    return { before, after, second, ...got, errors };
+    return { before, after, second, bar, ...got, errors };
   };
   const a = await once(null);
   const b = await once({ fn: standaloneStub, arg: { lock: 'refused' } });
@@ -3013,11 +3025,13 @@ async function runTossLandscape(browser) {
     && near.result?.from === 'taps' && near.taps.length === 2 && near.done
     && sky.result?.ok === false && sky.taps.length === 1 && sky.text === tossWords.TAP_PROMPT && !sky.done;
   const okB = b.before.guard === tossWords.SIDEWAYS.refused.text && !b.errors.length;
+  const okBar = a.bar.far > 20 && !a.bar.under.length;
   console.log(`\n[토스: 가로 화면 ${a.size.join('×')}] 안내 "${a.before.hint.slice(0, 40)}…" · 알림 ${a.toasts.some((t) => t.startsWith('폰이 가로로')) ? '있음' : '없음'} · 음성 ${a.said.includes(tossWords.LANDSCAPE.say) ? `"${tossWords.LANDSCAPE.say}"` : '없음'} · [완료] 누르기 전 ${a.before.done ? '켜짐' : '꺼짐'}, 라인 뒤 ${a.after.done ? '켜짐' : '꺼짐'} (${a.after.text})${okA ? '' : '  ✗'}`);
   console.log(`  라인이 없을 때: 같은 자리를 다시 누르면 ${same.taps.length}점(${same.result?.need || '-'}), 폰 쪽을 누르면 ${near.taps.length}점(${near.result?.from || '-'}), 하늘을 누르면 "${sky.text}" [완료] ${sky.done ? '켜짐' : '꺼짐'}${okTaps ? '' : '  ✗'}`);
+  console.log(`  패널을 ${a.bar.far}px 스크롤하는 동안 [홈]·[완료] 아래로 비치는 것 ${a.bar.under.length ? a.bar.under.join(', ') : '없음'}${okBar ? '' : '  ✗'}`);
   console.log(`[토스: 홈 화면 앱, 세로 고정 거부] "${b.before.guard}"${okB ? '' : '  ✗'}`);
   for (const r of [a, b]) if (r.errors.length) console.log('page errors:', r.errors);
-  return okA && okTaps && okB;
+  return okA && okTaps && okB && okBar;
 }
 
 // The level on the set-up screen from synthetic tilt readings: none at
@@ -3351,14 +3365,29 @@ async function runTossHistory(browser) {
   res.lineLost = (await tossCardNow(page)).notice === tossWords.LINE_LOST.text;
   await feedTilt(page, null);
   await ctx.close();
+  // 8. one serve not measured, then one hit too: nothing to chart at first, then
+  // no deviations, and still three different numbers on each axis
+  const few = await openToss(browser, { viewport: { width: 412, height: 915 } });
+  const ticks = async (rec) => {
+    await few.page.evaluate((r) => { const a = window.__servecall; a.record({ at: Date.now(), mode: 'toss', ...r }); a.history.open(); }, rec);
+    await few.page.click('#histMode [data-mode="toss"]');
+    await few.page.waitForTimeout(200);
+    return few.page.evaluate(() => [...document.querySelectorAll('#histCharts figure')].map((f) => [...f.querySelectorAll('.tick[text-anchor="end"]')].slice(0, 3).map((t) => t.textContent)));
+  };
+  const first = await ticks({ unsure: true, why: 'hidden' }), second = await ticks({ kind: 'hit', apex: 280, apexY: 10, contact: 255, contactY: 15, dt: 50, fall: 25, toss: null });
+  if (shotsDir) await few.page.screenshot({ path: join(shotsDir, 'history-toss-one.png'), fullPage: true });
+  await few.ctx.close();
+  errors.push(...few.errors);
+  res.ticks = [first, second].every((figs) => figs.length === 5 && figs.every((t) => new Set(t).size === 3));
   const ok = res.judging && res.summary && res.whys && res.adviceShown && res.adviceSaid && res.heightAsked && res.card && res.history && res.csv && res.judging2 && res.cleared
-    && res.flip && res.flipSaid && res.lineFound && res.bump && res.lineLost && !errors.length;
+    && res.flip && res.flipSaid && res.lineFound && res.bump && res.lineLost && res.ticks && !errors.length;
   console.log(`\n[토스: 기록] 세트 요약 ${res.summary ? `"${wantSum}"` : `틀림 (${sum.map((x) => x.text).join(' | ') || '없음'} / 화면 "${note}")  ✗`}`);
   console.log(`  못 잰 이유의 글 ${WHYS.length}개와 'height' ${res.whys ? '맞음' : `틀림 ${JSON.stringify(cards.filter(([w, c]) => (w === 'height' ? c.big !== '준비' : c.line !== `못 쟀습니다: ${tossWords.unmeasuredText(w)}`)))}  ✗`} · 같은 이유 3번: 알림 ${res.adviceShown ? '있음' : '없음'}, 음성 ${res.adviceSaid ? '있음' : '없음'} · 옆으로 벗어남 1번(렌즈 높이 입력): 높이 확인 안내 ${res.heightAsked ? '있음' : '없음  ✗'}`);
   console.log(`  [끝내기] 카드 ${res.card ? '맞음' : `틀림 ${JSON.stringify(card)}  ✗`} ("${card.compare}")`);
   console.log(`  기록 화면: ${JSON.stringify(hs.tiles)} · 그래프 ${hs.charts.length}개 (${hs.charts.join(' / ')}) · 표 ${hs.rows}줄${res.history ? '' : '  ✗'} · CSV ${res.csv ? '맞음 (토스 열, 서브 줄 그대로)' : '틀림  ✗'}`);
   console.log(`  [기록 지우기] 오늘 토스 ${res.cleared ? '빠짐' : '남음  ✗'} · 반대로 나는 친 토스 3개: 바꾸기 안내 ${res.flipRow ? '보임' : '없음'}, 음성 ${res.flipSaid ? '있음' : '없음'} · 바꾼 뒤 정점 앞뒤 ${tiles['정점 앞뒤']} (실제 ${wantA}), 타점 앞뒤 ${tiles['타점 앞뒤']} (실제 ${wantC}), 네트 쪽 ${afterFlip.court}${res.flip ? '' : '  ✗'}`);
   console.log(`  라인 감시: 다시 찾음 알림 ${res.lineFound ? '있음' : '없음'} · 폰이 움직임 안내 ${res.bump ? '있음' : '없음'} → 멈춤 안내로 ${res.lineLost ? '바뀜' : '안 바뀜'}${res.lineFound && res.bump && res.lineLost ? '' : '  ✗'}`);
+  console.log(`  값이 거의 없는 그래프의 눈금: 못 잰 토스 하나 ${first.map((t) => t.join('/')).join(' ')} · 친 토스 하나 더 ${second.map((t) => t.join('/')).join(' ')}${res.ticks ? '' : '  ✗ 같은 눈금이 있음'}`);
   if (errors.length) console.log('page errors:', errors);
   return ok;
 }
