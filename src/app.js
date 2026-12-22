@@ -3292,11 +3292,14 @@ function callTossSetup() {
   return r;
 }
 // A tap on the picture (video pixels). Only right after a 'tap2' is a tap
-// the second one; any other tap starts the taps again.
+// the second one; any other tap starts the taps again. So does one on the
+// spot of the first (within 2 % of the picture's long side, 0.3 m along the
+// baseline at 4.5 m): two points that near give the line no direction.
 function tossTap(p) {
   if (!video.videoWidth || !Number.isFinite(p?.x) || !Number.isFinite(p?.y)) return;
   const size = [video.videoWidth, video.videoHeight];
-  const second = ts.need2 && ts.taps.length === 1 && sameSize(size, ts.size);
+  const second = ts.need2 && ts.taps.length === 1 && sameSize(size, ts.size)
+    && Math.hypot(p.x - ts.taps[0].x, p.y - ts.taps[0].y) >= 0.02 * Math.max(...size);
   ts.taps = second ? [ts.taps[0], { x: p.x, y: p.y }] : [{ x: p.x, y: p.y }];
   ts.size = size;
   ts.frame = tossFrame();

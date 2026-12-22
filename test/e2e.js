@@ -2989,8 +2989,12 @@ async function runTossLandscape(browser) {
       await until(page, (t) => window.__servecall.voice.spoken.some((x) => x.text === t), tossWords.LANDSCAPE.say, 6000);
     }
     const before = await tossState(page);
-    await page.evaluate((p) => window.__servecall.toss.tap(p), SERVE_TAP());
-    const after = await tossState(page);
+    const tap = (p) => page.evaluate((q) => window.__servecall.toss.tap(q), p).then(() => tossState(page));
+    const after = await tap(SERVE_TAP());
+    // Without a line: a tap on the same spot is still the first; one nearer
+    // the phone is the second; one on the sky starts again, without a line.
+    const second = init ? null : { same: await tap({ x: SERVE_TAP().x + 4, y: SERVE_TAP().y + 4 }), near: await tap({ x: SERVE_TAP().x - 30, y: SERVE_TAP().y + 60 }), sky: await tap({ x: SERVE_TAP().x, y: 5 }) };
+    if (second) await tap(SERVE_TAP());
     const got = await page.evaluate(() => ({
       toasts: window.__servecall.state.toastLog.map((x) => x.msg),
       said: window.__servecall.voice.spoken.map((x) => x.text),
@@ -2998,17 +3002,22 @@ async function runTossLandscape(browser) {
     }));
     if (shotsDir) await page.screenshot({ path: join(shotsDir, `toss-landscape${init ? '-installed' : ''}.png`) });
     await ctx.close();
-    return { before, after, ...got, errors };
+    return { before, after, second, ...got, errors };
   };
   const a = await once(null);
   const b = await once({ fn: standaloneStub, arg: { lock: 'refused' } });
   const okA = a.size[0] > a.size[1] && a.before.hint.includes(tossWords.LANDSCAPE.camera) && a.toasts.some((t) => t.startsWith('폰이 가로로'))
     && a.said.includes(tossWords.LANDSCAPE.say) && !a.before.done && a.after.done && !a.errors.length;
+  const { same, near, sky } = a.second;
+  const okTaps = a.after.result?.need === 'tap2' && same.result?.need === 'tap2' && same.taps.length === 1 && same.text === a.after.text
+    && near.result?.from === 'taps' && near.taps.length === 2 && near.done
+    && sky.result?.ok === false && sky.taps.length === 1 && sky.text === tossWords.TAP_PROMPT && !sky.done;
   const okB = b.before.guard === tossWords.SIDEWAYS.refused.text && !b.errors.length;
   console.log(`\n[토스: 가로 화면 ${a.size.join('×')}] 안내 "${a.before.hint.slice(0, 40)}…" · 알림 ${a.toasts.some((t) => t.startsWith('폰이 가로로')) ? '있음' : '없음'} · 음성 ${a.said.includes(tossWords.LANDSCAPE.say) ? `"${tossWords.LANDSCAPE.say}"` : '없음'} · [완료] 누르기 전 ${a.before.done ? '켜짐' : '꺼짐'}, 라인 뒤 ${a.after.done ? '켜짐' : '꺼짐'} (${a.after.text})${okA ? '' : '  ✗'}`);
+  console.log(`  라인이 없을 때: 같은 자리를 다시 누르면 ${same.taps.length}점(${same.result?.need || '-'}), 폰 쪽을 누르면 ${near.taps.length}점(${near.result?.from || '-'}), 하늘을 누르면 "${sky.text}" [완료] ${sky.done ? '켜짐' : '꺼짐'}${okTaps ? '' : '  ✗'}`);
   console.log(`[토스: 홈 화면 앱, 세로 고정 거부] "${b.before.guard}"${okB ? '' : '  ✗'}`);
   for (const r of [a, b]) if (r.errors.length) console.log('page errors:', r.errors);
-  return okA && okB;
+  return okA && okTaps && okB;
 }
 
 // The level on the set-up screen from synthetic tilt readings: none at
