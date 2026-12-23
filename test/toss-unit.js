@@ -263,7 +263,7 @@ section('toss-calib why', () => {
 // this is exact up to the resampling. The snap's TILT and OFFSET frames are
 // rendered anew. A frame of the empty court is its background plus the
 // renderer's sensor noise; a frame with a body in it goes through TossRenderer.
-const PW = 360, PH = 640, ROI = { x: 0, y: 0, w: PW, h: PH };
+const PW = 360, PH = 640;
 const pics = new Map();
 function warpBackground(bg0, c0, c1) {
   // where each pixel centre of c1 lies in c0's picture, on a grid every 4 px
@@ -295,12 +295,12 @@ function warpBackground(bg0, c0, c1) {
   }
   return out;
 }
-// picture(name, cam full-frame, from = the name of the picture it re-projects, or null: rendered)
-function picture(name, cam, from = null) {
+// picture(name, cam full-frame, from = the name of the picture it re-projects, or null: rendered; w, h: landscape)
+function picture(name, cam, from = null, w = PW, h = PH) {
   if (pics.has(name)) return pics.get(name);
-  const pc = cam.atSize(PW, PH);
+  const pc = cam.atSize(w, h);
   const bg = from ? warpBackground(pics.get(from).bg, pics.get(from).pc, pc) : renderBackground(pc, 7);
-  const pic = { name, cam, pc, bg, rd: null };
+  const pic = { name, cam, pc, bg, rd: null, roi: { x: 0, y: 0, w, h } };
   pics.set(name, pic);
   return pic;
 }
@@ -311,7 +311,7 @@ function frameOf(pic, t, prims = []) {
   if (prims.length) {
     const c = pic.pc, depth = (p) => dot(c.fwd, sub(p.b ? [(p.a[0] + p.b[0]) / 2, (p.a[1] + p.b[1]) / 2, (p.a[2] + p.b[2]) / 2] : p.a, c.C));
     if (!pic.rd) pic.rd = new TossRenderer(pic.pc, pic.bg, { noise: 2.5, seed: 3 });
-    return pic.rd.renderScene(ROI, t, { ball: [], back: prims.slice().sort((a, b) => depth(b) - depth(a)), front: [] });
+    return pic.rd.renderScene(pic.roi, t, { ball: [], back: prims.slice().sort((a, b) => depth(b) - depth(a)), front: [] });
   }
   const bg = pic.bg;
   let j = Math.round(t * 7919) & 0xffff;
@@ -320,6 +320,23 @@ function frameOf(pic, t, prims = []) {
     j = (j + 3) & 0xffff;
   }
   return RGBA;
+}
+// Sun and shade on a frame of a picture (below the horizon of a level phone; the
+// frame is changed in place): sun in the strips, { off, width: full-picture px
+// from the spot, turn: rad from the line's direction }, and `dark` (the shares of
+// red, green and blue) elsewhere.
+function shaded(rgba, cam, strips, dark) {
+  const k = cam.W / PW, [A, B] = truthLine(cam), th = Math.atan2(B[1] - A[1], B[0] - A[0]), shade = new Uint8Array(PW);
+  for (let y = PH / 2; y < PH; y++) {
+    shade.fill(1);
+    for (const { off, width, turn } of strips) { // the stretch of this row that it crosses (its edges are never level)
+      const nx = -Math.sin(th + turn), u = off - ((y + 0.5) * k - A[1]) * Math.cos(th + turn), x = (v) => (v / nx + A[0]) / k - 0.5;
+      const p = x(u - width / 2), q = x(u + width / 2);
+      shade.fill(0, Math.max(0, Math.ceil(Math.min(p, q))), Math.max(0, Math.floor(Math.max(p, q)) + 1));
+    }
+    for (let x = 0, o = y * PW * 4; x < PW; x++, o += 4) if (shade[x]) { rgba[o] *= dark[0]; rgba[o + 1] *= dark[1]; rgba[o + 2] *= dark[2]; }
+  }
+  return rgba;
 }
 const toXY = (q) => ({ x: q[0], y: q[1] });
 // distance of a point [x, y] from the line through two { x, y }
@@ -367,6 +384,28 @@ section('set-up protocol', () => {
     });
     check(`side-view snap, ${name}: a tap ${dx.includes(0) ? 'on the line and ' : ''}${Math.max(...dx)} px beside it finds the centre line within 1 px`,
       got.every((g) => g.from === 'snap' && g.off <= 1), got.map((g) => `${g.d}: ${g.from} ${g.off.toFixed(2)} px`).join(', '));
+  }
+  // Sun and shade beside the line and across it. A strip of sun is as straight
+  // and as bright as the line itself, and a half-lit line's middle lies in its
+  // lit half: by brightness alone the line was more than 2.5 cm off in 6 of
+  // these 32 (up to 20 cm).
+  {
+    const N = 16, r = rng(11), side = () => (r() < 0.5 ? -1 : 1), turn = (a) => (r() - 0.5) * a;
+    const LIGHT = {
+      'a strip of sun beside it': () => [{ off: side() * r.range(30, 50), width: r.range(14, 26), turn: turn(0.35) }],
+      'sun through a tree': () => Array.from({ length: 6 }, () => ({ off: r.range(-150, 150), width: r.range(10, 60), turn: turn(1.6) })),
+    };
+    for (const [label, strips] of Object.entries(LIGHT)) {
+      const off = [];
+      for (let i = 0; i < N; i++) {
+        const cam = tossCamera(['REC', 'TILT'][i % 2]), T = truthLine(cam), d = r.range(0.35, 0.55);
+        const rgba = shaded(frameOf(picture(['REC', 'TILT'][i % 2]), 0), cam, strips(), i % 4 < 2 ? [d, d, d] : [0.93 * d, d, 1.15 * d]); // (half of them the blue shade of a clear sky)
+        const res = new TossPipeline({ fps: 60 }).setup({ W: cam.W, H: cam.H, frame: { rgba, w: PW, h: PH }, taps: [toXY(T[0])], courtSide: cam.courtSide, sensor: sensorFromCamera(cam), hfov: cam.fovLong });
+        off.push(res.from === 'snap' ? 100 * distToLine(T[0], res.line) * cam.D / cam.f : Infinity);
+      }
+      off.sort((a, b) => a - b);
+      check(`side-view snap, ${label} (${N} pictures): the line within 2.5 cm at the spot`, off[N - 1] < 2.5, `median ${off[N >> 1].toFixed(1)}, most ${off[N - 1].toFixed(1)} cm, over 2.5 cm ${off.filter((v) => v > 2.5).length}, not found ${off.filter((v) => v === Infinity).length}`);
+    }
   }
   const cam = tossCamera('REC');
   const T = truthLine(cam);
@@ -524,6 +563,20 @@ section('line watch', () => {
     const trousers = bodyAt([0, 0.2]).map((p) => (p.kind === 'capsule' && p.a[2] < 0.1 ? { ...p, r: 0.075, col: [232, 232, 230] } : p));
     const { line, setupRes, pipe } = watchRun({ pic0: pic, move: { at: 5, pic: turned }, until: 8, step: 2, prims: (t) => (t < 0.5 || t > 5 ? [] : trousers) });
     check(`line watch: a phone tilted up 12 deg, the server in white trousers standing on the line: no line-watch event, a 3 deg turn stops it`, setupRes.from === 'snap' && line.length === 1 && !line[0].ok && line[0].at > 5, `${setupRes.from} ${fmtLine(line)}`);
+    // Somebody stands beside the spot while it is tapped (the search runs up the
+    // picture through the legs): a leg is as white as the line in trousers, half
+    // as white when bare, but it does not widen toward the phone as the line does.
+    // On its side the phone sees a leg that stands on the line run into it: there
+    // brightness finds the line, and keeps the word.
+    const land = tossCamera('LAND'), wide = picture('land', land, null, PH, PW);
+    const bare = { col: [240, 205, 186] }, tanned = { col: [122, 84, 64] }, white = { col: [232, 232, 230], r: 0.075 };
+    const places = [[pic, bare, 0, 0.14], [pic, bare, 0, 0.42], [pic, white, 0, 0.44], [wide, bare, 0, 0.46], [wide, tanned, 0.2, 0.5], [wide, white, 0.2, 0.38]];
+    const got = places.map(([pi, leg, dx, dy]) => {
+      const c = pi.cam, T = truthLine(c), prims = bodyAt([dx, dy]).map((p) => (p.kind === 'capsule' && p.a[2] < 0.1 ? { ...p, ...leg } : p));
+      const res = new TossPipeline({ fps: 60 }).setup({ W: c.W, H: c.H, frame: { rgba: frameOf(pi, 0, prims), w: pi.roi.w, h: pi.roi.h }, taps: [toXY(T[0])], courtSide: c.courtSide, sensor: sensorFromCamera(c), hfov: c.fovLong });
+      return { at: `${pi.name} ${dx}/${dy}`, cm: res.from === 'snap' ? 100 * distToLine(T[0], res.line) * c.D / c.f : Infinity };
+    });
+    check(`side-view snap, a phone tilted up 12 deg or in landscape, a leg beside the line or on it: the line within 1.5 cm at the spot`, got.every((g) => g.cm < 1.5), got.filter((g) => !(g.cm < 1.5)).map((g) => `${g.at} m: ${g.cm.toFixed(1)} cm`).join(', '));
     // (the horizon is low in this picture: a line snapped up past it gave no front/back at all)
     const onGround = (q) => { const c = pipe.cal, [x, y] = c.rect().to(q[0], q[1]), k = c.Hc / (y - c.cy); return [(x - c.cx) * k, c.Hc, c.f * k]; };
     const off = [-0.6, 0, 0.6].map((u) => pipe.cal.frontBack(onGround(up.project([up.footX + u, BASELINE_MID, 0]))));

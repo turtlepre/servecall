@@ -1173,11 +1173,13 @@ export function snapBackCourt(img, pts, { uv = BACK_UV, radius = 14, samples = 2
 // `width`: the line's width in px at a and at b, only bands within 30 % plus 1
 // px of it count: the line narrows toward its vanishing point, a leg in white
 // trousers does not.
-// Returns { a, b, rms, support, turned, tint, width } with a and b the
-// projections of the given points onto the found line, tint its own colour and
-// width its own widths there, or null.
-export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, wide = false, maxRms = 1.0, tint = null, width = null } = {}) {
-  const get = sampler(img);
+// `white`: [none, full], profiles of whiteness between these two shares (see
+// there) instead of brightness: sun and shade on the court do not show in them.
+// Returns { a, b, rms, support, turned, tint, width, paint } with a and b the
+// projections of the given points onto the found line, tint its own colour,
+// width its own widths there and paint as paintOf says, or null.
+export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, wide = false, maxRms = 1.0, tint = null, width = null, white = null } = {}) {
+  const get = white ? whiteness(img, white) : sampler(img);
   const step = wide ? 1 : 0.5; // px (the whole width at half the cost)
   const minSupport = Math.max(6, Math.round(samples * 0.45));
   const tryDir = (ang) => {
@@ -1231,7 +1233,51 @@ export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, 
   if (!best) return null;
   const L = best.line, ux = L.ny, uy = -L.nx;
   const onLine = (p) => { const s = (p[0] - L.px) * ux + (p[1] - L.py) * uy; return [L.px + ux * s, L.py + uy * s]; };
-  return { a: onLine(a), b: onLine(b), rms: best.rms, support: best.support, turned, tint: median(best.points.map((p) => p.tint)), width: endWidths(best.points, samples) };
+  return { a: onLine(a), b: onLine(b), rms: best.rms, support: best.support, turned, tint: median(best.points.map((p) => p.tint)), width: endWidths(best.points, samples), paint: paintOf(img, best) };
+}
+
+// How white the picture is about a place (3 x 3 px), 0 to 255: its weakest
+// colour as a share of its strongest one, `none` and less counting as nothing,
+// `full` and more as white. Sun and shade take the same share from all three
+// colours, but for the blue of the sky, which leaves a white line in the shade
+// 0.7-0.8 white.
+function whiteness({ data, width: w, height: h }, [none, full]) {
+  const seen = new Float32Array(w * h).fill(-1); // the profiles share many places
+  return (x, y) => {
+    const X = Math.floor(x), Y = Math.floor(y), k = Y * w + X;
+    if (!(X > 0 && Y > 0 && X < w - 1 && Y < h - 1)) return NaN;
+    if (seen[k] < 0) {
+      const [r, g, b] = sum9(data, w, k);
+      seen[k] = 255 * Math.max(0, Math.min(1, (Math.min(r, g, b) / Math.max(1, r, g, b) - none) / (full - none)));
+    }
+    return seen[k];
+  };
+}
+const sum9 = (data, w, k) => {
+  let r = 0, g = 0, b = 0;
+  for (const o of [k - w, k, k + w]) for (let p = 4 * (o - 1); p < 4 * (o + 2); p += 4) { r += data[p]; g += data[p + 1]; b += data[p + 2]; }
+  return [r, g, b];
+};
+
+// How far a found line's colour is from what lies on either side of it (the
+// nearer of the two), in natural logarithms of red and of blue over green. A
+// white line is 0.5-0.7 from a coloured court, in the sun and in the shade. A
+// strip of sun on the court is up to 0.4 from the bluer shade beside it, and so
+// is the sunlit piece of a line, which has the rest of the line beside it.
+function paintOf({ data, width: w, height: h }, { line, points }) {
+  const hue = (x, y) => {
+    const X = Math.floor(x), Y = Math.floor(y);
+    if (!(X > 0 && Y > 0 && X < w - 1 && Y < h - 1)) return null;
+    const [r, g, b] = sum9(data, w, Y * w + X).map((v) => v / 9 + 4); // (+ 4: dark places say little)
+    return [Math.log(r / g), Math.log(b / g)];
+  };
+  const own = [];
+  for (const p of points) {
+    const off = p.width / 2 + 4, [c, ...by] = [0, off, -off].map((q) => hue(p.x + q * line.nx, p.y + q * line.ny));
+    const d = c ? by.filter(Boolean).map((v) => Math.hypot(v[0] - c[0], v[1] - c[1])) : [];
+    if (d.length) own.push(Math.min(...d));
+  }
+  return own.length ? median(own) : Infinity;
 }
 
 // The width of a line at its two ends, from its bands ({ i, width }): a
