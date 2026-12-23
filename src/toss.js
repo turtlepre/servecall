@@ -621,9 +621,11 @@ export class TossPipeline {
       return { sn, na, nb, shift, tint: sn.tint, still: Math.abs(shift) <= WATCH.shift };
     };
     // Sun and shade that wander over the line draw its brightness aside, as at
-    // the set-up: it has moved only if its whiteness says so too, and to where
-    // that puts it. (Over the whole picture whiteness alone is asked: that look
-    // is the longest, and brightness finds nothing there that it does not.)
+    // the set-up: where its whiteness finds it in place it has not moved, and
+    // where that finds paint elsewhere it has moved there. Where that finds
+    // neither, its brightness counts. (Over the whole picture whiteness alone is
+    // asked: that look is the longest, and brightness finds nothing there that it
+    // does not.)
     const look = (o) => {
       const now = white && o.wide ? null : at(o);
       if (now?.still || !white) return now;
