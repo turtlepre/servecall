@@ -82,7 +82,7 @@ export class TossPipeline {
       if (frame) {
         const s = frame.w / W;
         const sn = this._snapSetup({ data: frame.rgba, width: frame.w, height: frame.h }, tap.map((v) => v * s), one, s);
-        if (sn) { line = [sn.a.map((v) => v / s), sn.b.map((v) => v / s)]; from = 'snap'; look = { tint: sn.tint, width: sn.width.map((v) => v / s) }; }
+        if (sn) { line = [sn.a.map((v) => v / s), sn.b.map((v) => v / s)]; from = 'snap'; look = { tint: sn.tint, width: sn.width.map((v) => v / s), white: sn.white ?? null, paint: sn.paint }; }
       }
       if (!line) { line = one; from = 'one-tap'; need = 'tap2'; why = 'noLine'; }
     }
@@ -99,7 +99,7 @@ export class TossPipeline {
     this.bumpHold = null;
     this.stopped = false;
     this.watchFrom = from === 'snap';
-    this.watchLook = look; // the line's own colour and widths (_watch)
+    this.watchLook = look; // the line's own colour, widths and whiteness (_watch)
     this.lastNowT = -Infinity;
     this.slowSince = this.stride === 2 ? -Infinity : null;
     this.sigmas = [];
@@ -612,12 +612,25 @@ export class TossPipeline {
     // the new line's x at the stored foot row, against the stored line's
     const yf = c.line[0][1];
     const xAt = (p, q) => (Math.abs(q[1] - p[1]) < 1e-6 ? p[0] : p[0] + (q[0] - p[0]) * (yf - p[1]) / (q[1] - p[1]));
-    const look = (o) => {
+    const { white, paint } = this.watchLook;
+    const at = (o) => {
       const sn = snapSideLine(img, a, b, o);
       if (!sn) return null;
       const na = toS(sn.a[0] / s, sn.a[1] / s), nb = toS(sn.b[0] / s, sn.b[1] / s);
       const shift = (xAt(na, nb) - xAt(c.line[0], c.line[1])) / k;
-      return { na, nb, shift, tint: sn.tint, still: Math.abs(shift) <= WATCH.shift };
+      return { sn, na, nb, shift, tint: sn.tint, still: Math.abs(shift) <= WATCH.shift };
+    };
+    // Sun and shade that wander over the line draw its brightness aside, as at
+    // the set-up: where its whiteness finds it in place it has not moved, and
+    // where that finds paint elsewhere it has moved there. Where that finds
+    // neither, its brightness counts. (Over the whole picture whiteness alone is
+    // asked: that look is the longest, and brightness finds nothing there that it
+    // does not.)
+    const look = (o) => {
+      const now = white && o.wide ? null : at(o);
+      if (now?.still || !white) return now;
+      const line = at({ ...o, white });
+      return line && (line.still || (line.sn.paint > 0.5 * paint && !(now && sameLine(now.sn, line.sn)))) ? line : now;
     };
     let now = look(near), whole = false;
     if (!now?.still) {
