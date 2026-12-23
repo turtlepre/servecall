@@ -887,6 +887,38 @@ section('TossTracker', () => {
     const outs = run({ at: (t) => [cam.footX, 0.2, z(t) - (z(t) < 0.62 && t < 0.3 ? 0.06 : 0)] }, undefined, 2);
     check('TossTracker: a ball that came up from the court (its first sightings off its curve) is no toss', outs.length === 0, outs.map((o) => `${o.end} from ${o.pts[0].t.toFixed(3)} s`).join('; ') || 'none');
   }
+  // A ball thrown down hard comes up in a new track, its fall was the end of
+  // another. Until a toss has borne out the lens height in use, both of the
+  // gate's heights can put a hand under it: the tapped ground row for a ball 2
+  // m farther away than the spot, by the rough scale of its short tail (31 of
+  // 400 were followed as tosses, the lens height typed right), and a height
+  // typed 0.3 m too high for any ball (34 of 400 at the spot). It had come
+  // down faster than it went up: it bounced.
+  const bounced = (dx, lens, seed) => {
+    const tk = tracker(lens), r = rng(seed), z0 = 1.0, v = r.range(5.5, 7.5), t1 = 0.3;
+    const vb = Math.sqrt(v * v + 2 * g * (z0 - BALL_R)), tb = t1 + (vb - v) / g, vr = 0.75 * vb;
+    let took = false;
+    for (let i = 0; i / 60 < tb + 2 * vr / g; i++) {
+      const t = i / 60 + 0.004, d = Math.max(0, t - t1), e = t - tb;
+      const q = cam.project([cam.footX - side * dx, 0.1, e < 0 ? z0 - v * d - g / 2 * d * d : BALL_R + vr * e - g / 2 * e * e]);
+      tk.update(t, [{ x: q[0] + 0.5 * r.gauss(), y: q[1] + 0.5 * r.gauss(), r: 6, area: 30, cover: 1 }], []);
+      took ||= !!tk.toss;
+    }
+    return took;
+  };
+  const hard = (dx, lens) => Array.from({ length: 6 }, (_, i) => bounced(dx, lens, i + 25)).filter(Boolean).length; // (2 of these 6 were followed, at either)
+  const farther = hard(2, 1.5), typedHigh = hard(0, 1.8);
+  check('TossTracker: a ball that bounces hard 2 m farther away than the spot is no toss, the lens height typed right (6 noisy runs)', farther === 0, `${farther} followed`);
+  check('TossTracker: nor is one at the spot with the lens height typed 0.3 m too high (6 noisy runs)', typedHigh === 0, `${typedHigh} followed`);
+  // A fall before the flight is not all: a ball that dropped 0.46 m into the
+  // hand (3 m/s) and is thrown up from there at once goes up faster than it
+  // came down (5 m/s), as no bounce does.
+  {
+    const free = toss({ uEnd: tA({}) + 0.15, after: hitAfter }), t0 = 0.5, R = free.at(0.2);
+    const again = { at: (t) => (t < t0 ? [R[0], R[1], R[2] + 0.46 - g / 2 * Math.max(0, t - t0 + 0.306) ** 2] : free.at(t - t0 + 0.2)) };
+    const outs = [1.5, 1.8, 1.1].map((lens) => run(again, undefined, 3, null, lens));
+    check('TossTracker: a ball dropped into the hand and thrown up at once is a toss, whatever lens height was typed', outs.every((o) => o.length === 1 && o[0].end === 'contact'), outs.map((o) => o.map((x) => x.end).join(' ') || 'no end').join('; '));
+  }
   // A lob from the next court (125 px/m at its apex, the spot's scale is 219)
   // comes down beside the spot in the picture and its settle is cut, as the
   // pipeline does: its rebound starts no toss, nor when the ball comes nearer
