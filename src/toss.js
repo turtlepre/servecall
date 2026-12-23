@@ -31,7 +31,7 @@ const KINDS = { contact: 'hit', catch: 'catch', drop: 'drop', unknown: 'unknown'
 // Ranges of whiteness for the baseline (snapSideLine's `white`): for its shaded
 // parts under a blue sky; for a pale court.
 const WHITE = Object.freeze([[0.5, 0.75], [0.7, 1]]);
-const WATCH = Object.freeze({ every: 2, near: 40, shift: 4, agree: 3, follow: 12, tint: 0.15, drift: 0.05, bright: 1.3 }); // s, px at 1280, shares of blue over red, times its darker side
+const WATCH = Object.freeze({ every: 2, near: 40, shift: 4, agree: 3, follow: 12, tint: 0.15, drift: 0.05, bright: 0.1 }); // s, px at 1280, shares of blue over red, of its brightness beyond the court's
 
 // Do two looks (snapSideLine) find one line? In even light its brightness and
 // its whiteness put it up to a tenth of its width apart, at either end.
@@ -82,7 +82,7 @@ export class TossPipeline {
       if (frame) {
         const s = frame.w / W;
         const sn = this._snapSetup({ data: frame.rgba, width: frame.w, height: frame.h }, tap.map((v) => v * s), one, s);
-        if (sn) { line = [sn.a.map((v) => v / s), sn.b.map((v) => v / s)]; from = 'snap'; look = { tint: sn.tint, width: sn.width.map((v) => v / s), white: sn.white ?? null, paint: sn.paint }; }
+        if (sn) { line = [sn.a.map((v) => v / s), sn.b.map((v) => v / s)]; from = 'snap'; look = { tint: sn.tint, width: sn.width.map((v) => v / s), white: sn.white ?? null, paint: sn.paint, bright: sn.bright[1] }; }
       }
       if (!line) { line = one; from = 'one-tap'; need = 'tap2'; why = 'noLine'; }
     }
@@ -99,7 +99,7 @@ export class TossPipeline {
     this.bumpHold = null;
     this.stopped = false;
     this.watchFrom = from === 'snap';
-    this.watchLook = look; // the line's own colour, widths and whiteness (_watch)
+    this.watchLook = look; // the line's own colour, widths, whiteness and brightness (_watch)
     this.lastNowT = -Infinity;
     this.slowSince = this.stride === 2 ? -Infinity : null;
     this.sigmas = [];
@@ -147,7 +147,7 @@ export class TossPipeline {
       const line = look(r, white);
       if (!line || !isLine(line)) continue;
       const same = found && sameLine(found, line);
-      if (same || !keep) return { ...(same ? found : line), white, paint: line.paint };
+      if (same || !keep) return { ...(same ? found : line), white, paint: line.paint, bright: line.bright };
     }
     return found;
   }
@@ -623,7 +623,9 @@ export class TossPipeline {
     // the new line's x at the stored foot row, against the stored line's
     const yf = c.line[0][1];
     const xAt = (p, q) => (Math.abs(q[1] - p[1]) < 1e-6 ? p[0] : p[0] + (q[0] - p[0]) * (yf - p[1]) / (q[1] - p[1]));
-    const { white, paint } = this.watchLook;
+    const { white, paint, bright } = this.watchLook;
+    // how many times as bright as its darker side a line found elsewhere must be
+    const least = Math.min(1 + WATCH.bright * (bright - 1), (1 - WATCH.bright) * bright);
     const at = (o) => {
       const sn = snapSideLine(img, a, b, o);
       if (!sn) return null;
@@ -634,15 +636,18 @@ export class TossPipeline {
     // Sun and shade that wander over the line draw its brightness aside, as at
     // the set-up: where its whiteness finds it in place it has not moved, and
     // where that finds paint elsewhere it has moved there. Where that finds
-    // neither, its brightness counts. (Paint is brighter than its darker side:
-    // a black racket or post beside the leg that hides the line is as colourless
-    // as the line. Over the whole picture whiteness alone is asked: that look is
-    // the longest, and brightness finds nothing there that it does not.)
+    // neither, its brightness counts. (A black racket or post beside the leg that
+    // hides the line is as colourless as the line, but darker than its darker side
+    // or hardly brighter. The line stands out from the court by at least a tenth
+    // of what it did at the set-up, even if the picture is washed out by now; an
+    // old one that hardly stood out then, or was darker than the court, is still
+    // nine tenths as bright. Over the whole picture whiteness alone is asked: that
+    // look is the longest, and brightness finds nothing there that it does not.)
     const look = (o) => {
       const now = white && o.wide ? null : at(o);
       if (now?.still || !white) return now;
       const line = at({ ...o, white });
-      return line && (line.still || (line.sn.paint > 0.5 * paint && line.sn.bright > WATCH.bright && !(now && sameLine(now.sn, line.sn)))) ? line : now;
+      return line && (line.still || (line.sn.paint > 0.5 * paint && line.sn.bright[0] > least && !(now && sameLine(now.sn, line.sn)))) ? line : now;
     };
     let now = look(near), whole = false;
     if (!now?.still) {

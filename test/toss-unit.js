@@ -588,12 +588,16 @@ section('line watch', () => {
     check(`side-view snap, a phone tilted up 12 deg or in landscape, a leg beside the line or on it: the line within 1.5 cm at the spot`, got.every((g) => g.cm < 1.5), got.filter((g) => !(g.cm < 1.5)).map((g) => `${g.at} m: ${g.cm.toFixed(1)} cm`).join(', '));
     // The server's leg hides the line, and a black post stands behind him: as
     // colourless as the line and about as wide, it was taken for the line moved
-    // there, though the phone had not. (It is darker than the court beside it.)
+    // there, though the phone had not. (It is darker than the court beside it, or
+    // hardly brighter in dark grey.)
     {
-      const x = land.footX + 0.8, y = BASELINE_MID - 1.1, post = { kind: 'capsule', a: [x, y, 0.02], b: [x, y, 1], r: 0.035, col: [34, 34, 38] };
-      const { line, setupRes } = watchRun({ pic0: wide, move: { at: 5, pic: picture('land3', land.moved({ dyaw: 3 }), 'land', PH, PW) }, until: 8, prims: (t) => (t < 0.5 ? [] : t < 5 ? [...bodyAt([0, -0.06]), post] : [post]) });
-      check(`line watch: in landscape, the server's leg over the line and a black post behind him: no line-watch event`, setupRes.from === 'snap' && !line.some((e) => e.at < 5), `${setupRes.from} ${fmtLine(line)}`);
-      check(`line watch: and a 3 deg turn there stops it`, line.some((e) => !e.ok && e.at > 5), fmtLine(line));
+      const x = land.footX + 0.8, y = BASELINE_MID - 1.1;
+      const runs = [[34, 34, 38], [97, 99, 103]].map((col) => {
+        const post = { kind: 'capsule', a: [x, y, 0.02], b: [x, y, 1], r: 0.035, col };
+        return watchRun({ pic0: wide, move: { at: 5, pic: picture('land3', land.moved({ dyaw: 3 }), 'land', PH, PW) }, until: 8, prims: (t) => (t < 0.5 ? [] : t < 5 ? [...bodyAt([0, -0.06]), post] : [post]) });
+      });
+      check(`line watch: in landscape, the server's leg over the line and a black or a dark grey post behind him: no line-watch event`, runs.every(({ line, setupRes }) => setupRes.from === 'snap' && !line.some((e) => e.at < 5)), runs.map(({ line, setupRes }) => `${setupRes.from} ${fmtLine(line)}`).join(' | '));
+      check(`line watch: and a 3 deg turn there stops it`, runs.every(({ line }) => line.some((e) => !e.ok && e.at > 5)), runs.map(({ line }) => fmtLine(line)).join(' | '));
     }
     // (the horizon is low in this picture: a line snapped up past it gave no front/back at all)
     const onGround = (q) => { const c = pipe.cal, [x, y] = c.rect().to(q[0], q[1]), k = c.Hc / (y - c.cy); return [(x - c.cx) * k, c.Hc, c.f * k]; };
@@ -644,6 +648,23 @@ section('line watch', () => {
     }
     check(`line watch: a shadow's edge or a strip of sun wandering over the line (20 s each): no line-watch event`, still.every((l) => l.length === 0), still.map(fmtLine).join(' | '));
     check(`line watch: and a 3 deg turn under them stops it within 7 s`, turned.every((l) => l.length === 1 && !l[0].ok && l[0].at > 9 && l[0].at <= 16), turned.map(fmtLine).join(' | '));
+  }
+  // A washed-out picture leaves a line hardly brighter than the court, and an old
+  // grey line can be darker than it: a turned phone is noticed all the same. (The
+  // edge of a shadow lies along the old line at the set-up.)
+  {
+    const washed = (a) => { for (let o = 0; o < a.length; o++) a[o] *= 2.5; return a; };
+    const old = (a, t, cam) => {
+      for (let o = 0; o < a.length; o += 4) { // the whiter, the darker: the line 0.9 times as bright as the court
+        const k = 1 - 1.2 * Math.max(0, Math.min(a[o], a[o + 1], a[o + 2]) / Math.max(1, a[o], a[o + 1], a[o + 2]) - 0.4);
+        a[o] *= k; a[o + 1] *= k; a[o + 2] *= k;
+      }
+      return t < 1 ? shaded(a, cam, [{ off: 2484, width: 5000, turn: 0 }], [0.45, 0.48, 0.55]) : a;
+    };
+    for (const [name, light] of [['a washed-out picture', washed], ['an old line darker than the court', old]]) {
+      const { line, setupRes } = watchRun({ pic0: p0, move: { at, pic: picture('turn3', rec.moved({ dyaw: 3 }), 'REC') }, until: 8, light });
+      check(`line watch: ${name}: a 3 deg turn stops it within 4.5 s`, setupRes.from === 'snap' && line.length === 1 && !line[0].ok && line[0].at - at <= 4.5, `${setupRes.from} ${fmtLine(line)}`);
+    }
   }
   // a two-tap set-up is not watched
   {
