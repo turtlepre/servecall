@@ -583,6 +583,16 @@ export class TossRenderer extends FrameRenderer {
     this.patches = [];
   }
 
+  // Goes on with another picture, of any size (a new renderer fills a table of
+  // noise first, which takes 0.1 s).
+  setScene(cam, bg) {
+    this.cam = cam; this.bg = bg;
+    this.work = Float32Array.from(bg);
+    if (this.chroma) chroma420(this.work, cam.W, cam.H, 0, 0, cam.W - 1, cam.H - 1);
+    this.base = Float32Array.from(this.work);
+    this.patches = []; this.dirty = null; this.dirtyList = [];
+  }
+
   _restore() {
     const W = this.cam.W, work = this.work;
     const all = [...this.patches];

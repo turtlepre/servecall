@@ -255,21 +255,23 @@ section('toss-calib why', () => {
 // ---- rendered pictures ------------------------------------------------------------------
 
 // Pictures at the processing size. The REC background is rendered (about
-// 0.3 s); other poses of the camera re-project it: a turn or a roll about the
+// 0.15 s); other poses of the camera re-project it: a turn or a roll about the
 // camera's centre maps the picture by a homography, and a push maps the
 // ground by one (each pixel's ray meets the court plane and is projected into
 // the REC picture; what lies above the horizon is taken as far away). The
 // line watch and the snap look only at the court near the baseline, where
-// this is exact up to the resampling. The snap's TILT and OFFSET frames are
-// rendered anew. A frame of the empty court is its background plus the
-// renderer's sensor noise; a frame with a body in it goes through TossRenderer.
-const PW = 360, PH = 640;
+// this is exact up to the resampling; above the horizon every picture is the
+// fence's plain colour. The snap's TILT and OFFSET frames are rendered anew. A
+// frame of the empty court is its background plus the renderer's sensor
+// noise; a frame with a body in it goes through TossRenderer.
+const PW = 360, PH = 640, FENCE = [38, 62, 44, 255];
 const pics = new Map();
-function warpBackground(bg0, c0, c1) {
+// c1's picture from row y0 on, taken from c0's (of the same size)
+function warpBackground(bg0, c0, c1, y0) {
   // where each pixel centre of c1 lies in c0's picture, on a grid every 4 px
   // (the map is a homography, smooth away from the horizon) and bilinear between
-  const S = 4, GW = PW / S + 1, GH = PH / S + 1, gu = new Float64Array(GW * GH), gv = new Float64Array(GW * GH), C1 = c1.C;
-  for (let j = 0; j < GH; j++) {
+  const S = 4, { W, H } = c1, GW = W / S + 1, GH = H / S + 1, gu = new Float64Array(GW * GH), gv = new Float64Array(GW * GH), C1 = c1.C;
+  for (let j = Math.floor(y0 / S); j < GH; j++) {
     for (let i = 0; i < GW; i++) {
       const d = c1.ray(i * S + 0.5, j * S + 0.5);
       const P = d[2] < -1e-6 ? [C1[0] - d[0] * C1[2] / d[2], C1[1] - d[1] * C1[2] / d[2], 0] : [c0.C[0] + 1e4 * d[0], c0.C[1] + 1e4 * d[1], c0.C[2] + 1e4 * d[2]];
@@ -277,19 +279,19 @@ function warpBackground(bg0, c0, c1) {
       gu[j * GW + i] = q ? q[0] : -1; gv[j * GW + i] = q ? q[1] : -1;
     }
   }
-  const out = new Float32Array(PW * PH * 3);
-  for (let y = 0; y < PH; y++) {
+  const out = new Float32Array(W * (H - y0) * 3);
+  for (let y = y0; y < H; y++) {
     const j = Math.min(GH - 2, Math.floor(y / S)), fy0 = (y - j * S) / S;
-    for (let x = 0; x < PW; x++) {
+    for (let x = 0; x < W; x++) {
       const i = Math.min(GW - 2, Math.floor(x / S)), fx0 = (x - i * S) / S, k = j * GW + i;
       const w00 = (1 - fx0) * (1 - fy0), w10 = fx0 * (1 - fy0), w01 = (1 - fx0) * fy0, w11 = fx0 * fy0;
       const qu = gu[k] * w00 + gu[k + 1] * w10 + gu[k + GW] * w01 + gu[k + GW + 1] * w11;
       const qv = gv[k] * w00 + gv[k + 1] * w10 + gv[k + GW] * w01 + gv[k + GW + 1] * w11;
-      const u = Math.min(PW - 1.001, Math.max(0, qu - 0.5)), v = Math.min(PH - 1.001, Math.max(0, qv - 0.5));
-      const x0 = Math.floor(u), y0 = Math.floor(v), fx = u - x0, fy = v - y0;
-      const a = (y0 * PW + x0) * 3, b = (y * PW + x) * 3;
+      const u = Math.min(W - 1.001, Math.max(0, qu - 0.5)), v = Math.min(H - 1.001, Math.max(0, qv - 0.5));
+      const u0 = Math.floor(u), v0 = Math.floor(v), fx = u - u0, fy = v - v0;
+      const a = (v0 * W + u0) * 3, b = ((y - y0) * W + x) * 3;
       for (let ch = 0; ch < 3; ch++) {
-        out[b + ch] = (bg0[a + ch] * (1 - fx) + bg0[a + 3 + ch] * fx) * (1 - fy) + (bg0[a + PW * 3 + ch] * (1 - fx) + bg0[a + PW * 3 + 3 + ch] * fx) * fy;
+        out[b + ch] = (bg0[a + ch] * (1 - fx) + bg0[a + 3 + ch] * fx) * (1 - fy) + (bg0[a + W * 3 + ch] * (1 - fx) + bg0[a + W * 3 + 3 + ch] * fx) * fy;
       }
     }
   }
@@ -298,24 +300,31 @@ function warpBackground(bg0, c0, c1) {
 // picture(name, cam full-frame, from = the name of the picture it re-projects, or null: rendered; w, h: landscape)
 function picture(name, cam, from = null, w = PW, h = PH) {
   if (pics.has(name)) return pics.get(name);
-  const pc = cam.atSize(w, h);
-  const bg = from ? warpBackground(pics.get(from).bg, pics.get(from).pc, pc) : renderBackground(pc, 7);
-  const pic = { name, cam, pc, bg, rd: null, roi: { x: 0, y: 0, w, h } };
+  const pc = cam.atSize(w, h), bg = new Float32Array(w * h * 3), above = new Uint8ClampedArray(w * h * 4);
+  let y0 = 0; // the first row that sees the ground
+  while (pc.ray(0, y0)[2] > 0 && pc.ray(w, y0)[2] > 0) y0++;
+  for (let i = 0; i < 3 * w * y0; i++) bg[i] = FENCE[i % 3];
+  for (let i = 0; i < 4 * w * y0; i++) above[i] = FENCE[i % 4];
+  bg.set(from ? warpBackground(pics.get(from).bg, pics.get(from).pc, pc, y0) : renderBackground({ W: w, H: h - y0, C: pc.C, ray: (x, y) => pc.ray(x, y + y0) }, 7), 3 * w * y0);
+  const pic = { name, cam, pc, bg, above: above.subarray(0, 4 * w * y0), roi: { x: 0, y: 0, w, h } };
   pics.set(name, pic);
   return pic;
 }
 const NOISE = (() => { const r = rng(3), a = new Float32Array(1 << 16); for (let i = 0; i < a.length; i++) a[i] = 2.5 * r.gauss(); return a; })();
 const RGBA = new Uint8ClampedArray(PW * PH * 4); // reused: the engine keeps no frame
+let RD = null; // one renderer for all pictures with a body in them
 // a frame of a picture (with body primitives drawn in painter's order)
 function frameOf(pic, t, prims = []) {
   if (prims.length) {
     const c = pic.pc, depth = (p) => dot(c.fwd, sub(p.b ? [(p.a[0] + p.b[0]) / 2, (p.a[1] + p.b[1]) / 2, (p.a[2] + p.b[2]) / 2] : p.a, c.C));
-    if (!pic.rd) pic.rd = new TossRenderer(pic.pc, pic.bg, { noise: 2.5, seed: 3 });
-    return pic.rd.renderScene(pic.roi, t, { ball: [], back: prims.slice().sort((a, b) => depth(b) - depth(a)), front: [] });
+    if (!RD) RD = new TossRenderer(pic.pc, pic.bg, { noise: 2.5, seed: 3 });
+    else if (RD.bg !== pic.bg) RD.setScene(pic.pc, pic.bg);
+    return RD.renderScene(pic.roi, t, { ball: [], back: prims.slice().sort((a, b) => depth(b) - depth(a)), front: [] });
   }
-  const bg = pic.bg;
+  const { bg, above } = pic;
   let j = Math.round(t * 7919) & 0xffff;
-  for (let i = 0, o = 0; i < bg.length; i += 3, o += 4) {
+  RGBA.set(above);
+  for (let i = above.length / 4 * 3, o = above.length; i < bg.length; i += 3, o += 4) {
     RGBA[o] = bg[i] + NOISE[j]; RGBA[o + 1] = bg[i + 1] + NOISE[(j + 1) & 0xffff]; RGBA[o + 2] = bg[i + 2] + NOISE[(j + 2) & 0xffff]; RGBA[o + 3] = 255;
     j = (j + 3) & 0xffff;
   }
@@ -364,14 +373,12 @@ section('set-up protocol', () => {
   // low picture is painted (a white 10 cm band on a plain court, the renderer
   // takes 0.3 s): what counts there is the band's width in it.
   const low = tossCamera({ D: 5.5, Hc: 0.7, pitch: 0 }), painted = new Uint8ClampedArray(PW * PH * 4).fill(255);
-  const pl = low.atSize(PW, PH);
+  const pl = low.atSize(PW, PH), groundY = (x, y) => { const d = pl.ray(x, y); return pl.C[1] - d[1] * pl.C[2] / d[2]; };
   for (let y = 0; y < PH; y++) {
+    const Y0 = groundY(0, y + 0.5), dY = (groundY(PW, y + 0.5) - Y0) / PW; // (linear along a row: the camera is level)
     for (let x = 0; x < PW; x++) {
-      let w = 0;
-      for (const sx of [0.25, 0.75]) { // two samples a pixel, across the line
-        const d = pl.ray(x + sx, y + 0.5);
-        if (d[2] < -1e-6 && Math.abs(pl.C[1] - d[1] * pl.C[2] / d[2] - BASELINE_MID) < 0.05) w += 0.5;
-      }
+      let w = 0; // two samples a pixel, across the line
+      if (y >= PH / 2) for (const sx of [0.25, 0.75]) if (Math.abs(Y0 + dY * (x + sx) - BASELINE_MID) < 0.05) w += 0.5;
       const n = NOISE[(y * PW + x) & 0xffff], o = (y * PW + x) * 4;
       painted[o] = 60 + 175 * w + n; painted[o + 1] = 95 + 140 * w + n; painted[o + 2] = 130 + 105 * w + n;
     }
@@ -454,34 +461,34 @@ function idealCands(sess, pc, t, still) {
   return out;
 }
 
-// A session of rendered frames once a second or every `step` s (the line
-// watch looks every 2 s), the set-up (one tap, snapped; lens height 1.5 m) on
-// the first.
-// o: { pic0, move: { at, pic }, prims(t), setup, reading(t) (after the frame
-// at t), at(pipe, t) (after the frame), ideal: { sess, from } (60 fps of the
-// session's true centres from `from` on, between the rendered frames), until,
+// A session at a frame a second, one in two (`step` s) of them rendered: the
+// line watch looks every 2 s, and the detector is not asked (the balls are
+// `ideal`'s). The set-up (one tap, snapped; lens height 1.5 m) is on the first.
+// o: { pic0, move: { at, pic }, prims(t), setup, reading(t) (once a second,
+// after the frame at t), at(pipe, t) (after the frame), ideal: { sess, from }
+// (60 fps of the session's true centres from `from` on), until,
 // light(rgba, t, cam): the frame in another light (shaded) }
 function watchRun(o) {
-  const cam = o.pic0.cam, T = truthLine(cam);
+  const cam = o.pic0.cam, T = truthLine(cam), { w, h } = o.pic0.roi;
   const pipe = new TossPipeline({ fps: 60 });
   const events = [];
   let cur = [], setupRes = null;
   const still = new Map();
   for (let k = 0; k / 60 <= o.until; k++) {
-    const t = k / 60, rendered = k % (60 * (o.step ?? 1)) === 0;
-    if (!rendered && !(o.ideal && t >= o.ideal.from)) continue;
+    const t = k / 60, second = k % 60 === 0, rendered = k % (60 * (o.step ?? 2)) === 0;
+    if (!second && !(o.ideal && t >= o.ideal.from)) continue;
     const pic = o.move && t >= o.move.at ? o.move.pic : o.pic0;
     let rgba = rendered ? frameOf(pic, t, o.prims ? o.prims(t) : []) : null;
     if (rgba && o.light) rgba = o.light(rgba, t, pic.cam);
     if (k === 0) {
-      setupRes = pipe.setup({ W: cam.W, H: cam.H, frame: { rgba, w: PW, h: PH }, taps: [toXY(T[0])], courtSide: cam.courtSide, sensor: sensorFromCamera(cam), hfov: cam.fovLong, lensHeight: 1.5, ...o.setup });
-      if (o.ideal) pipe.detector.process = () => cur;
+      setupRes = pipe.setup({ W: cam.W, H: cam.H, frame: { rgba, w, h }, taps: [toXY(T[0])], courtSide: cam.courtSide, sensor: sensorFromCamera(cam), hfov: cam.fovLong, lensHeight: 1.5, ...o.setup });
+      pipe.detector.process = () => cur;
     }
     if (o.ideal) cur = t >= o.ideal.from ? idealCands(o.ideal.sess, pic.pc, t, still) : [];
-    const r = pipe.process(t, rgba, PW, PH, { trusted: true });
+    const r = pipe.process(t, rgba, w, h, { trusted: true });
     for (const e of r.events) events.push({ ...e, at: t });
     if (o.at) o.at(pipe, t);
-    if (rendered && o.reading) { const s = o.reading(t); if (s) pipe.setSensor(s); }
+    if (second && o.reading) { const s = o.reading(t); if (s) pipe.setSensor(s); }
   }
   ALL.push(...events);
   const line = events.filter((e) => e.type === 'toss-calib' && e.from === 'line');
@@ -506,7 +513,7 @@ section('line watch', () => {
     const pic = picture(name, rec.moved(mv), 'REC');
     const armedBefore = name === 'push10';
     const { line, events, setupRes } = watchRun({
-      pic0: p0, move: { at, pic }, until: 12, step: 2, ideal: follow ? null : { sess: dropSess, from: 6.5 },
+      pic0: p0, move: { at, pic }, until: 12, ideal: follow ? null : { sess: dropSess, from: 6.5 },
       // the app asked for a drop just before the stop: the first-drop rule is armed
       at: armedBefore ? (pipe, t) => { if (Math.abs(t - 4) < 1e-9) pipe.remeasureHeight(); } : null,
     });
@@ -537,7 +544,7 @@ section('line watch', () => {
     const rolled = tossCamera({ roll: 3 });
     const pic = picture('roll3still', rolled, 'REC');
     const sess = makeTossSession(rng(9), { cam: rolled, aim: false, trials: [{ kind: 'hit', dribbles: 0, at: 3 }, { kind: 'hit', dribbles: 0, at: 6.5 }, { kind: 'hit', dribbles: 0, at: 10 }] });
-    const { line, pipe } = watchRun({ pic0: pic, until: 13, setup: { sensor: null }, ideal: { sess, from: 0 } });
+    const { line, pipe } = watchRun({ pic0: pic, until: 13, step: 1, setup: { sensor: null }, ideal: { sess, from: 0 } });
     const c = pipe.calib;
     check(`line watch: no sensor, a camera rolled 3 deg since before the set-up, the belief refined by flights: no line-watch event`, line.length === 0 && c.rollFrom === 'flights' && Math.abs(c.roll - sensorFromCamera(rolled).roll) < 0.2, `${fmtLine(line)}; roll ${c.roll.toFixed(2)} (${c.rollFrom})`);
   }
@@ -553,7 +560,7 @@ section('line watch', () => {
       if (t < 6) return [0, t < 5 ? lerp(0, 0.7, t - 4) : lerp(0.7, -0.7, t - 5)];
       return [lerp(0, -rec.side * 2, (t - 6) / 3), lerp(-0.7, 0, (t - 6) / 3)];
     };
-    const { line } = watchRun({ pic0: p0, until: 12, step: 2, prims: (t) => (t < 0.5 ? [] : bodyAt(offAt(t))) });
+    const { line } = watchRun({ pic0: p0, until: 12, prims: (t) => (t < 0.5 ? [] : bodyAt(offAt(t))) });
     check(`line watch: a player standing on the line, walking across it and 2 m along it: no line-watch event`, line.length === 0, fmtLine(line));
   }
   // the phone tilted up 12 deg: the tap near the bottom, the watched line runs
@@ -563,7 +570,7 @@ section('line watch', () => {
     const up = rec.moved({ dpitch: 12 });
     const pic = picture('up12', up, 'REC'), turned = picture('up12turn3', up.moved({ dyaw: 3 }), 'REC');
     const trousers = bodyAt([0, 0.2]).map((p) => (p.kind === 'capsule' && p.a[2] < 0.1 ? { ...p, r: 0.075, col: [232, 232, 230] } : p));
-    const { line, setupRes, pipe } = watchRun({ pic0: pic, move: { at: 5, pic: turned }, until: 8, step: 2, prims: (t) => (t < 0.5 || t > 5 ? [] : trousers) });
+    const { line, setupRes, pipe } = watchRun({ pic0: pic, move: { at: 5, pic: turned }, until: 8, prims: (t) => (t < 0.5 || t > 5 ? [] : trousers) });
     check(`line watch: a phone tilted up 12 deg, the server in white trousers standing on the line: no line-watch event, a 3 deg turn stops it`, setupRes.from === 'snap' && line.length === 1 && !line[0].ok && line[0].at > 5, `${setupRes.from} ${fmtLine(line)}`);
     // Somebody stands beside the spot while it is tapped (the search runs up the
     // picture through the legs): a leg is as white as the line in trousers, half
@@ -572,7 +579,7 @@ section('line watch', () => {
     // brightness finds the line, and keeps the word.
     const land = tossCamera('LAND'), wide = picture('land', land, null, PH, PW);
     const bare = { col: [240, 205, 186] }, white = { col: [232, 232, 230], r: 0.075 };
-    const places = [[pic, bare, 0, 0.14], [pic, white, 0, 0.44], [wide, bare, 0, 0.46], [wide, white, 0.2, 0.38]];
+    const places = [[pic, bare, 0, 0.14], [pic, white, 0, 0.44], [wide, bare, 0, 0.46], [wide, white, 0.3, 0.33]];
     const got = places.map(([pi, leg, dx, dy]) => {
       const c = pi.cam, T = truthLine(c), prims = bodyAt([dx, dy]).map((p) => (p.kind === 'capsule' && p.a[2] < 0.1 ? { ...p, ...leg } : p));
       const res = new TossPipeline({ fps: 60 }).setup({ W: c.W, H: c.H, frame: { rgba: frameOf(pi, 0, prims), w: pi.roi.w, h: pi.roi.h }, taps: [toXY(T[0])], courtSide: c.courtSide, sensor: sensorFromCamera(c), hfov: c.fovLong });
@@ -623,8 +630,8 @@ section('line watch', () => {
       { off: -41, v: 2, turn: -0.05, width: 20, dark: [0.37, 0.37, 0.37] },
     ]) {
       const light = (rgba, t, cam) => shaded(rgba, cam, [{ off: off + v * t, width, turn }], dark);
-      still.push(watchRun({ pic0: p0, until: 20, step: 2, light }).line);
-      turned.push(watchRun({ pic0: p0, move: { at: 9, pic: picture('turn3', rec.moved({ dyaw: 3 }), 'REC') }, until: 17, step: 2, light }).line);
+      still.push(watchRun({ pic0: p0, until: 20, light }).line);
+      turned.push(watchRun({ pic0: p0, move: { at: 9, pic: picture('turn3', rec.moved({ dyaw: 3 }), 'REC') }, until: 17, light }).line);
     }
     check(`line watch: a shadow's edge or a strip of sun wandering over the line (20 s each): no line-watch event`, still.every((l) => l.length === 0), still.map(fmtLine).join(' | '));
     check(`line watch: and a 3 deg turn under them stops it within 7 s`, turned.every((l) => l.length === 1 && !l[0].ok && l[0].at > 9 && l[0].at <= 16), turned.map(fmtLine).join(' | '));
