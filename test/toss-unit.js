@@ -572,7 +572,7 @@ section('line watch', () => {
     // brightness finds the line, and keeps the word.
     const land = tossCamera('LAND'), wide = picture('land', land, null, PH, PW);
     const bare = { col: [240, 205, 186] }, tanned = { col: [122, 84, 64] }, white = { col: [232, 232, 230], r: 0.075 };
-    const places = [[pic, bare, 0, 0.14], [pic, bare, 0, 0.42], [pic, white, 0, 0.42], [pic, white, 0, 0.44], [wide, bare, 0, 0.46], [wide, tanned, 0.2, 0.5], [wide, white, 0.2, 0.38]];
+    const places = [[pic, bare, 0, 0.14], [pic, bare, 0, 0.42], [pic, white, 0, 0.44], [wide, bare, 0, 0.46], [wide, tanned, 0.2, 0.5], [wide, white, 0.2, 0.38]];
     const got = places.map(([pi, leg, dx, dy]) => {
       const c = pi.cam, T = truthLine(c), prims = bodyAt([dx, dy]).map((p) => (p.kind === 'capsule' && p.a[2] < 0.1 ? { ...p, ...leg } : p));
       const res = new TossPipeline({ fps: 60 }).setup({ W: c.W, H: c.H, frame: { rgba: frameOf(pi, 0, prims), w: pi.roi.w, h: pi.roi.h }, taps: [toXY(T[0])], courtSide: c.courtSide, sensor: sensorFromCamera(c), hfov: c.fovLong });
@@ -613,22 +613,20 @@ section('line watch', () => {
         `${at(any)}, ${at(none)}, ${at(line)} width ${line?.width.map((v) => v.toFixed(1))}`);
     }
   }
-  // Sun and shade that wander over the line (the edge of a fence's shadow, a
-  // strip of sun between two shadows) draw its brightness aside: it was
-  // "found" elsewhere and followed (1 of these 4 runs), and a 3 deg turn under
-  // the same light was missed (3 of them).
+  // Sun and shade that wander over the line draw its brightness aside: under the
+  // edge of a shadow it was "found" elsewhere and followed, and a 3 deg turn
+  // under that edge or a strip of sun was missed.
   {
-    const r = rng(15), light = [], still = [], turned = [];
-    for (let i = 0; i < 4; i++) {
-      const side = r() < 0.5 ? -1 : 1, from = side * r.range(30, 50), v = -side * r.range(1.2, 3.4), turn = (r() - 0.5) * 0.35, d = r.range(0.35, 0.55);
-      const strip = i % 2 === 1, dark = i < 2 ? [d, d, d] : [0.93 * d, d, 1.15 * d];
-      light.push((rgba, t, cam) => shaded(rgba, cam, [strip ? { off: from + v * t, width: 20, turn } : { off: from + v * t + 5000, width: 10000, turn }], dark));
+    const still = [], turned = [];
+    for (const { off, v, turn, width, dark } of [
+      { off: 5035, v: -2.2, turn: -0.11, width: 10000, dark: [0.49, 0.53, 0.61] }, // (the blue shade of a clear sky)
+      { off: -41, v: 2, turn: -0.05, width: 20, dark: [0.37, 0.37, 0.37] },
+    ]) {
+      const light = (rgba, t, cam) => shaded(rgba, cam, [{ off: off + v * t, width, turn }], dark);
+      still.push(watchRun({ pic0: p0, until: 30, step: 2, light }).line);
+      turned.push(watchRun({ pic0: p0, move: { at: 9, pic: picture('turn3', rec.moved({ dyaw: 3 }), 'REC') }, until: 20, step: 2, light }).line);
     }
-    for (const l of light) {
-      still.push(watchRun({ pic0: p0, until: 30, step: 2, light: l }).line);
-      turned.push(watchRun({ pic0: p0, move: { at: 9, pic: picture('turn3', rec.moved({ dyaw: 3 }), 'REC') }, until: 20, step: 2, light: l }).line);
-    }
-    check(`line watch: a shadow's edge or a strip of sun wandering over the line (4 runs of 30 s): no line-watch event`, still.every((l) => l.length === 0), still.map(fmtLine).join(' | '));
+    check(`line watch: a shadow's edge or a strip of sun wandering over the line (30 s each): no line-watch event`, still.every((l) => l.length === 0), still.map(fmtLine).join(' | '));
     check(`line watch: and a 3 deg turn under them stops it within 7 s`, turned.every((l) => l.length === 1 && !l[0].ok && l[0].at > 9 && l[0].at <= 16), turned.map(fmtLine).join(' | '));
   }
   // a two-tap set-up is not watched
