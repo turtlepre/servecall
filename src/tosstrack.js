@@ -23,7 +23,9 @@
 // pipeline: from Hc once it is known, with the tail's own scale in the
 // rectified picture; before that from the tapped point's ground row, and from
 // it as well (`alt`) while the Hc in use may be far off). Without a geo the
-// tapped point's row is the ground, as in the prototype.
+// tapped point's row is the ground, as in the prototype. While no toss has
+// borne out the Hc in use, a flight that a faster fall goes over into is no
+// toss either: a ball that bounced, by whatever height (_fromFall).
 
 import { fitQuad, posAt, velAt, accOf } from './tossfit.js';
 
@@ -50,6 +52,7 @@ export const TOSS_TRACK = Object.freeze({
   trim: 0.05, // s: the start of a free tail left out of the gate (the hand)
   bounceAfter: 6, bounceWait: 0.35, // points (s) after a drop's bounce
   onRebound: 25, // px: a new track this near the way the last drop rebounded is that ball
+  fallMin: 3, fallNear: 0.3, fallSlack: 0.02, // sightings, m, s: a ball seen coming down, and how near a flight it must meet that one
 });
 
 const DEG = Math.PI / 180;
@@ -79,6 +82,8 @@ export class TossTracker {
     this.period = 1 / 30;
     this.dts = [];
     this.bigHist = [];
+    // how balls were coming down when they were lost, see fallsOf
+    this.falls = [];
   }
 
   // Is a toss being followed, or are we settling after one?
@@ -171,7 +176,35 @@ export class TossTracker {
     // tapped spot: that row is no ground for it (a lob's rebound on the next
     // court would seem to start from a hand).
     const alt = !cl.ok && g.alt && g.alt.lens <= c.maxLens ? this._judge(tr, fIn, f, j0, g.alt) : null;
-    return alt && alt.ok ? alt : cl;
+    const best = alt && alt.ok ? alt : cl;
+    // By then neither height is sure to put a rebound's start near the court: a
+    // ball that bounces hard 1.5-3 m farther away than the tapped spot starts a
+    // hand's height above its row by the rough scale of a short tail, and any
+    // rebound does under a height typed too high. How the ball came there tells.
+    if (g.alt && best.ok && this._fromFall(tr, fIn.i0, f, g.k)) best.ok = false;
+    return best;
+  }
+
+  // Did the ball come up from the court? A bounce takes speed: true when a ball
+  // was seen coming down until at most reboundWindow before the flight f (tr
+  // from its point i0 on) and its fall goes over into the flight, faster there
+  // than the flight goes up. A hand that dips before a toss is far slower.
+  _fromFall(tr, i0, f, k) {
+    const c = this.cfg, P = tr.pts, near = c.fallNear * k, g = 2 * f.y[2];
+    // the flight's first point can be before its tail's: a long rise bends away
+    // from the one parabola
+    let i = i0;
+    while (i > 0) { const q = posAt(f, P[i - 1].t); if (Math.hypot(P[i - 1].x - q[0], P[i - 1].y - q[1]) > near) break; i--; }
+    const t0 = P[i].t;
+    return [...fallsOf(P, i, c.fallMin), ...this.falls].some((q) => {
+      const dt = t0 - q.t;
+      if (!(dt > 0 && dt <= c.reboundWindow)) return false;
+      // under the same gravity they are at one height s after the last sighting
+      const v = velAt(f, q.t)[1], s = (posAt(f, q.t)[1] - q.y) / (q.vy - v);
+      return s >= -c.fallSlack && s <= dt + c.fallSlack
+        && q.vy + g * s > -(v + g * s)
+        && Math.abs(q.x + q.vx * s - posAt(f, q.t + s)[0]) <= near;
+    });
   }
 
   // The same by the heights and the front/back of g (f: the tail's fit from
@@ -227,6 +260,7 @@ export class TossTracker {
 
   // big: the detector's too-big yellow blobs of this frame (full-frame px boxes).
   update(t, cands, big = []) {
+    const prev = this.lastT;
     this._period(t);
     const c = this.cfg, px = this.px;
     const out = [];
@@ -284,6 +318,11 @@ export class TossTracker {
       if (p.tr.pts.length > 150) p.tr.pts.shift();
     }
     cands.forEach((cd, i) => { if (!used.has(i)) this.tracks.push({ id: this.nextId++, born: t, pts: [point(cd)] }); });
+    // a ball that bounces mostly comes up in a new track (its turn is no way
+    // the old one can go on): how it came down is kept, for as long as a flight
+    // may wait for the gate (the settle after a drop)
+    for (const tr of this.tracks) if (tr.pts[tr.pts.length - 1].t === prev) this.falls.push(...fallsOf(tr.pts, tr.pts.length, c.fallMin));
+    while (this.falls.length && this.falls[0].t < t - c.settleDrop - c.reboundWindow) this.falls.shift();
     const keepGap = Math.max(0.1, 3.2 * this.period);
     this.tracks = this.tracks.filter((tr) => t - tr.pts[tr.pts.length - 1].t <= (tr.pts.length === 1 ? 1.6 * this.period : keepGap));
     if (this.tracks.length > c.maxTracks) this.tracks = this.tracks.sort((a, b) => b.pts.length - a.pts.length).slice(0, c.maxTracks);
@@ -702,6 +741,22 @@ export class TossTracker {
       start: T.start,
     };
   }
+}
+
+// How a ball was coming down at the end of the points P[0..n - 1]: [{ t, x, y,
+// vx, vy }], at its last sighting and at the one before (the last can be the
+// first after a bounce, near where the fall would have gone on), each with at
+// least min sightings; [] when it was not.
+function fallsOf(P, n, min) {
+  const out = [];
+  for (let e = n - 1; e >= Math.max(min - 1, n - 2); e--) {
+    const a = P[e];
+    let i = e - 1;
+    while (i > 0 && a.t - P[i].t < 0.03) i--;
+    const b = P[i], d = a.t - b.t;
+    if (d > 0 && a.y > b.y) out.push({ t: a.t, x: a.x, y: a.y, vx: (a.x - b.x) / d, vy: (a.y - b.y) / d });
+  }
+  return out;
 }
 
 // The straight line t -> x through points i0..i1 of P (least squares).
