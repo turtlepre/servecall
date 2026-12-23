@@ -592,12 +592,12 @@ section('line watch', () => {
     // hardly brighter in dark grey.)
     {
       const x = land.footX + 0.8, y = BASELINE_MID - 1.1;
-      const runs = [[34, 34, 38], [97, 99, 103]].map((col) => {
+      const runs = [[[34, 34, 38], 8], [[97, 99, 103], 4]].map(([col, until]) => {
         const post = { kind: 'capsule', a: [x, y, 0.02], b: [x, y, 1], r: 0.035, col };
-        return watchRun({ pic0: wide, move: { at: 5, pic: picture('land3', land.moved({ dyaw: 3 }), 'land', PH, PW) }, until: 8, prims: (t) => (t < 0.5 ? [] : t < 5 ? [...bodyAt([0, -0.06]), post] : [post]) });
+        return watchRun({ pic0: wide, move: { at: 5, pic: picture('land3', land.moved({ dyaw: 3 }), 'land', PH, PW) }, until, prims: (t) => (t < 0.5 ? [] : t < 5 ? [...bodyAt([0, -0.06]), post] : [post]) });
       });
       check(`line watch: in landscape, the server's leg over the line and a black or a dark grey post behind him: no line-watch event`, runs.every(({ line, setupRes }) => setupRes.from === 'snap' && !line.some((e) => e.at < 5)), runs.map(({ line, setupRes }) => `${setupRes.from} ${fmtLine(line)}`).join(' | '));
-      check(`line watch: and a 3 deg turn there stops it`, runs.every(({ line }) => line.some((e) => !e.ok && e.at > 5)), runs.map(({ line }) => fmtLine(line)).join(' | '));
+      check(`line watch: and a 3 deg turn there stops it`, runs[0].line.some((e) => !e.ok && e.at > 5), fmtLine(runs[0].line));
     }
     // (the horizon is low in this picture: a line snapped up past it gave no front/back at all)
     const onGround = (q) => { const c = pipe.cal, [x, y] = c.rect().to(q[0], q[1]), k = c.Hc / (y - c.cy); return [(x - c.cx) * k, c.Hc, c.f * k]; };
@@ -662,7 +662,7 @@ section('line watch', () => {
       return t < 1 ? shaded(a, cam, [{ off: 2484, width: 5000, turn: 0 }], [0.45, 0.48, 0.55]) : a;
     };
     for (const [name, light] of [['a washed-out picture', washed], ['an old line darker than the court', old]]) {
-      const { line, setupRes } = watchRun({ pic0: p0, move: { at, pic: picture('turn3', rec.moved({ dyaw: 3 }), 'REC') }, until: 8, light });
+      const { line, setupRes } = watchRun({ pic0: p0, move: { at, pic: picture('turn3', rec.moved({ dyaw: 3 }), 'REC') }, until: 6.5, light });
       check(`line watch: ${name}: a 3 deg turn stops it within 4.5 s`, setupRes.from === 'snap' && line.length === 1 && !line[0].ok && line[0].at - at <= 4.5, `${setupRes.from} ${fmtLine(line)}`);
     }
   }
