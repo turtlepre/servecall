@@ -139,11 +139,15 @@ export class TossPipeline {
     // as wide at both ends and runs into the line when it stands close, so the
     // narrow windows come first, and what is found must widen toward the phone
     // about as fast as a line does (its vanishing point is 2 n s px up from the tap).
+    // And there what brightness finds keeps the word if it is such a line itself.
     const least = found ? Math.max(0.3, Math.min(0.4, 1.5 * found.paint)) : 0.4, grow = len / (2 * n * s);
     const isLine = ({ paint, width: [w0, w1] }) => { const g = (w1 - w0) / w0 / grow; return paint > least && g > 0.5 && g < 1.6; };
+    const keep = len < 0 && found && isLine(found);
     for (const r of [20, 32]) for (const white of WHITE) {
       const line = look(r, white);
-      if (line && isLine(line)) return { ...(found && sameLine(found, line) ? found : line), white, paint: line.paint };
+      if (!line || !isLine(line)) continue;
+      const same = found && sameLine(found, line);
+      if (same || !keep) return { ...(same ? found : line), white, paint: line.paint };
     }
     return found;
   }
