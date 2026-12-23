@@ -586,6 +586,15 @@ section('line watch', () => {
       return { at: `${pi.name} ${dx}/${dy}`, cm: res.from === 'snap' ? 100 * distToLine(T[0], res.line) * c.D / c.f : Infinity };
     });
     check(`side-view snap, a phone tilted up 12 deg or in landscape, a leg beside the line or on it: the line within 1.5 cm at the spot`, got.every((g) => g.cm < 1.5), got.filter((g) => !(g.cm < 1.5)).map((g) => `${g.at} m: ${g.cm.toFixed(1)} cm`).join(', '));
+    // The server's leg hides the line, and a black post stands behind him: as
+    // colourless as the line and about as wide, it was taken for the line moved
+    // there, though the phone had not. (It is darker than the court beside it.)
+    {
+      const x = land.footX + 0.8, y = BASELINE_MID - 1.1, post = { kind: 'capsule', a: [x, y, 0.02], b: [x, y, 1], r: 0.035, col: [34, 34, 38] };
+      const { line, setupRes } = watchRun({ pic0: wide, move: { at: 5, pic: picture('land3', land.moved({ dyaw: 3 }), 'land', PH, PW) }, until: 8, prims: (t) => (t < 0.5 ? [] : t < 5 ? [...bodyAt([0, -0.06]), post] : [post]) });
+      check(`line watch: in landscape, the server's leg over the line and a black post behind him: no line-watch event`, setupRes.from === 'snap' && !line.some((e) => e.at < 5), `${setupRes.from} ${fmtLine(line)}`);
+      check(`line watch: and a 3 deg turn there stops it`, line.some((e) => !e.ok && e.at > 5), fmtLine(line));
+    }
     // (the horizon is low in this picture: a line snapped up past it gave no front/back at all)
     const onGround = (q) => { const c = pipe.cal, [x, y] = c.rect().to(q[0], q[1]), k = c.Hc / (y - c.cy); return [(x - c.cx) * k, c.Hc, c.f * k]; };
     const off = [-0.6, 0, 0.6].map((u) => pipe.cal.frontBack(onGround(up.project([up.footX + u, BASELINE_MID, 0]))));
