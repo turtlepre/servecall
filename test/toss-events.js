@@ -3,7 +3,8 @@
 //   node test/toss-events.js           every scene at 30 and 60 fps (test:toss)
 //   node test/toss-events.js --quick   a few scenes at 60 fps (npm test)
 //   options: --only NAME[,NAME], --fps F, --seed N (5), --verbose
-// Without --seed the scenes lob and side35 also run the seeds that once failed.
+// Without --seed the scenes lob, lens15, wrongHeight and side35 also run seeds
+// that once failed.
 //
 // The detector is replaced by each ball's projected centre plus pixel noise
 // (stroke-events.js's pattern): a ball is seen when at least half of it is
@@ -570,9 +571,14 @@ export const SCENES = [
     run(name, fps) {
       // the toss after the drop is hit 0.2 s after its apex, so that its apex
       // height shows the camera height in use, not a hit before the apex
-      const out = scene({ fps, setup: { lensHeight: 1.65 }, sess: { trials: [{ kind: 'hit', dribbles: 0 }, { kind: 'drop', calib: true, dribbles: 0, rise: 1.2, apexY: 0.2, xOff: 0, vx: 0 }, { kind: 'hit', dribbles: 0, dtc: 0.2 }, { kind: 'hit', dribbles: 0 }] } });
-      checkScene(name, out, { fps, expect: (row) => (row.tr.calib ? { type: 'toss', kind: 'drop' } : asKind(row)), calibs: [{ from: 'entered', ok: true, n: 0, prev: null }, { from: 'drop', ok: true, n: 1, prev: 'entered', why: null }] });
-      nextUsesDrop(name, out, 1.65);
+      // (10680: the first toss, hit 4 ms before its apex, puts the roll 1.8 deg
+      // off. The drop after it sets that right, and the sensor is not blamed.)
+      for (const seed of seeds(10680)) {
+        const label = named(name, seed);
+        const out = scene({ fps, seed, setup: { lensHeight: 1.65 }, sess: { trials: [{ kind: 'hit', dribbles: 0 }, { kind: 'drop', calib: true, dribbles: 0, rise: 1.2, apexY: 0.2, xOff: 0, vx: 0 }, { kind: 'hit', dribbles: 0, dtc: 0.2 }, { kind: 'hit', dribbles: 0 }] } });
+        checkScene(label, out, { fps, expect: (row) => (row.tr.calib ? { type: 'toss', kind: 'drop' } : asKind(row)), calibs: [{ from: 'entered', ok: true, n: 0, prev: null }, { from: 'drop', ok: true, n: 1, prev: 'entered', why: null }] });
+        nextUsesDrop(label, out, 1.65);
+      }
     },
   },
   {

@@ -555,10 +555,17 @@ export class TossPipeline {
       }
     }
     if (c.sensor && !c.disagreed.roll) {
-      const fl = c.flightRoll();
-      if (fl !== null && Math.abs(fl - c.sensor.roll) > M.disagree) {
-        c.disagreed.roll = true; c.rollFrom = 'flights'; c._rollBelief(); why = 'disagree';
-        h = dropHeight(c, d, sigma, c.pitch, rollOf()) || h;
+      const off = (r) => Math.abs(r - c.sensor.roll) > M.disagree, fl = c.flightRoll();
+      if (fl !== null && off(fl)) {
+        if (own && !off(fr.r)) {
+          // This drop agrees with the reading: the toss before it was off, not
+          // the sensor (one hit at its apex shows only its way up, and can put
+          // the roll 2 deg wrong). The belief starts again from the drop.
+          c.flights = [c.pendingRoll]; c.pendingRoll = null; c._rollBelief();
+        } else {
+          c.disagreed.roll = true; c.rollFrom = 'flights'; c._rollBelief(); why = 'disagree';
+          h = dropHeight(c, d, sigma, c.pitch, rollOf()) || h;
+        }
       }
     }
     const wasArmed = armed;
