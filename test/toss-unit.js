@@ -459,7 +459,8 @@ function idealCands(sess, pc, t, still) {
 // the first.
 // o: { pic0, move: { at, pic }, prims(t), setup, reading(t) (after the frame
 // at t), at(pipe, t) (after the frame), ideal: { sess, from } (60 fps of the
-// session's true centres from `from` on, between the rendered frames), until }
+// session's true centres from `from` on, between the rendered frames), until,
+// light(rgba, t, cam): the frame in another light (shaded) }
 function watchRun(o) {
   const cam = o.pic0.cam, T = truthLine(cam);
   const pipe = new TossPipeline({ fps: 60 });
@@ -470,7 +471,8 @@ function watchRun(o) {
     const t = k / 60, rendered = k % (60 * (o.step ?? 1)) === 0;
     if (!rendered && !(o.ideal && t >= o.ideal.from)) continue;
     const pic = o.move && t >= o.move.at ? o.move.pic : o.pic0;
-    const rgba = rendered ? frameOf(pic, t, o.prims ? o.prims(t) : []) : null;
+    let rgba = rendered ? frameOf(pic, t, o.prims ? o.prims(t) : []) : null;
+    if (rgba && o.light) rgba = o.light(rgba, t, pic.cam);
     if (k === 0) {
       setupRes = pipe.setup({ W: cam.W, H: cam.H, frame: { rgba, w: PW, h: PH }, taps: [toXY(T[0])], courtSide: cam.courtSide, sensor: sensorFromCamera(cam), hfov: cam.fovLong, lensHeight: 1.5, ...o.setup });
       if (o.ideal) pipe.detector.process = () => cur;
@@ -610,6 +612,24 @@ section('line watch', () => {
         Math.abs(any?.a[0] - 199.5) < 0.1 && none === null && Math.abs(line?.a[0] - 180.5) < 0.1 && Math.abs(line.tint - 1) < 0.01 && Math.abs(line.width[0] - 12) < 1 && Math.abs(line.width[1] - 5) < 1,
         `${at(any)}, ${at(none)}, ${at(line)} width ${line?.width.map((v) => v.toFixed(1))}`);
     }
+  }
+  // Sun and shade that wander over the line (the edge of a fence's shadow, a
+  // strip of sun between two shadows) draw its brightness aside: it was
+  // "found" elsewhere and followed (1 of these 4 runs), and a 3 deg turn under
+  // the same light was missed (3 of them).
+  {
+    const r = rng(15), light = [], still = [], turned = [];
+    for (let i = 0; i < 4; i++) {
+      const side = r() < 0.5 ? -1 : 1, from = side * r.range(30, 50), v = -side * r.range(1.2, 3.4), turn = (r() - 0.5) * 0.35, d = r.range(0.35, 0.55);
+      const strip = i % 2 === 1, dark = i < 2 ? [d, d, d] : [0.93 * d, d, 1.15 * d];
+      light.push((rgba, t, cam) => shaded(rgba, cam, [strip ? { off: from + v * t, width: 20, turn } : { off: from + v * t + 5000, width: 10000, turn }], dark));
+    }
+    for (const l of light) {
+      still.push(watchRun({ pic0: p0, until: 30, step: 2, light: l }).line);
+      turned.push(watchRun({ pic0: p0, move: { at: 9, pic: picture('turn3', rec.moved({ dyaw: 3 }), 'REC') }, until: 20, step: 2, light: l }).line);
+    }
+    check(`line watch: a shadow's edge or a strip of sun wandering over the line (4 runs of 30 s): no line-watch event`, still.every((l) => l.length === 0), still.map(fmtLine).join(' | '));
+    check(`line watch: and a 3 deg turn under them stops it within 7 s`, turned.every((l) => l.length === 1 && !l[0].ok && l[0].at > 9 && l[0].at <= 16), turned.map(fmtLine).join(' | '));
   }
   // a two-tap set-up is not watched
   {
