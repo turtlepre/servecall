@@ -3,17 +3,19 @@
 //   node test/toss-events.js           every scene at 30 and 60 fps (test:toss)
 //   node test/toss-events.js --quick   a few scenes at 60 fps (npm test)
 //   options: --only NAME[,NAME], --fps F, --seed N (5), --verbose
-// Without --seed the scenes lob and side35 also run the seeds that once failed.
+// Without --seed the scenes lob, lens15, wrongHeight and side35 also run seeds
+// that once failed.
 //
 // The detector is replaced by each ball's projected centre plus pixel noise
 // (stroke-events.js's pattern): a ball is seen when at least half of it is
-// visible, inside the picture, and not still for 0.6 s (the background median
-// absorbs a ball at rest). This checks the event logic over sessions of
-// tosses (tosssim.js): event types, kinds and `why`, no serve event before a
-// toss, exactly one serve event per gated toss (none for a drop while Hc is
-// unknown, none for a toss more than 3 m off), the order, `prev` and `n` of
-// `toss-calib`, apex time within 5 ms and contact time within half a frame
-// period. No pixels are passed, so the line watch is toss-unit's.
+// visible (of a ball just caught, a tenth), inside the picture, and not still
+// for 0.6 s (the background median absorbs a ball at rest). This checks the
+// event logic over sessions of tosses (tosssim.js): event types, kinds and
+// `why`, no serve event before a toss, exactly one serve event per gated toss
+// (none for a drop while Hc is unknown, none for a toss more than 3 m off),
+// the order, `prev` and `n` of `toss-calib`, apex time within 5 ms and contact
+// time within half a frame period. No pixels are passed, so the line watch is
+// toss-unit's.
 // (How well the ball is found in a picture is for toss-accuracy.js.)
 
 import { rng, BALL_R } from './sim.js';
@@ -124,7 +126,10 @@ export function scene({ cam = 'REC', fps = 60, sess: so = {}, setup = {}, sigma 
       balls.push({ id: p.front ? 'pocket' : 'second', q, vis: visibleShare(pc, p.a, prims.filter((o) => o !== p)) });
     }
     for (const b of balls) {
-      if (!b.q || b.vis < 0.5) continue;
+      // (More than half of a ball lies behind the hand that caught it when the
+      // player is tall. The detector finds what is left: in rendered catches of
+      // players from 1.65 to 1.95 m all 1,584 sightings, 0.1 to 0.8 visible.)
+      if (!b.q || b.vis < (b.phase === 'caught' ? 0.1 : 0.5)) continue;
       const [x, y, d] = b.q;
       if (x < 0 || x >= w || y < 0 || y >= h) continue;
       if (hide && hide(t, b, sess)) continue;
@@ -566,9 +571,14 @@ export const SCENES = [
     run(name, fps) {
       // the toss after the drop is hit 0.2 s after its apex, so that its apex
       // height shows the camera height in use, not a hit before the apex
-      const out = scene({ fps, setup: { lensHeight: 1.65 }, sess: { trials: [{ kind: 'hit', dribbles: 0 }, { kind: 'drop', calib: true, dribbles: 0, rise: 1.2, apexY: 0.2, xOff: 0, vx: 0 }, { kind: 'hit', dribbles: 0, dtc: 0.2 }, { kind: 'hit', dribbles: 0 }] } });
-      checkScene(name, out, { fps, expect: (row) => (row.tr.calib ? { type: 'toss', kind: 'drop' } : asKind(row)), calibs: [{ from: 'entered', ok: true, n: 0, prev: null }, { from: 'drop', ok: true, n: 1, prev: 'entered', why: null }] });
-      nextUsesDrop(name, out, 1.65);
+      // (10680: the first toss, hit 4 ms before its apex, puts the roll 1.8 deg
+      // off. The drop after it sets that right, and the sensor is not blamed.)
+      for (const seed of seeds(10680)) {
+        const label = named(name, seed);
+        const out = scene({ fps, seed, setup: { lensHeight: 1.65 }, sess: { trials: [{ kind: 'hit', dribbles: 0 }, { kind: 'drop', calib: true, dribbles: 0, rise: 1.2, apexY: 0.2, xOff: 0, vx: 0 }, { kind: 'hit', dribbles: 0, dtc: 0.2 }, { kind: 'hit', dribbles: 0 }] } });
+        checkScene(label, out, { fps, expect: (row) => (row.tr.calib ? { type: 'toss', kind: 'drop' } : asKind(row)), calibs: [{ from: 'entered', ok: true, n: 0, prev: null }, { from: 'drop', ok: true, n: 1, prev: 'entered', why: null }] });
+        nextUsesDrop(label, out, 1.65);
+      }
     },
   },
   {

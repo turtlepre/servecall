@@ -31,7 +31,7 @@ const KINDS = { contact: 'hit', catch: 'catch', drop: 'drop', unknown: 'unknown'
 // Ranges of whiteness for the baseline (snapSideLine's `white`): for its shaded
 // parts under a blue sky; for a pale court.
 const WHITE = Object.freeze([[0.5, 0.75], [0.7, 1]]);
-const WATCH = Object.freeze({ every: 2, near: 40, shift: 4, agree: 3, follow: 12, tint: 0.15, drift: 0.05 }); // s, px at 1280, shares of blue over red
+const WATCH = Object.freeze({ every: 2, near: 40, shift: 4, agree: 3, follow: 12, tint: 0.15, drift: 0.05, bright: 1.3 }); // s, px at 1280, shares of blue over red, times its darker side
 
 // Do two looks (snapSideLine) find one line? In even light its brightness and
 // its whiteness put it up to a tenth of its width apart, at either end.
@@ -555,10 +555,17 @@ export class TossPipeline {
       }
     }
     if (c.sensor && !c.disagreed.roll) {
-      const fl = c.flightRoll();
-      if (fl !== null && Math.abs(fl - c.sensor.roll) > M.disagree) {
-        c.disagreed.roll = true; c.rollFrom = 'flights'; c._rollBelief(); why = 'disagree';
-        h = dropHeight(c, d, sigma, c.pitch, rollOf()) || h;
+      const off = (r) => Math.abs(r - c.sensor.roll) > M.disagree, fl = c.flightRoll();
+      if (fl !== null && off(fl)) {
+        if (own && !off(fr.r)) {
+          // This drop agrees with the reading: the toss before it was off, not
+          // the sensor (one hit at its apex shows only its way up, and can put
+          // the roll 2 deg wrong). The belief starts again from the drop.
+          c.flights = [c.pendingRoll]; c.pendingRoll = null; c._rollBelief();
+        } else {
+          c.disagreed.roll = true; c.rollFrom = 'flights'; c._rollBelief(); why = 'disagree';
+          h = dropHeight(c, d, sigma, c.pitch, rollOf()) || h;
+        }
       }
     }
     const wasArmed = armed;
@@ -627,14 +634,15 @@ export class TossPipeline {
     // Sun and shade that wander over the line draw its brightness aside, as at
     // the set-up: where its whiteness finds it in place it has not moved, and
     // where that finds paint elsewhere it has moved there. Where that finds
-    // neither, its brightness counts. (Over the whole picture whiteness alone is
-    // asked: that look is the longest, and brightness finds nothing there that it
-    // does not.)
+    // neither, its brightness counts. (Paint is brighter than its darker side:
+    // a black racket or post beside the leg that hides the line is as colourless
+    // as the line. Over the whole picture whiteness alone is asked: that look is
+    // the longest, and brightness finds nothing there that it does not.)
     const look = (o) => {
       const now = white && o.wide ? null : at(o);
       if (now?.still || !white) return now;
       const line = at({ ...o, white });
-      return line && (line.still || (line.sn.paint > 0.5 * paint && !(now && sameLine(now.sn, line.sn)))) ? line : now;
+      return line && (line.still || (line.sn.paint > 0.5 * paint && line.sn.bright > WATCH.bright && !(now && sameLine(now.sn, line.sn)))) ? line : now;
     };
     let now = look(near), whole = false;
     if (!now?.still) {
