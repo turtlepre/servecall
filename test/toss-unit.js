@@ -321,6 +321,23 @@ function frameOf(pic, t, prims = []) {
   }
   return RGBA;
 }
+// Sun and shade on a frame of a picture (below the horizon of a level phone; the
+// frame is changed in place): sun in the strips, { off, width: full-picture px
+// from the spot, turn: rad from the line's direction }, and `dark` (the shares of
+// red, green and blue) elsewhere.
+function shaded(rgba, cam, strips, dark) {
+  const k = cam.W / PW, [A, B] = truthLine(cam), th = Math.atan2(B[1] - A[1], B[0] - A[0]), shade = new Uint8Array(PW);
+  for (let y = PH / 2; y < PH; y++) {
+    shade.fill(1);
+    for (const { off, width, turn } of strips) { // the stretch of this row that it crosses (its edges are never level)
+      const nx = -Math.sin(th + turn), u = off - ((y + 0.5) * k - A[1]) * Math.cos(th + turn), x = (v) => (v / nx + A[0]) / k - 0.5;
+      const p = x(u - width / 2), q = x(u + width / 2);
+      shade.fill(0, Math.max(0, Math.ceil(Math.min(p, q))), Math.max(0, Math.floor(Math.max(p, q)) + 1));
+    }
+    for (let x = 0, o = y * PW * 4; x < PW; x++, o += 4) if (shade[x]) { rgba[o] *= dark[0]; rgba[o + 1] *= dark[1]; rgba[o + 2] *= dark[2]; }
+  }
+  return rgba;
+}
 const toXY = (q) => ({ x: q[0], y: q[1] });
 // distance of a point [x, y] from the line through two { x, y }
 const distToLine = (q, L) => {
@@ -367,6 +384,28 @@ section('set-up protocol', () => {
     });
     check(`side-view snap, ${name}: a tap ${dx.includes(0) ? 'on the line and ' : ''}${Math.max(...dx)} px beside it finds the centre line within 1 px`,
       got.every((g) => g.from === 'snap' && g.off <= 1), got.map((g) => `${g.d}: ${g.from} ${g.off.toFixed(2)} px`).join(', '));
+  }
+  // Sun and shade beside the line and across it. A strip of sun is as straight
+  // and as bright as the line itself, and a half-lit line's middle lies in its
+  // lit half: by brightness alone the line was more than 2.5 cm off in 13 of
+  // these 48 (up to 14 cm) and not found in 2.
+  {
+    const N = 24, r = rng(11), side = () => (r() < 0.5 ? -1 : 1), turn = (a) => (r() - 0.5) * a;
+    const LIGHT = {
+      'a strip of sun beside it': () => [{ off: side() * r.range(30, 50), width: r.range(14, 26), turn: turn(0.35) }],
+      'sun through a tree': () => Array.from({ length: 6 }, () => ({ off: r.range(-150, 150), width: r.range(10, 60), turn: turn(1.6) })),
+    };
+    for (const [label, strips] of Object.entries(LIGHT)) {
+      const off = [];
+      for (let i = 0; i < N; i++) {
+        const cam = tossCamera(['REC', 'TILT'][i % 2]), T = truthLine(cam), d = r.range(0.35, 0.55);
+        const rgba = shaded(frameOf(picture(['REC', 'TILT'][i % 2]), 0), cam, strips(), i % 4 < 2 ? [d, d, d] : [0.93 * d, d, 1.15 * d]); // (half of them the blue shade of a clear sky)
+        const res = new TossPipeline({ fps: 60 }).setup({ W: cam.W, H: cam.H, frame: { rgba, w: PW, h: PH }, taps: [toXY(T[0])], courtSide: cam.courtSide, sensor: sensorFromCamera(cam), hfov: cam.fovLong });
+        off.push(res.from === 'snap' ? 100 * distToLine(T[0], res.line) * cam.D / cam.f : Infinity);
+      }
+      off.sort((a, b) => a - b);
+      check(`side-view snap, ${label} (${N} pictures): the line within 2.5 cm at the spot`, off[N - 1] < 2.5, `median ${off[N >> 1].toFixed(1)}, most ${off[N - 1].toFixed(1)} cm, over 2.5 cm ${off.filter((v) => v > 2.5).length}, not found ${off.filter((v) => v === Infinity).length}`);
+    }
   }
   const cam = tossCamera('REC');
   const T = truthLine(cam);
