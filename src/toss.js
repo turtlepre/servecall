@@ -28,7 +28,14 @@ import { snapSideLine } from './snap.js';
 
 const OUT_LONG = 640; // the processing size's long side
 const KINDS = { contact: 'hit', catch: 'catch', drop: 'drop', unknown: 'unknown', lost: null };
+// Ranges of whiteness for the baseline (snapSideLine's `white`): for its shaded
+// parts under a blue sky; for a pale court.
+const WHITE = Object.freeze([[0.5, 0.75], [0.7, 1]]);
 const WATCH = Object.freeze({ every: 2, near: 40, shift: 4, agree: 3, follow: 12, tint: 0.15, drift: 0.05 }); // s, px at 1280, shares of blue over red
+
+// Do two looks (snapSideLine) find one line? In even light its brightness and
+// its whiteness put it up to a tenth of its width apart, at either end.
+const sameLine = (p, q) => ['a', 'b'].every((e, k) => Math.hypot(p[e][0] - q[e][0], p[e][1] - q[e][1]) < 0.15 * Math.max(4, q.width[k]));
 
 export class TossPipeline {
   constructor({ fps = 60, view = 'side', cam = 0 } = {}) {
@@ -119,8 +126,30 @@ export class TossPipeline {
     // m: 40 of 640 px): when nothing is found, one more look, in a wider one.
     // Without a line the player taps it twice, which costs the line watch and
     // some front/back (over 6 cm in one toss of ten, for a finger 0.8 mm off).
-    const look = (r) => snapSideLine(img, tapS, b, { radius: r * Math.max(img.width, img.height) / OUT_LONG, sweep: 20 });
-    return look(20) ?? look(32);
+    const look = (r, white = null) => snapSideLine(img, tapS, b, { radius: r * Math.max(img.width, img.height) / OUT_LONG, sweep: 20, white });
+    const found = look(20) ?? look(32);
+    // In sun and shade brightness misleads: a strip of sun on the court is as
+    // straight and as bright as the line, and the middle of a half-lit line is
+    // drawn to its lit half (one simulated set-up in seven was 3-48 cm off).
+    // Whiteness knows neither: where it puts the line elsewhere it has the word,
+    // if what it finds is paint. A court without colour is as white as its lines;
+    // there brightness alone finds them.
+    //   A leg is half white too, and somebody may stand at the spot, where the
+    // look runs up the picture in landscape or with the phone tilted up. A leg is
+    // as wide at both ends and runs into the line when it stands close, so the
+    // narrow windows come first, and what is found must widen toward the phone
+    // about as fast as a line does (its vanishing point is 2 n s px up from the tap).
+    // And there what brightness finds keeps the word if it is such a line itself.
+    const least = found ? Math.max(0.3, Math.min(0.4, 1.5 * found.paint)) : 0.4, grow = len / (2 * n * s);
+    const isLine = ({ paint, width: [w0, w1] }) => { const g = (w1 - w0) / w0 / grow; return paint > least && g > 0.5 && g < 1.6; };
+    const keep = len < 0 && found && isLine(found);
+    for (const r of [20, 32]) for (const white of WHITE) {
+      const line = look(r, white);
+      if (!line || !isLine(line)) continue;
+      const same = found && sameLine(found, line);
+      if (same || !keep) return { ...(same ? found : line), white, paint: line.paint };
+    }
+    return found;
   }
 
   setSensor(sensor) {
