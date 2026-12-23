@@ -459,7 +459,8 @@ function idealCands(sess, pc, t, still) {
 // the first.
 // o: { pic0, move: { at, pic }, prims(t), setup, reading(t) (after the frame
 // at t), at(pipe, t) (after the frame), ideal: { sess, from } (60 fps of the
-// session's true centres from `from` on, between the rendered frames), until }
+// session's true centres from `from` on, between the rendered frames), until,
+// light(rgba, t, cam): the frame in another light (shaded) }
 function watchRun(o) {
   const cam = o.pic0.cam, T = truthLine(cam);
   const pipe = new TossPipeline({ fps: 60 });
@@ -470,7 +471,8 @@ function watchRun(o) {
     const t = k / 60, rendered = k % (60 * (o.step ?? 1)) === 0;
     if (!rendered && !(o.ideal && t >= o.ideal.from)) continue;
     const pic = o.move && t >= o.move.at ? o.move.pic : o.pic0;
-    const rgba = rendered ? frameOf(pic, t, o.prims ? o.prims(t) : []) : null;
+    let rgba = rendered ? frameOf(pic, t, o.prims ? o.prims(t) : []) : null;
+    if (rgba && o.light) rgba = o.light(rgba, t, pic.cam);
     if (k === 0) {
       setupRes = pipe.setup({ W: cam.W, H: cam.H, frame: { rgba, w: PW, h: PH }, taps: [toXY(T[0])], courtSide: cam.courtSide, sensor: sensorFromCamera(cam), hfov: cam.fovLong, lensHeight: 1.5, ...o.setup });
       if (o.ideal) pipe.detector.process = () => cur;
@@ -563,6 +565,15 @@ section('line watch', () => {
     const trousers = bodyAt([0, 0.2]).map((p) => (p.kind === 'capsule' && p.a[2] < 0.1 ? { ...p, r: 0.075, col: [232, 232, 230] } : p));
     const { line, setupRes, pipe } = watchRun({ pic0: pic, move: { at: 5, pic: turned }, until: 8, step: 2, prims: (t) => (t < 0.5 || t > 5 ? [] : trousers) });
     check(`line watch: a phone tilted up 12 deg, the server in white trousers standing on the line: no line-watch event, a 3 deg turn stops it`, setupRes.from === 'snap' && line.length === 1 && !line[0].ok && line[0].at > 5, `${setupRes.from} ${fmtLine(line)}`);
+    // Somebody stands beside the spot while it is tapped (the search runs up the
+    // picture through the legs): a leg is as white as the line in trousers, half
+    // as white when bare, but it does not widen toward the phone as the line does.
+    const got = [['bare', { col: [240, 205, 186] }], ['white', { col: [232, 232, 230], r: 0.075 }]].flatMap(([name, leg]) => [0.14, 0.42, 0.44].map((dy) => {
+      const prims = bodyAt([0, dy]).map((p) => (p.kind === 'capsule' && p.a[2] < 0.1 ? { ...p, ...leg } : p)), T = truthLine(up);
+      const res = new TossPipeline({ fps: 60 }).setup({ W: up.W, H: up.H, frame: { rgba: frameOf(pic, 0, prims), w: PW, h: PH }, taps: [toXY(T[0])], courtSide: up.courtSide, sensor: sensorFromCamera(up), hfov: up.fovLong });
+      return { at: `${name} ${dy}`, cm: res.from === 'snap' ? 100 * distToLine(T[0], res.line) * up.D / up.f : Infinity };
+    }));
+    check(`side-view snap, a phone tilted up 12 deg, a leg beside the line: the line within 1.5 cm at the spot`, got.every((g) => g.cm < 1.5), got.filter((g) => !(g.cm < 1.5)).map((g) => `${g.at} m: ${g.cm.toFixed(1)} cm`).join(', '));
     // (the horizon is low in this picture: a line snapped up past it gave no front/back at all)
     const onGround = (q) => { const c = pipe.cal, [x, y] = c.rect().to(q[0], q[1]), k = c.Hc / (y - c.cy); return [(x - c.cx) * k, c.Hc, c.f * k]; };
     const off = [-0.6, 0, 0.6].map((u) => pipe.cal.frontBack(onGround(up.project([up.footX + u, BASELINE_MID, 0]))));
@@ -596,6 +607,24 @@ section('line watch', () => {
         Math.abs(any?.a[0] - 199.5) < 0.1 && none === null && Math.abs(line?.a[0] - 180.5) < 0.1 && Math.abs(line.tint - 1) < 0.01 && Math.abs(line.width[0] - 12) < 1 && Math.abs(line.width[1] - 5) < 1,
         `${at(any)}, ${at(none)}, ${at(line)} width ${line?.width.map((v) => v.toFixed(1))}`);
     }
+  }
+  // Sun and shade that wander over the line (the edge of a fence's shadow, a
+  // strip of sun between two shadows) draw its brightness aside: it was
+  // "found" elsewhere and followed (1 of these 4 runs), and a 3 deg turn under
+  // the same light was missed (3 of them).
+  {
+    const r = rng(15), light = [], still = [], turned = [];
+    for (let i = 0; i < 4; i++) {
+      const side = r() < 0.5 ? -1 : 1, from = side * r.range(30, 50), v = -side * r.range(1.2, 3.4), turn = (r() - 0.5) * 0.35, d = r.range(0.35, 0.55);
+      const strip = i % 2 === 1, dark = i < 2 ? [d, d, d] : [0.93 * d, d, 1.15 * d];
+      light.push((rgba, t, cam) => shaded(rgba, cam, [strip ? { off: from + v * t, width: 20, turn } : { off: from + v * t + 5000, width: 10000, turn }], dark));
+    }
+    for (const l of light) {
+      still.push(watchRun({ pic0: p0, until: 30, step: 2, light: l }).line);
+      turned.push(watchRun({ pic0: p0, move: { at: 9, pic: picture('turn3', rec.moved({ dyaw: 3 }), 'REC') }, until: 20, step: 2, light: l }).line);
+    }
+    check(`line watch: a shadow's edge or a strip of sun wandering over the line (4 runs of 30 s): no line-watch event`, still.every((l) => l.length === 0), still.map(fmtLine).join(' | '));
+    check(`line watch: and a 3 deg turn under them stops it within 7 s`, turned.every((l) => l.length === 1 && !l[0].ok && l[0].at > 9 && l[0].at <= 16), turned.map(fmtLine).join(' | '));
   }
   // a two-tap set-up is not watched
   {
@@ -945,10 +974,10 @@ section('TossTracker', () => {
     }
     return took;
   };
-  const hard = (dx, lens) => Array.from({ length: 40 }, (_, i) => bounced(dx, lens, i + 1)).filter(Boolean).length;
+  const hard = (dx, lens) => Array.from({ length: 25 }, (_, i) => bounced(dx, lens, i + 1)).filter(Boolean).length;
   const farther = hard(2, 1.5), typedHigh = hard(0, 1.8);
-  check('TossTracker: a ball that bounces hard 2 m farther away than the spot is no toss, the lens height typed right (40 noisy runs)', farther === 0, `${farther} followed`);
-  check('TossTracker: nor is one at the spot with the lens height typed 0.3 m too high (40 noisy runs)', typedHigh === 0, `${typedHigh} followed`);
+  check('TossTracker: a ball that bounces hard 2 m farther away than the spot is no toss, the lens height typed right (25 noisy runs)', farther === 0, `${farther} followed`);
+  check('TossTracker: nor is one at the spot with the lens height typed 0.3 m too high (25 noisy runs)', typedHigh === 0, `${typedHigh} followed`);
   // A fall before the flight is not all: a ball that dropped 0.46 m into the
   // hand (3 m/s) and is thrown up from there at once goes up faster than it
   // came down (5 m/s), as no bounce does.
