@@ -7,13 +7,14 @@
 //
 // The detector is replaced by each ball's projected centre plus pixel noise
 // (stroke-events.js's pattern): a ball is seen when at least half of it is
-// visible, inside the picture, and not still for 0.6 s (the background median
-// absorbs a ball at rest). This checks the event logic over sessions of
-// tosses (tosssim.js): event types, kinds and `why`, no serve event before a
-// toss, exactly one serve event per gated toss (none for a drop while Hc is
-// unknown, none for a toss more than 3 m off), the order, `prev` and `n` of
-// `toss-calib`, apex time within 5 ms and contact time within half a frame
-// period. No pixels are passed, so the line watch is toss-unit's.
+// visible (of a ball just caught, a tenth), inside the picture, and not still
+// for 0.6 s (the background median absorbs a ball at rest). This checks the
+// event logic over sessions of tosses (tosssim.js): event types, kinds and
+// `why`, no serve event before a toss, exactly one serve event per gated toss
+// (none for a drop while Hc is unknown, none for a toss more than 3 m off),
+// the order, `prev` and `n` of `toss-calib`, apex time within 5 ms and contact
+// time within half a frame period. No pixels are passed, so the line watch is
+// toss-unit's.
 // (How well the ball is found in a picture is for toss-accuracy.js.)
 
 import { rng, BALL_R } from './sim.js';
@@ -124,7 +125,10 @@ export function scene({ cam = 'REC', fps = 60, sess: so = {}, setup = {}, sigma 
       balls.push({ id: p.front ? 'pocket' : 'second', q, vis: visibleShare(pc, p.a, prims.filter((o) => o !== p)) });
     }
     for (const b of balls) {
-      if (!b.q || b.vis < 0.5) continue;
+      // (More than half of a ball lies behind the hand that caught it when the
+      // player is tall. The detector finds what is left: in rendered catches of
+      // players from 1.65 to 1.95 m all 1,584 sightings, 0.1 to 0.8 visible.)
+      if (!b.q || b.vis < (b.phase === 'caught' ? 0.1 : 0.5)) continue;
       const [x, y, d] = b.q;
       if (x < 0 || x >= w || y < 0 || y >= h) continue;
       if (hide && hide(t, b, sess)) continue;
