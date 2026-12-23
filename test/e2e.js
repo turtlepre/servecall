@@ -492,16 +492,17 @@ async function runUpdate(browser, PREV) {
   const errors = [];
   // The stored copies: how many hold every file of this version, and how
   // many are copies of another version (named "servecall <path> set <n>"
-  // up to v2.0, "servecall <path> v<version>-<code> set <n>" since).
+  // up to v2.0, "servecall <path> v<version>-<code> set <n>" since). They are
+  // only read: caches.open would make a copy anew, empty, that the new worker
+  // deleted just after the names were listed, and nobody would delete that.
   const stores = () => page.evaluate(async ([shell, version]) => {
     const want = shell.map((f) => new URL(f, location.href).href);
     let whole = 0, old = 0;
     for (const k of await caches.keys()) {
       if (k.endsWith(' meta')) continue;
       if (/^servecall \S+ (\S+ )?set /.test(k) && !k.includes(` v${version}-`)) old++;
-      const c = await caches.open(k);
       let n = 0;
-      for (const u of want) if (await c.match(u)) n++;
+      for (const u of want) if (await caches.match(u, { cacheName: k })) n++;
       if (n === want.length) whole++;
     }
     return { whole, old };
