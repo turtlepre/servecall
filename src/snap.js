@@ -1281,9 +1281,9 @@ function paintOf({ data, width: w, height: h }, { line, points }) {
   return own.length ? median(own) : Infinity;
 }
 
-// How many times as bright a found line is as the darker one of its two sides
-// (a line in the shade may have sunlit court beside it), at the brightest
-// quarter of its points (the shadow of a pole may lie along the rest).
+// How many times as bright a found line is as the darker one of its two sides,
+// and as the brighter one (sun or shade may lie on one side only), at the
+// brightest quarter of its points (the shadow of a pole may lie along the rest).
 // Whiteness finds every colourless band, a black racket or a grey post as well.
 function brightOf({ data, width: w, height: h }, { line, points }) {
   const light = (x, y) => {
@@ -1296,10 +1296,9 @@ function brightOf({ data, width: w, height: h }, { line, points }) {
   for (const p of points) {
     const off = p.width / 2 + 4, [c, ...by] = [0, off, -off].map((q) => light(p.x + q * line.nx, p.y + q * line.ny));
     const v = by.filter((q) => q !== null);
-    if (c !== null && v.length) own.push(c / Math.min(...v));
+    if (c !== null && v.length) own.push([c / Math.min(...v), c / Math.max(...v)]);
   }
-  own.sort((p, q) => p - q);
-  return own.length ? own[Math.floor(0.75 * own.length)] : 0;
+  return [0, 1].map((i) => own.map((q) => q[i]).sort((p, q) => p - q)[Math.floor(0.75 * own.length)] ?? 0);
 }
 
 // The width of a line at its two ends, from its bands ({ i, width }): a
