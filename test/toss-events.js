@@ -17,7 +17,7 @@
 // (How well the ball is found in a picture is for toss-accuracy.js.)
 
 import { rng, BALL_R } from './sim.js';
-import { makeTossSession, sensorFromCamera, tossCamera, visibleShare } from './tosssim.js';
+import { flyWithContact, makeTossSession, sensorFromCamera, tossCamera, visibleShare } from './tosssim.js';
 import { TossPipeline } from '../src/toss.js';
 
 const args = process.argv.slice(2);
@@ -59,13 +59,15 @@ function earlier(e, by) {
 //   second with the mean of the last second's reading; jump: { at, before,
 //   clock } (the frame times jump at `at`: until then the pipeline is given
 //   times `before` s later, from the clock `clock`, and then resetState();
-//   the events are given back in the scene's time).
+//   the events are given back in the scene's time); others(sess): more balls
+//   that are not the server's, [{ t0, traj }] one after the other, as lobs.
 // Returns { events (each with `at`), sess, cam, pipe, seen } (seen: { t, id }
 // for every toss ball the pipeline was given on a frame it looked at).
-export function scene({ cam = 'REC', fps = 60, sess: so = {}, setup = {}, sigma = 0.5, drop = 0, clock = 'media', hide = null, stride2At = null, bump = null, readings = false, jump = null, seed = SEED, onPipe = hooks.onPipe } = {}) {
+export function scene({ cam = 'REC', fps = 60, sess: so = {}, setup = {}, sigma = 0.5, drop = 0, clock = 'media', hide = null, stride2At = null, bump = null, readings = false, jump = null, others = null, seed = SEED, onPipe = hooks.onPipe } = {}) {
   const r = rng(seed);
   const camera = tossCamera(cam);
   const sess = makeTossSession(r, { cam: camera, ...so });
+  if (others) sess.lobs.push(...others(sess));
   const W = camera.W, H = camera.H, L = Math.max(W, H);
   const w = Math.round(W * 640 / L), h = Math.round(H * 640 / L);
   let pc = camera.atSize(w, h);
@@ -593,6 +595,30 @@ export const SCENES = [
         const out = scene({ fps, seed, setup: from === 'entered' ? { lensHeight: Hc } : { prior: { Hc, sdHc: 0.01, pitch: 0, roll: 0 } }, sess: { trials } });
         checkScene(label, out, { fps, expect: asKind, calibs: [{ from, ok: true, n: 0, prev: null }, { from: 'drop', ok: true, n: 1, prev: from, why: null }] });
         nextUsesDrop(label, out, Hc);
+      }
+    },
+  },
+  {
+    name: 'farBounce',
+    run(name, fps) {
+      // Somebody bounces a ball hard (5.5-7.5 m/s down from 1 m) before the
+      // first toss, 1.5 to 3 m farther away than the spot with the lens height
+      // typed right, or near the spot with one typed 0.3 m too high: it comes
+      // up from the court, no toss. Before (100 seeds): 14 % of the balls
+      // farther away and 42 % of those near the spot gave a serve event, a
+      // 'catch' or a 'drop'.
+      const trials = [{ kind: 'hit', dribbles: 0, at: 21, dtc: 0.2 }, { kind: 'catch', dribbles: 0, at: 25 }];
+      for (const seed of seeds()) for (const [label, lensHeight, near, far] of [['1.5-3 m farther', 1.5, 1.5, 3], ['near the spot, typed 0.3 m too high', 1.8, 0, 1]]) {
+        const out = scene({
+          fps, seed, setup: { lensHeight }, sess: { trials },
+          others: (sess) => {
+            const r = rng(seed + 3);
+            return Array.from({ length: 8 }, (_, i) => ({ t0: 1 + 2.4 * i, traj: flyWithContact([sess.X0 - sess.cam.side * r.range(near, far), r.range(0.3, 0.8), 1.0], [r.range(-0.2, 0.2), r.range(-0.2, 0.2), -r.range(5.5, 7.5)], { tMax: 1.7, bounces: 1 }) }));
+          },
+        });
+        checkScene(named(`${name} ${label}`, seed), out, { fps, expect: asKind, calibs: [{ from: 'entered', ok: true, n: 0, prev: null }] });
+        const { lobs } = byToss(out);
+        check(`${named(`${name} ${label}`, seed)}: no serve event for a ball that bounces`, lobs.length === 0, lobs.map((e) => `${e.type}/${e.why ?? e.kind}@${e.at.toFixed(2)}`).join(' '));
       }
     },
   },
