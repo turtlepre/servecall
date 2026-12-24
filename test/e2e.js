@@ -3357,9 +3357,18 @@ async function runTossHistory(browser) {
   const afterFlip = await page.evaluate((k) => ({ day: window.__servecall.practice.days[k]?.toss || null, court: window.__servecall.settings.tossCourt, row: !document.querySelector('#tossFlipRow').hidden }), today);
   res.flip = res.flipRow && tiles['정점 앞뒤'] === wantA && tiles['타점 앞뒤'] === wantC && afterFlip.court === 'left' && !afterFlip.row
     && afterFlip.day?.apexYS === TRUE.reduce((s, x) => s + Math.round(x.a * 100), 0) && afterFlip.day?.contactYS === TRUE.reduce((s, x) => s + Math.round(x.c * 100), 0);
-  // 7. the line watch: followed (a toast), stopped (its notice in place of a bump notice)
+  // 7. the line watch: followed (a toast), the line not seen for a while (a
+  // toast, said; the stored set-up not written again, as a follow does),
+  // stopped (its notice in place of a bump notice)
+  const storedToss = () => page.evaluate(() => localStorage.getItem('servecall.calib.toss.v1'));
+  const kept0 = await storedToss();
   await page.evaluate(() => window.__servecall.emit({ type: 'toss-calib', t: 0, ok: true, Hc: 1.5, sdHc: 0.01, pitch: 0, pitchFrom: 'sensor', roll: 0, rollFrom: 'sensor', from: 'line', n: 0, prev: null, why: 'moved' }));
   res.lineFound = await page.evaluate((t) => window.__servecall.state.toastLog.some((x) => x.msg === t), tossWords.LINE_FOUND);
+  const kept = await storedToss();
+  await page.evaluate(() => window.__servecall.emit({ type: 'toss-calib', t: 0, ok: true, Hc: 1.5, sdHc: 0.01, pitch: 0, pitchFrom: 'sensor', roll: 0, rollFrom: 'sensor', from: 'line', n: 0, prev: null, why: 'unseen' }));
+  res.lineUnseen = await page.evaluate((t) => window.__servecall.state.toastLog.some((x) => x.msg === t), tossWords.LINE_UNSEEN.text)
+    && await until(page, (t) => window.__servecall.voice.spoken.some((x) => x.text === t), tossWords.LINE_UNSEEN.say, 8000);
+  res.lineKept = !!kept && kept !== kept0 && await storedToss() === kept && (await tossCardNow(page)).notice !== tossWords.LINE_LOST.text;
   await feedTilt(page, gOf(2));
   res.bump = await until(page, (t) => window.__servecall.toss.card().notice === t, tossWords.BUMP.text, 6000);
   await page.evaluate(() => window.__servecall.emit({ type: 'toss-calib', t: 0, ok: false, Hc: 1.5, sdHc: 0.01, pitch: 0, pitchFrom: 'sensor', roll: 0, rollFrom: 'sensor', from: 'line', n: 0, prev: null, why: 'moved' }));
@@ -3381,13 +3390,13 @@ async function runTossHistory(browser) {
   errors.push(...few.errors);
   res.ticks = [first, second].every((figs) => figs.length === 5 && figs.every((t) => new Set(t).size === 3));
   const ok = res.judging && res.summary && res.whys && res.adviceShown && res.adviceSaid && res.heightAsked && res.card && res.history && res.csv && res.judging2 && res.cleared
-    && res.flip && res.flipSaid && res.lineFound && res.bump && res.lineLost && res.ticks && !errors.length;
+    && res.flip && res.flipSaid && res.lineFound && res.lineUnseen && res.lineKept && res.bump && res.lineLost && res.ticks && !errors.length;
   console.log(`\n[토스: 기록] 세트 요약 ${res.summary ? `"${wantSum}"` : `틀림 (${sum.map((x) => x.text).join(' | ') || '없음'} / 화면 "${note}")  ✗`}`);
   console.log(`  못 잰 이유의 글 ${WHYS.length}개와 'height' ${res.whys ? '맞음' : `틀림 ${JSON.stringify(cards.filter(([w, c]) => (w === 'height' ? c.big !== '준비' : c.line !== `못 쟀습니다: ${tossWords.unmeasuredText(w)}`)))}  ✗`} · 같은 이유 3번: 알림 ${res.adviceShown ? '있음' : '없음'}, 음성 ${res.adviceSaid ? '있음' : '없음'} · 옆으로 벗어남 1번(렌즈 높이 입력): 높이 확인 안내 ${res.heightAsked ? '있음' : '없음  ✗'}`);
   console.log(`  [끝내기] 카드 ${res.card ? '맞음' : `틀림 ${JSON.stringify(card)}  ✗`} ("${card.compare}")`);
   console.log(`  기록 화면: ${JSON.stringify(hs.tiles)} · 그래프 ${hs.charts.length}개 (${hs.charts.join(' / ')}) · 표 ${hs.rows}줄${res.history ? '' : '  ✗'} · CSV ${res.csv ? '맞음 (토스 열, 서브 줄 그대로)' : '틀림  ✗'}`);
   console.log(`  [기록 지우기] 오늘 토스 ${res.cleared ? '빠짐' : '남음  ✗'} · 반대로 나는 친 토스 3개: 바꾸기 안내 ${res.flipRow ? '보임' : '없음'}, 음성 ${res.flipSaid ? '있음' : '없음'} · 바꾼 뒤 정점 앞뒤 ${tiles['정점 앞뒤']} (실제 ${wantA}), 타점 앞뒤 ${tiles['타점 앞뒤']} (실제 ${wantC}), 네트 쪽 ${afterFlip.court}${res.flip ? '' : '  ✗'}`);
-  console.log(`  라인 감시: 다시 찾음 알림 ${res.lineFound ? '있음' : '없음'} · 폰이 움직임 안내 ${res.bump ? '있음' : '없음'} → 멈춤 안내로 ${res.lineLost ? '바뀜' : '안 바뀜'}${res.lineFound && res.bump && res.lineLost ? '' : '  ✗'}`);
+  console.log(`  라인 감시: 다시 찾음 알림 ${res.lineFound ? '있음' : '없음'} · 라인이 안 보임: 알림과 음성 ${res.lineUnseen ? '있음' : '없음'}, 저장된 준비 ${res.lineKept ? '그대로' : '바뀜'}${res.lineUnseen && res.lineKept ? '' : '  ✗'} · 폰이 움직임 안내 ${res.bump ? '있음' : '없음'} → 멈춤 안내로 ${res.lineLost ? '바뀜' : '안 바뀜'}${res.lineFound && res.bump && res.lineLost ? '' : '  ✗'}`);
   console.log(`  값이 거의 없는 그래프의 눈금: 못 잰 토스 하나 ${first.map((t) => t.join('/')).join(' ')} · 친 토스 하나 더 ${second.map((t) => t.join('/')).join(' ')}${res.ticks ? '' : '  ✗ 같은 눈금이 있음'}`);
   if (errors.length) console.log('page errors:', errors);
   return ok;

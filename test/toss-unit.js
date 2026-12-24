@@ -311,13 +311,23 @@ function picture(name, cam, from = null, w = PW, h = PH) {
   return pic;
 }
 // The picture `from` on another court: { surround, line } in other colours (rgb).
-// (This is there at once; a new one is rendered in 0.1-0.3 s.)
+// (This, and a quarter of a picture, are there at once; a new one is rendered in 0.1-0.3 s.)
 function repainted(name, from, to) {
   if (pics.has(name)) return pics.get(name);
   const src = pics.get(from), bg = src.bg.slice(), y0 = src.above.length / 4 * 3;
   src.shares ??= groundShares(bg.subarray(y0));
   bg.set(paintGround(src.shares, { ...COURTS.blue, ...to }), y0);
   const pic = { ...src, name, bg };
+  pics.set(name, pic);
+  return pic;
+}
+// The portrait picture `from` in a quarter of its size
+function quartered(from) {
+  const name = `${from}, quarter`;
+  if (pics.has(name)) return pics.get(name);
+  const { cam, bg: big, above } = pics.get(from), w = PW / 4, h = PH / 4, bg = new Float32Array(w * h * 3);
+  for (let y = 0, i = 0; y < PH; y++) for (let x = 0; x < PW; x++) for (let ch = 0; ch < 3; ch++, i++) bg[3 * ((y >> 2) * w + (x >> 2)) + ch] += big[i] / 16;
+  const pic = { name, cam, pc: cam.atSize(w, h), bg, above: above.subarray(0, 4 * w * Math.floor(above.length / (16 * PW))), roi: { x: 0, y: 0, w, h } };
   pics.set(name, pic);
   return pic;
 }
@@ -691,6 +701,40 @@ section('line watch', () => {
   {
     const { setupRes, line } = watchRun({ pic0: repainted('land, light green', 'land', { surround: [108, 147, 92] }), until: 5, prims: (t) => (t < 0.5 ? [] : bodyAt([0, 0.05])) });
     check('line watch: in landscape, a leg over one side of the line, a light green surround: no line-watch event', setupRes.from === 'snap' && line.length === 0, `${setupRes.from} ${fmtLine(line)}`);
+  }
+  // The line not seen in its place for 12 s (6 looks or more): said once, and again
+  // only after it was back for three looks in a row and 5 min after the last time.
+  // (Small pictures, and frames only when the watch looks: what counts is the count.)
+  {
+    const on = quartered('REC'), off = repainted('REC, quarter, no line', on.name, { line: COURTS.blue.court }), turned = quartered('turn3'), pushed = quartered('push10'), { w, h } = on.roi;
+    const watch = (setup = {}) => {
+      const pipe = new TossPipeline({ fps: 60 });
+      pipe.setup({ W: rec.W, H: rec.H, frame: { rgba: frameOf(on, 0), w, h }, taps: [toXY(truthLine(rec)[0])], courtSide: rec.courtSide, sensor: sensorFromCamera(rec), hfov: rec.fovLong, lensHeight: 1.5, ...setup });
+      pipe.detector.process = () => [];
+      let t = 0;
+      // the looks of a word (. the line in place, - none, < the phone turned, >
+      // pushed), and what they say: ! not seen, m moved
+      return {
+        pipe, wait: (s) => { t += s; },
+        look: (word) => [...word].map((c) => {
+          t += 2;
+          const ev = pipe.process(t, frameOf({ '.': on, '-': off, '<': turned, '>': pushed }[c], t), w, h, { trusted: true }).events.filter((e) => e.from === 'line');
+          ALL.push(...ev);
+          return ev.length === 0 ? c : ev.length === 1 && ev[0].ok && ev[0].why === 'unseen' ? '!' : ev.length === 1 && !ev[0].ok && ev[0].why === 'moved' ? 'm' : '?';
+        }).join(''),
+      };
+    };
+    const a = watch(), first = a.look('.------.') + a.look('.-------'), before = JSON.stringify(a.pipe.calib.line);
+    check("line watch: the line not in its place on 6 looks within 10 s: nothing; on 7 in 12 s: 'unseen'", first === '.------..------!', first);
+    const away = a.look('-') + (a.wait(300), a.look('-')) + a.look('..-------');
+    check("line watch: 'unseen' does not come again while the line stays away, nor when it was back for two looks", away === '--..-------', away);
+    const again = a.look('...-------') + a.look('...-------');
+    check("line watch: 'unseen' comes again once the line was back for three looks, but not within 5 min", again === '...------!...-------', again);
+    check("line watch: 'unseen' leaves the measuring and the line as they are", a.pipe.calib.ready && JSON.stringify(a.pipe.calib.line) === before);
+    const b = watch().look('.<><><><>');
+    check("line watch: a line seen elsewhere, each time in another place: 'unseen' too", b === '.<><><>!>', b);
+    const c = watch().look('.<<-------'), d = watch({ taps: truthLine(rec).map(toXY) }).look('-------');
+    check("line watch: after a stop, and with a two-tap set-up, no 'unseen'", c === '.<m-------' && d === '-------', `${c} ${d}`);
   }
   // a two-tap set-up is not watched
   {
@@ -1273,7 +1317,7 @@ section('contract shape', () => {
       ok = keys(e, ['type', 't', 'ok', 'Hc', 'sdHc', 'pitch', 'pitchFrom', 'roll', 'rollFrom', 'from', 'n', 'prev', 'why']) && num(e.t) && typeof e.ok === 'boolean'
         && numN(e.Hc) && numN(e.sdHc) && num(e.pitch) && num(e.roll) && oneOf(e.pitchFrom, ['sensor', 'drops', 'assumed']) && oneOf(e.rollFrom, ['sensor', 'flights', 'assumed'])
         && oneOf(e.from, ['entered', 'prior', 'drop', 'dribble', 'line']) && Number.isInteger(e.n) && e.n >= 0
-        && (e.prev === null || (keys(e.prev, ['Hc', 'from']) && num(e.prev.Hc))) && oneOf(e.why, [null, 'far', 'fit', 'disagree', 'tilt', 'moved']);
+        && (e.prev === null || (keys(e.prev, ['Hc', 'from']) && num(e.prev.Hc))) && oneOf(e.why, [null, 'far', 'fit', 'disagree', 'tilt', 'moved', 'unseen']);
     }
     if (!ok && bad[e.type]) bad[e.type].push(e);
   }
