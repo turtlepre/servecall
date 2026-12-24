@@ -18,12 +18,14 @@
 //                              must see the real 1.5 cm vertex dip)
 //   TossRenderer               FrameRenderer plus the body
 //   makeTossSession            one continuous timeline with the truth
+//   groundShares / paintGround a rendered court in other colours, its paint
+//                              worn, in sun and shade
 //   tossClip                   the e2e clip for make-video
 //
 // Front/back truth is relative to the baseline's centre: sim.js paints the
 // baseline from Y = 0 to Y = 0.10, so truth Y = Y_world - 0.05.
 
-import { rng, BALL_R, renderBackground, FrameRenderer, aimServe, flyOn, ballAt as trajAt, setLighting, contactPhase } from './sim.js';
+import { rng, BALL_R, COURTS, renderBackground, FrameRenderer, aimServe, flyOn, ballAt as trajAt, setLighting, contactPhase } from './sim.js';
 
 const G = 9.81;
 const DEG = Math.PI / 180;
@@ -905,6 +907,36 @@ export function renderSession(sess, o, fn) {
     const rgba = rd.renderScene(roi, tTrue, spec, o.shift ? o.shift(tTrue) : null);
     fn({ k, t: tTrue + jit, tTrue, rgba, w: W, h: H, spec, cam });
   }
+}
+
+// ---- courts of any colour, paint and light (toss-watch.js, toss-unit.js) ----------------
+
+// What renderBackground drew of the ground, for another court: in each pixel
+// the share of the surround, the share of line paint (the rest is court) and
+// the grain. A pixel of the ground is a mix of the default court's three
+// colours, and its grain is the same in red, green and blue, so its colour
+// tells the shares. (The fence gets shares too, and other colours with them.)
+const LINE_RGB = [236, 238, 240]; // the line paint of sim.js
+export function groundShares(bg) {
+  const { court, surround } = COURTS.blue, s = sub(surround, court), l = sub(LINE_RGB, court), one = [1, 1, 1];
+  const det = dot(s, crs(l, one)), [S, L, G] = [crs(l, one), crs(one, s), crs(s, l)].map((v) => scl(v, 1 / det));
+  const out = new Float32Array(bg.length);
+  for (let i = 0; i < bg.length; i += 3) {
+    const r = bg[i] - court[0], g = bg[i + 1] - court[1], b = bg[i + 2] - court[2];
+    out[i] = S[0] * r + S[1] * g + S[2] * b; out[i + 1] = L[0] * r + L[1] * g + L[2] * b; out[i + 2] = G[0] * r + G[1] * g + G[2] * b;
+  }
+  return out;
+}
+// That ground in the colours { court, surround, line } (rgb), and per pixel,
+// where given: worn, the share of the paint that is gone, and light, what falls
+// on each of the three channels.
+export function paintGround(shares, { court, surround = court, line = LINE_RGB, worn = null, light = null }) {
+  const out = new Float32Array(shares.length), s = sub(surround, court), l = sub(line, court);
+  for (let i = 0, k = 0; i < out.length; i += 3, k++) {
+    const a = shares[i], b = worn ? shares[i + 1] * (1 - worn[k]) : shares[i + 1];
+    for (let c = 0; c < 3; c++) out[i + c] = (court[c] + a * s[c] + b * l[c]) * (light ? light[i + c] : 1) + shares[i + 2];
+  }
+  return out;
 }
 
 // ---- the e2e clip -------------------------------------------------------------------

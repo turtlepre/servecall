@@ -1171,15 +1171,17 @@ export function snapBackCourt(img, pts, { uv = BACK_UV, radius = 14, samples = 2
 // in the band's middle, within that share of the value): a leg beside the line
 // is a straight band as well, but redder than the white line under any lamp.
 // `width`: the line's width in px at a and at b, only bands within 30 % plus 1
-// px of it count: the line narrows toward its vanishing point, a leg in white
-// trousers does not.
+// px of it count (`within`), and only a line that is itself as wide at both ends:
+// the line narrows toward its vanishing point, a leg in white trousers does not.
+// At a it may be narrower by two thirds of that share only (0.8 of it): a leg over
+// one side of the line leaves a strip, and the middle of that is not the line's.
 // `white`: [none, full], profiles of whiteness between these two shares (see
 // there) instead of brightness: sun and shade on the court do not show in them.
 // Returns { a, b, rms, support, turned, tint, width, paint, bright } with a and
 // b the projections of the given points onto the found line, tint its own
 // colour, width its own widths there, paint and bright as paintOf and brightOf
 // say, or null.
-export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, wide = false, maxRms = 1.0, tint = null, width = null, white = null } = {}) {
+export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, wide = false, maxRms = 1.0, tint = null, width = null, within = 0.3, white = null } = {}) {
   const get = white ? whiteness(img, white) : sampler(img);
   const step = wide ? 1 : 0.5; // px (the whole width at half the cost)
   const minSupport = Math.max(6, Math.round(samples * 0.45));
@@ -1206,9 +1208,13 @@ export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, 
       const prof = new Array(nS);
       for (let i = 0; i < nS; i++) prof[i] = get(px + nx * (s0 + i * step), py + ny * (s0 + i * step));
       const want = width ? width[0] + (width[1] - width[0]) * f : 0;
-      for (const bd of bands(prof)) {
+      // A profile may cross the court and the ground around it. Where the darker
+      // (or more colourful) of the two fills more than 30 % of it, the other can
+      // lie above the level of bands() and melt with the line into one band. So
+      // with a known width each band is judged by what lies beside it.
+      for (const bd of width ? ridges(prof, Math.ceil(0.8 * want / step) + 2) : bands(prof)) {
         const sc = s0 + bd.pos * step, across = bd.width * step;
-        if (width && Math.abs(across - want) > 0.3 * want + 1) continue;
+        if (width && Math.abs(across - want) > within * want + 1) continue;
         let red = 0, blue = 0;
         for (let q = -bd.width / 4; q <= bd.width / 4; q++) {
           const o = 4 * (Math.floor(py + ny * (sc + q * step)) * img.width + Math.floor(px + nx * (sc + q * step)));
@@ -1220,6 +1226,10 @@ export function snapSideLine(img, a, b, { radius = 20, samples = 28, sweep = 0, 
       }
     }
     const fit = bestLine(points, [ux, uy], minSupport);
+    if (fit && width) {
+      const own = endWidths(fit.points, samples);
+      if (own[0] < (1 - within / 1.5) * width[0] || own.some((v, i) => Math.abs(v - width[i]) > within * width[i] + 1)) return null;
+    }
     return fit && fit.rms <= maxRms ? fit : null;
   };
   const DEG = Math.PI / 180;

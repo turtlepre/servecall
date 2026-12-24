@@ -10,8 +10,8 @@
 // scene() (the detector replaced by the true centres, noise-free unless said);
 // the line watch and the snap use rendered frames.
 
-import { rng, BALL_R, renderBackground } from './sim.js';
-import { tossCamera, sensorFromCamera, makeServer, makeTrial, makeTossSession, TossRenderer, BASELINE_MID } from './tosssim.js';
+import { rng, BALL_R, COURTS, renderBackground } from './sim.js';
+import { tossCamera, sensorFromCamera, makeServer, makeTrial, makeTossSession, TossRenderer, groundShares, paintGround, BASELINE_MID } from './tosssim.js';
 import { scene, byToss } from './toss-events.js';
 import { TossPipeline } from '../src/toss.js';
 import { TossDetector } from '../src/tossdet.js';
@@ -307,6 +307,17 @@ function picture(name, cam, from = null, w = PW, h = PH) {
   for (let i = 0; i < 4 * w * y0; i++) above[i] = FENCE[i % 4];
   bg.set(from ? warpBackground(pics.get(from).bg, pics.get(from).pc, pc, y0) : renderBackground({ W: w, H: h - y0, C: pc.C, ray: (x, y) => pc.ray(x, y + y0) }, 7), 3 * w * y0);
   const pic = { name, cam, pc, bg, above: above.subarray(0, 4 * w * y0), roi: { x: 0, y: 0, w, h } };
+  pics.set(name, pic);
+  return pic;
+}
+// The picture `from` on another court: { surround, line } in other colours (rgb).
+// (This is there at once; a new one is rendered in 0.1-0.3 s.)
+function repainted(name, from, to) {
+  if (pics.has(name)) return pics.get(name);
+  const src = pics.get(from), bg = src.bg.slice(), y0 = src.above.length / 4 * 3;
+  src.shares ??= groundShares(bg.subarray(y0));
+  bg.set(paintGround(src.shares, { ...COURTS.blue, ...to }), y0);
+  const pic = { ...src, name, bg };
   pics.set(name, pic);
   return pic;
 }
@@ -665,6 +676,21 @@ section('line watch', () => {
       const { line, setupRes } = watchRun({ pic0: p0, move: { at, pic: picture('turn3', rec.moved({ dyaw: 3 }), 'REC') }, until: 6.5, light });
       check(`line watch: ${name}: a 3 deg turn stops it within 4.5 s`, setupRes.from === 'snap' && line.length === 1 && !line[0].ok && line[0].at - at <= 4.5, `${setupRes.from} ${fmtLine(line)}`);
     }
+  }
+  // On a court that fills more of the picture than the ground beside it, and is
+  // the darker or more colourful of the two, that ground lies above the level at
+  // which a band ends: it melted with the line into one, and a moved phone was
+  // never noticed.
+  for (const [name, surround] of [['light green', [108, 147, 92]], ['dark green', [62, 95, 75]]]) {
+    const on = (from) => repainted(`${from}, ${name}`, from, { surround });
+    const got = ['turn3', 'push25'].map((mv) => watchRun({ pic0: on('REC'), move: { at, pic: on(mv) }, until: 6.5 }));
+    check(`line watch: a blue court with a ${name} surround: a 3 deg turn and a 25 cm push stop it within 4.5 s`, got.every(({ setupRes, line }) => setupRes.from === 'snap' && line.length === 1 && !line[0].ok && line[0].at - at <= 4.5), got.map(({ line }) => fmtLine(line)).join(' | '));
+  }
+  // On its side the phone sees the server's front leg cover one side of the line:
+  // the middle of what is left of it is not the line's.
+  {
+    const { setupRes, line } = watchRun({ pic0: repainted('land, light green', 'land', { surround: [108, 147, 92] }), until: 5, prims: (t) => (t < 0.5 ? [] : bodyAt([0, 0.05])) });
+    check('line watch: in landscape, a leg over one side of the line, a light green surround: no line-watch event', setupRes.from === 'snap' && line.length === 0, `${setupRes.from} ${fmtLine(line)}`);
   }
   // a two-tap set-up is not watched
   {
