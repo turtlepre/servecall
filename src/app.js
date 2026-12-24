@@ -3689,7 +3689,9 @@ function onTossCalib(ev) {
     if (m.say) voice.notice(m.say);
   }
   const c = toss?.calib;
-  if (ev.ok) {
+  // (the line not seen changes nothing. Storing the set-up again would keep the
+  // tilt of now with it, and a phone that was knocked would resume its height)
+  if (ev.ok && ev.why !== 'unseen') {
     saveTossCalib();
     setText('#calibInfo', calibInfoText(c));
     // the coverage check, once the camera height is known

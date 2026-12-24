@@ -13,7 +13,7 @@
 // which without toss practice is byte for byte the file v3.2 wrote.
 import {
   heightWords, heightText, frontWords, frontText, timeWords, fallText, tossLine, tossCard, UNMEASURED, unmeasuredText,
-  DROP_PROMPT, newCalibMemo, calibMessages, LINE_FOUND, LINE_LOST, DISAGREE, DROP_BETTER, NO_SENSOR, PITCH_FROM_DROPS,
+  DROP_PROMPT, newCalibMemo, calibMessages, LINE_FOUND, LINE_LOST, LINE_UNSEEN, DISAGREE, DROP_BETTER, NO_SENSOR, PITCH_FROM_DROPS,
   setupText, TAP_PROMPT, resumeText, RESUME_NO_LINE, tossAdvice, BUMP, COURT_SIDE_SAY, COURT_FLIPPED, BODY_CHECK, NOW_CLOCK,
   SIZE_CHANGED, SETUP_FLIPPED, REOPENED_SAY, LEVEL_NONE, LEVEL_WAIT, TILTED_SAY, SIDEWAYS, LANDSCAPE, ZOOM_TEXT, COVERAGE,
   YELLOW_NEAR, DIM_SHUTTER, slowText, lowFpsText, levelText, phoneGuard, courtSideText,
@@ -179,6 +179,9 @@ const SAID = /^[^0-9()[\]]+$/;
   check('line watch followed: the toast', found.length === 1 && found[0].text === LINE_FOUND && found[0].how === 'toast');
   const lost = calib({ from: 'line', ok: false, why: 'moved' });
   check('line watch stopped: the stop notice', lost.length === 1 && lost[0].text === LINE_LOST.text && lost[0].how === 'stop' && SAID.test(lost[0].say));
+  const unseen = calib({ from: 'line', why: 'unseen' });
+  check('line not seen for a while: a toast, said between calls', same(unseen, [{ id: 'lineUnseen', text: '베이스라인이 보이지 않아 폰이 움직였는지 알 수 없습니다. 폰을 건드렸으면 [다시 맞추기]를 누르세요.',
+    say: '베이스라인이 안 보여요. 폰을 건드렸으면 다시 맞춰 주세요', how: 'notice' }]), JSON.stringify(unseen));
   const first = calib({});
   check('first measured height: toast and voice', first.length === 1 && first[0].text === '카메라 높이 1.52m를 쟀습니다(떨어뜨린 공). 이제 서브하세요.' && first[0].say === '카메라 높이를 쟀어요. 이제 서브하세요', JSON.stringify(first));
   const memo = newCalibMemo();
@@ -213,14 +216,14 @@ const SAID = /^[^0-9()[\]]+$/;
 
 // Screen sentences end in 니다. or 세요.; what is said has no digits or brackets.
 {
-  const shown = [BUMP.text, LINE_LOST.text, LINE_FOUND, DISAGREE, DROP_BETTER, DROP_PROMPT.text, PITCH_FROM_DROPS.text, NO_SENSOR.camera.text,
+  const shown = [BUMP.text, LINE_LOST.text, LINE_UNSEEN.text, LINE_FOUND, DISAGREE, DROP_BETTER, DROP_PROMPT.text, PITCH_FROM_DROPS.text, NO_SENSOR.camera.text,
     NO_SENSOR.file.text, COURT_FLIPPED, BODY_CHECK.text, NOW_CLOCK.text, SIZE_CHANGED.kept, SIZE_CHANGED.flipped, SETUP_FLIPPED, LEVEL_NONE,
     LEVEL_WAIT, SIDEWAYS.browser.text, SIDEWAYS.locked.text, SIDEWAYS.refused.text, LANDSCAPE.camera, LANDSCAPE.file, ZOOM_TEXT,
     COVERAGE.judge(), COVERAGE.setup(), YELLOW_NEAR.text, DIM_SHUTTER, slowText(20), lowFpsText(24), courtSideText(1), courtSideText(-1),
     levelText({ pitch: 0.5, roll: 0 }).text, levelText({ pitch: 2, roll: 0 }).text, levelText({ pitch: 0, roll: -5 }).text];
   const notSentence = shown.filter((t) => !SENTENCE.test(t));
   check('screen texts are sentences', !notSentence.length, notSentence.join(' | '));
-  const said = [BUMP.say, LINE_LOST.say, DROP_PROMPT.say, PITCH_FROM_DROPS.say, NO_SENSOR.camera.say, COURT_SIDE_SAY, BODY_CHECK.say,
+  const said = [BUMP.say, LINE_LOST.say, LINE_UNSEEN.say, DROP_PROMPT.say, PITCH_FROM_DROPS.say, NO_SENSOR.camera.say, COURT_SIDE_SAY, BODY_CHECK.say,
     NOW_CLOCK.say, SIZE_CHANGED.say, REOPENED_SAY, TILTED_SAY, SIDEWAYS.browser.say, SIDEWAYS.locked.say, SIDEWAYS.refused.say,
     LANDSCAPE.say, COVERAGE.say, YELLOW_NEAR.say];
   const withDigits = said.filter((t) => !SAID.test(t));

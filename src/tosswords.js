@@ -180,6 +180,7 @@ export const DROP_BETTER = '공 하나를 떨어뜨리면 카메라 높이를 �
 export const BUMP = Object.freeze({ text: '폰이 움직였습니다. 공을 하나 떨어뜨리거나 [다시 맞추기]를 누르세요.', say: '폰이 움직였어요. 공을 하나 떨어뜨려 주세요' });
 export const LINE_FOUND = '폰이 조금 움직여서 베이스라인을 다시 찾았습니다.';
 export const LINE_LOST = Object.freeze({ text: '폰 방향이 바뀌었습니다. [다시 맞추기]를 누르세요.', say: '폰이 돌아갔어요. 다시 맞춰 주세요' });
+export const LINE_UNSEEN = Object.freeze({ text: '베이스라인이 보이지 않아 폰이 움직였는지 알 수 없습니다. 폰을 건드렸으면 [다시 맞추기]를 누르세요.', say: '베이스라인이 안 보여요. 폰을 건드렸으면 다시 맞춰 주세요' });
 const FROM_WORD = { drop: '떨어뜨린 공', dribble: '서브 전에 튀긴 공' };
 const CALIB_FAIL = {
   far: { text: '공이 베이스라인에서 1.5m 넘게 벗어났습니다. 앞발 자리에서 떨어뜨려 주세요.', say: '앞발 자리에서 다시 떨어뜨려 주세요' },
@@ -213,6 +214,7 @@ export function calibMessages(ev, memo, ctx = {}) {
   if (!ev || ev.type !== 'toss-calib') return out;
   if (ev.from === 'line') {
     if (ev.why === 'moved') out.push(ev.ok ? { id: 'lineFound', text: LINE_FOUND, say: null, how: 'toast' } : { id: 'lineLost', text: LINE_LOST.text, say: LINE_LOST.say, how: 'stop' });
+    else if (ev.ok && ev.why === 'unseen') out.push({ id: 'lineUnseen', text: LINE_UNSEEN.text, say: LINE_UNSEEN.say, how: 'notice' });
     return out;
   }
   if (!ev.ok) {

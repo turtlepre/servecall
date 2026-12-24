@@ -32,6 +32,7 @@ const KINDS = { contact: 'hit', catch: 'catch', drop: 'drop', unknown: 'unknown'
 // parts under a blue sky; for a pale court.
 const WHITE = Object.freeze([[0.5, 0.75], [0.7, 1]]);
 const WATCH = Object.freeze({ every: 2, near: 40, shift: 4, agree: 3, follow: 12, tint: 0.15, drift: 0.05, bright: 0.1 }); // s, px at 1280, shares of blue over red, of its brightness beyond the court's
+const UNSEEN = Object.freeze({ looks: 6, for: 12, back: 3, again: 300 }); // looks and s without the line, looks with it, s between two notices
 
 // Do two looks (snapSideLine) find one line? In even light its brightness and
 // its whiteness put it up to a tenth of its width apart, at either end.
@@ -61,6 +62,7 @@ export class TossPipeline {
     this.frameNo = 0;
     this.lastCheck = -Infinity;
     this.watchPend = null;
+    this.watchLost = null;
     this.dts = [];
     this.period = 1 / this.fps;
     if (this.tracker) this.tracker.reset();
@@ -100,6 +102,7 @@ export class TossPipeline {
     this.stopped = false;
     this.watchFrom = from === 'snap';
     this.watchLook = look; // the line's own colour, widths, whiteness and brightness (_watch)
+    this.unseen = { t: -Infinity, back: 0 }; // the last 'unseen', the looks to go before another (_lineLost)
     this.lastNowT = -Infinity;
     this.slowSince = this.stride === 2 ? -Infinity : null;
     this.sigmas = [];
@@ -188,11 +191,12 @@ export class TossPipeline {
   // The frame times go on somewhere else (another clock, a reopened camera, a
   // seek), and those before do not compare with them. What is kept across the
   // jump counts as before every frame to come: the level's readings, the last
-  // frame on the display clock, the start of the slow stride. A bump hold
-  // keeps the seconds it had.
+  // frame on the display clock, the start of the slow stride, the last 'unseen'.
+  // A bump hold keeps the seconds it had.
   _timesJumped() {
     for (const e of this.pose.log) e.t = -Infinity;
     this.lastNowT = -Infinity;
+    if (this.unseen) this.unseen.t = -Infinity;
     if (this.slowSince !== null) this.slowSince = -Infinity;
     const h = this.bumpHold;
     if (h && h.t !== null) { h.held += this.lastT - h.t; h.t = null; }
@@ -323,7 +327,7 @@ export class TossPipeline {
     this.frameNo++;
     if (this.stride === 2 && this.frameNo % 2 === 0) return { events: [], cands: [] };
     const events = [];
-    if (this.lastT !== undefined && t < this.lastT) { this._timesJumped(); this.tracker.reset(); this.pending = []; this.detector.reset(); this.lastCheck = -Infinity; this.watchPend = null; }
+    if (this.lastT !== undefined && t < this.lastT) { this._timesJumped(); this.tracker.reset(); this.pending = []; this.detector.reset(); this.lastCheck = -Infinity; this.watchPend = null; this.watchLost = null; }
     if (this.lastT !== undefined && t > this.lastT && t - this.lastT < 0.5) {
       this.dts.push(t - this.lastT);
       if (this.dts.length > 15) this.dts.shift();
@@ -663,10 +667,12 @@ export class TossPipeline {
       const own = { tint: [this.watchLook.tint, WATCH.tint], width: this.watchLook.width.map((v) => v * s) };
       now = look({ ...near, ...own });
       if (!now) { now = look({ wide: true, sweep: 20, ...own }); whole = !!now; }
-      if (!now) return; // the body or the shoes over the line: skipped
+      if (!now) { this._lineLost(t, events, false); return; } // the body or the shoes over the line
     }
     if (now.still) {
       this.watchPend = null;
+      this.watchLost = null;
+      if (this.unseen.back > 0) this.unseen.back--;
       // its colour follows the light, slowly: a leg may lie just in its place
       const own = this.watchLook, d = WATCH.drift * own.tint;
       own.tint += Math.min(d, Math.max(-d, now.tint - own.tint));
@@ -676,6 +682,7 @@ export class TossPipeline {
     if (this.watchPend && Math.abs(shift - this.watchPend.shift) <= WATCH.agree) {
       const big = whole || this.watchPend.whole || Math.abs(shift) > WATCH.follow;
       this.watchPend = null;
+      this.watchLost = null;
       const prev = c.Hc === null ? null : { Hc: c.Hc, from: c.hcFrom };
       if (!big) {
         // follow: the new line (de-rotated into the set-up pose), from the foot on
@@ -688,6 +695,25 @@ export class TossPipeline {
       }
       return;
     }
+    this._lineLost(t, events, true);
     this.watchPend = { shift, whole, t };
+  }
+
+  // A look that did not find the line in its place: it found nothing, or a line
+  // elsewhere that the look before did not see there. After a while of that the
+  // phone may have moved and nobody knows, and every toss since would be told
+  // front/back wrong: the app is to say so, once, until the line has been back in
+  // its place. (elsewhere: the next look may yet confirm that line, and then the
+  // phone has moved, which is said instead: this look counts from the next one on.)
+  _lineLost(t, events, elsewhere) {
+    const u = this.unseen, l = this.watchLost ??= { looks: 0, since: t };
+    if (u.back > 0) u.back = UNSEEN.back; // in a row
+    if (!elsewhere) l.looks++;
+    if (l.looks >= UNSEEN.looks && t - l.since >= UNSEEN.for - 1e-6 && !u.back && t - u.t >= UNSEEN.again) {
+      this.unseen = { t, back: UNSEEN.back };
+      const c = this.cal;
+      events.push(this._calibEvent(t, { ok: true, from: 'line', prev: c.Hc === null ? null : { Hc: c.Hc, from: c.hcFrom }, why: 'unseen' }));
+    }
+    if (elsewhere) l.looks++;
   }
 }
