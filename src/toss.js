@@ -128,6 +128,10 @@ export class TossPipeline {
     // some front/back (over 6 cm in one toss of ten, for a finger 0.8 mm off).
     const look = (r, white = null) => snapSideLine(img, tapS, b, { radius: r * Math.max(img.width, img.height) / OUT_LONG, sweep: 20, white });
     const found = look(20) ?? look(32);
+    // The watch knows the line by its width, and judges each band by what lies
+    // beside it (`width` at snapSideLine), so that is how it is measured. Between
+    // a pale court and a dark ground the looks here make it up to 1.5 times as wide.
+    const own = (line, white) => ({ ...line, width: (snapSideLine(img, line.a, line.b, { radius: 4 + Math.max(...line.width), width: line.width, within: 0.6, white }) ?? line).width });
     // In sun and shade brightness misleads: a strip of sun on the court is as
     // straight and as bright as the line, and the middle of a half-lit line is
     // drawn to its lit half (one simulated set-up in seven was 3-48 cm off).
@@ -147,9 +151,9 @@ export class TossPipeline {
       const line = look(r, white);
       if (!line || !isLine(line)) continue;
       const same = found && sameLine(found, line);
-      if (same || !keep) return { ...(same ? found : line), white, paint: line.paint, bright: line.bright };
+      if (same || !keep) return { ...(same ? own(found) : own(line, white)), white, paint: line.paint, bright: line.bright };
     }
-    return found;
+    return found && own(found);
   }
 
   setSensor(sensor) {
@@ -642,7 +646,8 @@ export class TossPipeline {
     // of what it did at the set-up, even if the picture is washed out by now; an
     // old one that hardly stood out then, or was darker than the court, is still
     // nine tenths as bright. Over the whole picture whiteness alone is asked: that
-    // look is the longest, and brightness finds nothing there that it does not.)
+    // look is the longest, and of 963 phones moved on courts of any colour and
+    // light brightness would have told one a little sooner and none more.)
     const look = (o) => {
       const now = white && o.wide ? null : at(o);
       if (now?.still || !white) return now;
